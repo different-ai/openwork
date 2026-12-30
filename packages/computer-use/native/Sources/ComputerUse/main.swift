@@ -35,11 +35,11 @@ case "permissions":
     // Opening settings is not evidence that the person granted permission.
     printJSON(["opened": opened])
     if !opened { exit(1) }
-case "permissions-guide":
+case "permissions-guide", "permission-guide-single":
     guard CommandLine.arguments.count == 3,
           let permission = GuidePermission(rawValue: CommandLine.arguments[2]) else { exit(1) }
     NSApplication.shared.setActivationPolicy(.accessory)
-    let coach = PermissionCoach(permission: permission)
+    let coach = PermissionCoach(permission: permission, singlePermission: command == "permission-guide-single")
     NSApplication.shared.delegate = coach
     withExtendedLifetime(coach) { NSApplication.shared.run() }
 case "mcp", "mcp-embedded":

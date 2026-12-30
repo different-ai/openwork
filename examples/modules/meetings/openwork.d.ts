@@ -22,6 +22,12 @@ declare module "@openwork/sdk" {
   }
 }
 
+declare module "openwork:permissions" {
+  export type SystemPermission = "accessibility" | "screenRecording"
+  export function available(permission: SystemPermission): boolean
+  export function request(permission: SystemPermission, options?: { signal?: AbortSignal }): Promise<{ ok: true } | { ok: false; reason: import("openwork:media").MediaFailure; message: string }>
+}
+
 declare module "openwork:media" {
   export type MediaSourceKind = "microphone" | "camera" | "screen" | "tabAudio" | "appAudio"
   export type MediaFailure = "undeclared" | "unsupported" | "gesture" | "busy" | "cancelled" | "denied" | "missing" | "unavailable" | "revoked"

@@ -1,8 +1,7 @@
 import type { ExtensionManifest, MediaAccess, MediaFailure, MediaResult, MediaSourceKind } from "@openwork/types/extensions";
 import { CaptureError, openDevice, supports } from "./media-devices";
-import { confirmMedia } from "./media-consent";
+import { beginPermissionPrompt, confirmMedia } from "./media-consent";
 
-let prompting = false;
 const failure = (reason: MediaFailure, message: string) => ({ ok: false as const, reason, message });
 const revoked = failure("revoked", "This request is no longer active.");
 function explain(source: MediaSourceKind, error: unknown) {
@@ -28,9 +27,9 @@ export function mediaAccess(name: string, media: NonNullable<ExtensionManifest["
     if (!live() || options?.signal?.aborted) return revoked;
     if (!devices.supports(source)) return failure("unsupported", "This media source is not available in this version of OpenWork.");
     if (!navigator.userActivation?.isActive || document.hidden) return failure("gesture", "Start sharing from a button in OpenWork.");
-    if (prompting || active.has(source)) return failure("busy", "Finish the current media request first.");
     const owner = options?.signal ? AbortSignal.any([options.signal, lifetime]) : lifetime;
-    prompting = true;
+    const finishPrompt = active.has(source) ? undefined : beginPermissionPrompt();
+    if (!finishPrompt) return failure("busy", "Finish the current permission request first.");
     const controller = new AbortController();
     const signal = controller.signal;
     let tracks: MediaStreamTrack[] = [];
@@ -92,7 +91,7 @@ export function mediaAccess(name: string, media: NonNullable<ExtensionManifest["
       }
       return revoked;
     } finally {
-      prompting = false;
+      finishPrompt();
       if (!granted) release();
     }
   }

@@ -63,6 +63,31 @@ node -p 'require(process.argv[1]).client.code' "$out/release.json"
 
 Read the generated code as well as the source, permissions, ID and version. The **release digest** covers the entire release including the optional backend. The client hash only covers JavaScript. A digest verifies content, so authenticate the publisher separately.
 
+### Guide Mac permission setup
+
+Use `openwork:permissions` only to help the person set up OpenWork Computer Use on the local Mac. It does **not** give the extension a screenshot, accessibility tree, keyboard or pointer access. To request an actual video or audio track, use the media API instead. Never request Accessibility or Screen Recording just to record audio.
+
+```json
+{
+  "systemPermissions": {
+    "accessibility": "Check that Computer Use can interact with the controls of an approved app.",
+    "screenRecording": "Check that Computer Use can see an approved app window."
+  }
+}
+```
+
+```ts
+import { available, request } from "openwork:permissions"
+
+async function onSetupClick(signal: AbortSignal) {
+  if (!available("accessibility")) return "Open this in OpenWork for Mac."
+  const result = await request("accessibility", { signal })
+  return result.ok ? "Accessibility verified" : result.message
+}
+```
+
+`available` indicates platform and declaration support only. Each `request` needs a user action. OpenWork asks before reporting permission status. A single-permission guide identifies the signed helper in System Settings. The person can cancel or recheck after switching it on. A fresh check of the same local target must confirm the requested permission; opening Settings never counts as success. System grants belong to the helper, persist after closing the guide and can be removed in Privacy & Security. Every computer action still needs the normal Computer Use authorization. No remote, guest, reset or silent grant API is exposed.
+
 ### Ask for media access
 
 For trusted, installed member clients, declare each optional source and its purpose in `openwork.json`. Include where the data goes. The release digest covers the wording. Installing the release does **not** grant device access.

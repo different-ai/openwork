@@ -270,6 +270,10 @@ private final class PermissionCoachTarget: NSView {
 @MainActor
 final class PermissionCoach: NSObject, NSApplicationDelegate {
     private let initialPermission: GuidePermission
+    private let singlePermission: Bool
+    private var complete: Bool {
+        singlePermission ? permissions?[initialPermission] == true : permissions?.ready == true
+    }
     private let hostPID = Responsibility.hostPID
     /// The System Settings entry macOS lists for this request, named by the host.
     private let entry: String? = {
@@ -322,7 +326,8 @@ final class PermissionCoach: NSObject, NSApplicationDelegate {
     private var inputTask: Task<Void, Never>?
     private var captureRequest: Task<Void, Never>?
 
-    init(permission: GuidePermission) {
+    init(permission: GuidePermission, singlePermission: Bool = false) {
+        self.singlePermission = singlePermission
         initialPermission = permission
         currentPermission = permission
         super.init()
@@ -485,12 +490,16 @@ final class PermissionCoach: NSObject, NSApplicationDelegate {
 
     private func render() {
         guard !closed, let panel else { return }
-        if let permissions, permissions[currentPermission] && !permissions.ready {
+        if !singlePermission, let permissions, permissions[currentPermission] && !permissions.ready {
             currentPermission = permissions.accessibility ? .screenRecording : .accessibility
         }
-        let ready = permissions?.ready == true
-        stepLabel.stringValue = ready ? "2 of 2 complete" : (permissions == nil ? "Permission check" :
-            (permissions?.accessibility == true || permissions?.screenRecording == true ? "Step 2 of 2" : "Step 1 of 2"))
+        let ready = complete
+        if singlePermission {
+            stepLabel.stringValue = ready ? initialPermission.title : "OpenWork permission"
+        } else {
+            stepLabel.stringValue = ready ? "2 of 2 complete" : (permissions == nil ? "Permission check" :
+                (permissions?.accessibility == true || permissions?.screenRecording == true ? "Step 2 of 2" : "Step 1 of 2"))
+        }
         let title = ready ? "Ready" : currentPermission.title
         let stepChanged = titleLabel.stringValue != title
         if stepChanged { scrollView?.contentView.scroll(to: .zero) }
@@ -558,7 +567,7 @@ final class PermissionCoach: NSObject, NSApplicationDelegate {
 
     @objc private func advance() {
         if permissions == nil { refresh() }
-        else if permissions?.ready == true {
+        else if complete {
             if emit("return") { dismiss() }
         } else { request(currentPermission) }
     }
@@ -579,7 +588,7 @@ final class PermissionCoach: NSObject, NSApplicationDelegate {
     }
 
     private func request(_ permission: GuidePermission) {
-        guard !closed else { return }
+        guard !closed, !singlePermission || permission == initialPermission else { return }
         currentPermission = permission
         let shouldPrompt = permissions?[permission] != true && requested.insert(permission).inserted
         render()

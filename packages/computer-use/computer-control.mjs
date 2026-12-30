@@ -360,7 +360,7 @@ function deadline(ms) {
  *   protocol: string,
  *   parallel?: boolean,
  *   readiness: () => Promise<{ readiness: string, detail: string, permissions?: { accessibility: boolean, screenRecording: boolean } }>,
- *   setup?: (permission: "accessibility" | "screenRecording") => Promise<{ setupId: string }>,
+ *   setup?: (permission: "accessibility" | "screenRecording", single?: boolean) => Promise<{ setupId: string }>,
  *   dismissSetup?: (setupId?: string) => Promise<void>,
  *   connect: (options: { signal: AbortSignal, presence: { name: string, color: string } | null, background?: boolean, onUi: (value: unknown) => void, onClose: () => void }) => Promise<ComputerTransport>,
  *   device?: { provider: "freestyle" | "daytona", externalId: string },
@@ -1850,13 +1850,13 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
       requests.get(chatKey(grant))?.wake();
       return view(grant);
     },
-    /** @param {{ permission?: "accessibility" | "screenRecording" }} input */
-    async setup({ permission } = {}) {
+    /** @param {{ permission?: "accessibility" | "screenRecording", single?: boolean }} input */
+    async setup({ permission, single = false } = {}) {
       if (closed || resetting || leases.size) throw new Error("Stop computer use before opening permission setup.");
       if (!["accessibility", "screenRecording"].includes(permission)) throw new Error("Choose Accessibility or Screen Recording settings.");
       const local = [...targets.values()].find((target) => target.placement === "local" && typeof target.setup === "function");
       if (!local?.setup) throw new Error("Permission setup is only for this computer.");
-      return local.setup(permission);
+      return single ? local.setup(permission, true) : local.setup(permission);
     },
     /** @param {{ setupId?: string }} input */
     async dismissSetup({ setupId } = {}) {

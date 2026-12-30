@@ -2495,9 +2495,9 @@ const desktopCommandHandlers = {
         ...(input?.windowId !== undefined ? { windowId: input.windowId } : {}),
       });
   },
-  "computerSetup": async (event, permission) => {
+  "computerSetup": async (event, permission, mode) => {
       assertComputerSender(event);
-      return computerControl.setup({ permission });
+      return computerControl.setup({ permission, single: mode === "single" });
   },
   "computerDismissSetup": async (event, setupId) => {
       assertComputerSender(event);
