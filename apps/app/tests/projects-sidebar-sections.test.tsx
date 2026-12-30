@@ -66,7 +66,7 @@ const assigned = (workspaceId: string) => useSessionManagementStore.getState().g
 
 let root: Root | undefined;
 let container: HTMLElement;
-const calls = { open: mock((..._: string[]) => {}), pane: mock((..._: unknown[]) => {}), archive: mock((..._: unknown[]) => {}), retry: mock(() => {}) };
+const calls = { create: mock((..._: unknown[]) => {}), open: mock((..._: string[]) => {}), pane: mock((..._: unknown[]) => {}), archive: mock((..._: unknown[]) => {}), retry: mock(() => {}) };
 
 beforeEach(() => {
   localStorage.clear();
@@ -104,7 +104,7 @@ async function openSidebar({ statuses = {}, inventory = folders, history, target
       chatHistoryStatus={history} onRetryChatHistory={calls.retry}
       workspaceSessionGroups={inventory} selectedWorkspaceId="home" selectedSessionId={null} developerMode={false}
       sessionStatusById={statuses} connectingWorkspaceId={null} workspaceConnectionStateById={{}} newTaskDisabled={false}
-      onSelectWorkspace={noop} onOpenSession={calls.open} onCreateTaskInWorkspace={noop} onCreateSplitTaskInWorkspace={noop}
+      onSelectWorkspace={noop} onOpenSession={calls.open} onCreateTaskInWorkspace={calls.create} onCreateSplitTaskInWorkspace={noop}
       onArchiveSession={calls.archive} onOpenRenameWorkspace={noop} onRevealWorkspace={noop} onForgetWorkspace={noop}
       onOpenCreateWorkspace={noop} onOpenExtensions={noop}
       status={{} as Parameters<typeof AppSidebar>[0]["status"]}
@@ -204,7 +204,7 @@ test("each section is its own group with the same heading as Pinned, and nothing
   }
   await act(async () => useSessionManagementStore.setState({ groupsByWorkspace: {} }));
   expect(container.querySelector("[data-chat-groups]")!.textContent).toBe("");
-  await click(button("Recent chat options"));
+  await act(async () => { recents().querySelector("h2")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
   await click(button("New section"));
   await nameNewSection("Travel");
   expect(section("travel").textContent).toBe("Travel");
@@ -217,6 +217,7 @@ test("on desktop, right-clicking a section opens the system menu", async () => {
   const target = section("travel").querySelector("button")!;
   await act(async () => { target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 12, clientY: 34 })); });
   expect(system.mock.calls[0]?.[0]).toMatchObject({ point: { x: 12, y: 34 }, items: [
+    { id: "new-section", label: "New section" }, { type: "separator" },
     { id: "rename", label: "Rename section" }, { id: "add-chats", label: "Add chats" }, { type: "separator" }, { id: "remove", label: "Remove section" },
   ] });
   expect(document.querySelectorAll('[role="menu"]')).toHaveLength(0);
@@ -225,6 +226,7 @@ test("on desktop, right-clicking a section opens the system menu", async () => {
 
 test("New section asks only for a name and starts empty, ready for a drop", async () => {
   await openSidebar();
+  await act(async () => { section("sales").querySelector("button")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
   await click(button("New section"));
   await nameNewSection("Travel");
   expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0);
@@ -242,7 +244,7 @@ test("right-clicking a section renames, fills or removes it, with Undo", async (
     await act(async () => { target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
     return Array.from(document.querySelectorAll('[role="menuitem"]')).map(item => item.textContent);
   };
-  expect(await open("travel")).toEqual(["Rename section", "Add chats", "Remove section"]);
+  expect(await open("travel")).toEqual(["New section", "Rename section", "Add chats", "Remove section"]);
   await click(button("Rename section"));
   const field = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
   expect(field.value).toBe("Travel");
@@ -262,15 +264,38 @@ test("right-clicking a section renames, fills or removes it, with Undo", async (
   expect(chats(recents())).toContain("Lunch");
   await click(button("Undo"));
   expect(chats(section("trips"))).toEqual(["Lunch"]);
-  expect(await open("sales")).toEqual(["Edit section"]);
+  expect(await open("sales")).toEqual(["New section", "Edit section"]);
 });
 
-test("a new section made from Add to section keeps the chosen chats", async () => {
+test("Add to section only lists existing sections", async () => {
   await openSidebar({ targets: [{ workspaceId: "home", sessionId: "Lunch" }] });
-  await click(button("New section", document.querySelector('[role="dialog"]')!));
-  await nameNewSection("Travel");
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).not.toContain("New section");
+  await click(button("Legal", dialog));
   expect(links()).toEqual([ref("home", "Lunch")]);
+});
+
+test("a personal section prefers its first chat-only project over an unassigned chat", async () => {
+  useSessionManagementStore.setState({ groupsByWorkspace: { ...initial,
+    home: { groups: [{ id: "finance", label: "Finance" }], assignments: { Budget: "finance" } } } });
+  localStorage.setItem(storageKey, JSON.stringify([{ id: "mine", label: "Travel", links: [ref("home", "Lunch"), ref("home", "Budget")] }]));
+  await openSidebar();
+  await click(button("New chat: Travel"));
+  expect(calls.create.mock.calls).toEqual([["home", "finance", "mine"]]);
+});
+
+test("section plus starts a chat in the first project or the default for an empty list", async () => {
+  localStorage.setItem(storageKey, JSON.stringify([{ id: "mine", label: "Travel", links: [] },
+    { id: "team", label: "Team", links: [ref("South", "South quote")] }]));
+  await openSidebar();
+  for (const label of ["Sales", "Legal", "Travel", "Team"]) await click(button(`New chat: ${label}`));
+  expect(calls.create.mock.calls).toEqual([["North", "sales", undefined], ["North", "legal", undefined],
+    ["home", undefined, "mine"], ["South", undefined, "team"]]);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  const { linkCreatedChat } = await import("../src/react-app/domains/session/sidebar/chat-groups-section");
+  await act(async () => linkCreatedChat(scope, "mine", "home", "Lunch"));
   expect(chats(section("travel"))).toEqual(["Lunch"]);
+  expect(chats(recents())).not.toContain("Lunch");
 });
 
 test("dragging files a chat, moves it between sections and takes it out, with Undo", async () => {
@@ -334,6 +359,7 @@ test("archived chats open from the Recent chats menu with search and restore", a
   await openSidebar();
   expect(container.querySelector("[data-global-archived-sessions]")).toBeNull();
   await click(button("Recent chat options"));
+  expect(document.querySelector('[role="menu"]')!.textContent).not.toContain("New section");
   await click(button("Archived chats"));
   const archive = container.querySelector("[data-archived-chats]")!;
   expect(chats(archive)).toEqual(["Old quote", "Older plan"]);

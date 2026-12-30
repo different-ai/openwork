@@ -296,6 +296,7 @@ import { CommandPalette, type PaletteItem, type SessionGroupOption } from "./com
 import { buildCommandPaletteSessions } from "./command-palette-sessions";
 import { commandPaletteModelOptions, commandPaletteModelTarget, createCommandPaletteModelControls } from "./command-palette-models";
 import { requestSessionDialog } from "./session-actions-bus";
+import { linkCreatedChat } from "@/react-app/domains/session/sidebar/chat-groups-section";
 import { buildSessionMenuActions, chatGroupMenu } from "@/react-app/domains/session/sidebar/session-menu-actions";
 import { sessionMenuActionsToPalette } from "./command-palette-session-actions";
 import type { ThinkingModeShortcutDirection } from "./thinking-mode-shortcut";
@@ -2918,7 +2919,9 @@ export function SessionRoute() {
   }, [navigate, selectedWorkspaceId, sessionDraftScope]);
 
   const newTaskComposerContext = useMemo<NewTaskComposerContext | null>(() => {
-    const destination = { workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined };
+    const query = new URLSearchParams(location.search);
+    const destination = { workspaceId: selectedWorkspaceId, groupId: query.get("draftGroup") || undefined,
+      sectionId: projects.active ? query.get("draftSection") || undefined : undefined };
     return {
       client,
       workspaceId: selectedWorkspaceId || null,
@@ -2931,6 +2934,7 @@ export function SessionRoute() {
         label: projects.active && workspace.id === projects.homeId ? t("projects.none") : workspace.displayNameResolved,
       })),
       onChangeDestination: (source, destination, state) => {
+        if (source.sectionId) destination = { ...destination, sectionId: source.sectionId };
         moveNewSessionDraft(sessionDraftScope, source, destination, state);
         if (destination.parent) {
           const workbench = useWorkbenchStore.getState();
@@ -4060,13 +4064,12 @@ export function SessionRoute() {
   ));
   const paletteDraftGroupMove = useMemo(() => {
     if (!selectedWorkspaceId) return null;
-    const draftGroup = new URLSearchParams(location.search).get("draftGroup") || undefined;
     const destination = paletteDraftDestination
-      ?? (selectedSessionId ? null : { workspaceId: selectedWorkspaceId, groupId: draftGroup });
+      ?? (selectedSessionId ? null : newTaskComposerContext?.destination);
     if (!destination || destination.workspaceId !== selectedWorkspaceId) return null;
     const draftOwnerKey = newSessionDraftOwnerKey(sessionDraftScope, destination);
     return draftOwnerKey ? { draftOwnerKey, groupId: destination.groupId ?? null } : null;
-  }, [location.search, paletteDraftDestination, selectedSessionId, selectedWorkspaceId, sessionDraftScope]);
+  }, [newTaskComposerContext?.destination, paletteDraftDestination, selectedSessionId, selectedWorkspaceId, sessionDraftScope]);
 
   const currentSessionGroupId = paletteDraftGroupMove
     ? paletteDraftGroupMove.groupId
@@ -4863,8 +4866,8 @@ export function SessionRoute() {
           navigateToWorkspaceSession(workspaceId, sessionId);
         },
         onPrefetchSession: handlePrefetchSession,
-        onCreateTaskInWorkspace: (workspaceId, groupId) => {
-          openNewSessionDraft({ workspaceId, groupId }, navigate);
+        onCreateTaskInWorkspace: (workspaceId, groupId, sectionId) => {
+          openNewSessionDraft({ workspaceId, groupId, sectionId }, navigate);
           focusPromptSoon();
         },
         onCreateSplitTaskInWorkspace: handleCreateSplitTaskInWorkspace,
@@ -4894,6 +4897,7 @@ export function SessionRoute() {
           } else {
             const query = new URLSearchParams({ pendingConversation: pending.id });
             if (destination.groupId) query.set("draftGroup", destination.groupId);
+            if (destination.sectionId) query.set("draftSection", destination.sectionId);
             openPending(pending.id, `${workspaceSessionRoute(workspaceId)}?${query}`);
           }
           const workspace = workspaces.find((item) => item.id === workspaceId);
@@ -4913,6 +4917,9 @@ export function SessionRoute() {
             });
           }, (created) => {
             const current = usePendingConversationStore.getState().conversations[pending.id];
+            if (current && destination.sectionId && projects.chatGroups) {
+              linkCreatedChat(projects.chatGroups.scope, destination.sectionId, workspaceId, created.session.id);
+            }
             if (current) publishCreatedConversation(current, created, agent, workspace?.displayNameResolved);
           }, applyCreatedConversationComputer);
         },

@@ -62,6 +62,14 @@ function update(key: string, change: (groups: ChatGroup[]) => ChatGroup[]) {
   return true;
 }
 
+export function linkCreatedChat(scope: string, sectionId: string, workspaceId: string, sessionId: string) {
+  update(`openwork.chat-groups.v1:${scope}`, groups => {
+    const group = groups.find(item => item.id === sectionId && !item.id.startsWith("folder:"));
+    if (!group) return groups;
+    return saveGroup(groups, { ...group, links: [...group.links, sessionSelectionKey({ workspaceId, sessionId })] });
+  });
+}
+
 export function newChatGroup(links: string[] = []): GroupEntry {
   return { id: crypto.randomUUID(), label: "", links, assigned: new Set() };
 }
@@ -128,6 +136,7 @@ export function RecentChatsDropZone({ index, filed, children }: {
 
 export function ChatGroupsSection({ controls, index, editor, setEditor, renderActions, ...rows }: SectionRows & {
   renderActions: SectionActions;
+  renderDraft: (workspaceId: string, groupId?: string, sectionId?: string) => ReactNode;
   controls: ChatGroupControls;
   index: ReturnType<typeof useChatSections>;
   editor: GroupEntry | ChatSection | null;
@@ -143,7 +152,7 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
     setRenaming(null);
     controls.select(null);
   };
-  const create = () => setEditor(newChatGroup(targets));
+  const create = () => setEditor(newChatGroup());
   const save = (group: GroupEntry | ChatSection, label: string, links: string[]) => {
     if (!update(key, current => "sources" in group
       ? saveSectionLinks(current, group, links)
@@ -171,16 +180,8 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
       { type: "item", id: "remove", label: t("chat_groups.remove"), icon: <Trash2 className="size-4" />, variant: "destructive", onSelect: () => remove(personal) },
     ];
   };
-  const createButton = (
-    <PublicPart path="sidebar.projects.groups.create" value={{
-      label: sections.length ? t("chat_groups.new") : "", Icon: Plus, empty: sections.length === 0, invoke: create,
-    }}>
-      {({ label, Icon, empty, invoke }) => !label ? null : empty
-        ? <SidebarMenuButton onClick={invoke} className="ps-0 text-sm text-muted-foreground"><Icon />{label}</SidebarMenuButton>
-        : <button type="button" className={cn(SIDEBAR_HEADER_ICON_BUTTON, HEADING_CONTROL)} onClick={invoke}
-            aria-label={label} title={label}><Icon className="size-3.5" /></button>}
-    </PublicPart>
-  );
+  const { onCreateTaskInWorkspace } = useSidebarContext();
+  const createSection: MenuAction = { type: "item", id: "new-section", label: t("chat_groups.new"), icon: <Plus className="size-4" />, onSelect: create };
   const anyOpen = sections.some(section => !closed.includes(section.key));
   return <div data-chat-groups>
     <SidebarGroup className="items-start px-3 pt-4 empty:hidden">
@@ -190,12 +191,22 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
       }}>
         {projectGroupsHeading}
       </PublicPart>}
-      {!sections.length && createButton}
+
       {!readable && <p role="alert" className="text-xs text-destructive">{t("chat_groups.storage_error")}</p>}
     </SidebarGroup>
     {sections.map(section => {
       const members = groupMembers(section, chats);
-      const open = members.length > 0 && !closed.includes(section.key);
+      const project = section.sources.find(source => source.project)?.project;
+      const first = members.find(chat => chat.workspaceId !== controls.homeId || chat.groupId) ?? members[0];
+      const workspaceId = project?.workspaceId ?? first?.workspaceId ?? controls.homeId;
+      const groupId = project?.group.id ?? first?.groupId;
+      const sectionId = project ? undefined : section.sources[0]?.id;
+      const startChat = () => {
+        if (!workspaceId) return;
+        setClosed(section.key, false);
+        onCreateTaskInWorkspace(workspaceId, groupId, sectionId);
+      };
+      const open = !closed.includes(section.key);
       const drop = (session: DraggedSession) => {
         setClosed(section.key, false);
         moveChats(index, draggedKeys(session), { leave: sections.filter(item => item.key === session.section), join: section },
@@ -204,7 +215,7 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
       return <SidebarGroup key={section.key} className="pb-0 pt-4">
         <SessionDropZone data-chat-section={section.key} className="rounded-md data-session-drop-target:bg-sidebar-accent" accepts={session => !inSection(section, draggedKey(session))} onDropSession={drop}>
           <Collapsible open={open} onOpenChange={next => setClosed(section.key, !next)}>
-            <ActionContextMenu actions={menu(section)} render={<div className="group/heading flex h-6 items-center pe-2 ps-3" />}>
+            <ActionContextMenu actions={[createSection, { type: "separator" }, ...menu(section)]} render={<div className="group/heading flex h-6 items-center pe-2 ps-3" />}>
               <CollapsibleTrigger className={cn(SIDEBAR_SECTION_LABEL, "flex h-6 min-w-0 flex-1 items-center gap-1 text-start hover:text-foreground")}>
                 <PublicPart path="sidebar.projects.groups.item" value={{ expanded: open, sourceCount: section.sources.length }}>
                   <span className="min-w-0 truncate" title={section.label}>{section.label}</span>
@@ -218,7 +229,10 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
                   <Icon className="size-3.5" />
                 </button>}
               </PublicPart>
-              {createButton}
+              <PublicPart path="sidebar.projects.groups.create" value={{ label: t("projects.new_chat"), Icon: Plus, empty: !members.length, invoke: startChat }}>
+                {({ label, Icon, invoke }) => <button type="button" className={cn(SIDEBAR_HEADER_ICON_BUTTON, HEADING_CONTROL)}
+                  disabled={!workspaceId} onClick={invoke} aria-label={`${label}: ${section.label}`} title={label}><Icon className="size-3.5" /></button>}
+              </PublicPart>
             </ActionContextMenu>
             <CollapsibleContent>
               {open && <SessionSectionContext.Provider value={{
@@ -226,7 +240,12 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
                 contains: session => inSection(section, draggedKey(session)),
                 remove: session => moveChats(index, [draggedKey(session)], { leave: [section] }, t("chat_groups.chat_removed", { name: section.label })),
               }}>
-                <SectionChats section={section} members={members} {...rows} />
+                <SidebarMenuSub className="empty:hidden">
+                  {project ? section.sources.map(source => source.project && <Fragment key={source.id}>
+                    {rows.renderDraft(source.project.workspaceId, source.project.group.id)}
+                  </Fragment>) : workspaceId && rows.renderDraft(workspaceId, groupId, sectionId)}
+                </SidebarMenuSub>
+                {members.length > 0 && <SectionChats section={section} members={members} {...rows} />}
               </SessionSectionContext.Provider>}
             </CollapsibleContent>
           </Collapsible>
@@ -250,7 +269,7 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
               {!missing.length && <span className="ms-auto text-xs">{t("chat_groups.added")}</span>}
             </Button>;
           })}
-          <Button variant="ghost" className="w-full justify-start" onClick={create}><Plus />{t("chat_groups.new")}</Button>
+          {!sections.length && <p className="text-sm text-muted-foreground">{t("chat_groups.none")}</p>}
         </div>
       </DialogContent>
     </Dialog>}
