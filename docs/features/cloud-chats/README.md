@@ -137,7 +137,7 @@ Open the Computer picker in the top bar before sending. On a new chat, choose **
 
 Native remote sessions run the conversation on a remote target. A Cloud chat stays in workerd and delegates only approved tool calls. Signing in to a VM or seeing it in the device list does not grant access to its files or make it a Cloud chat target. **No computer** does not fall back to **This device**.
 
-New chats default to **Cloud sandbox** or, if it isn't offered, your available Cloud workspace. Listing the workspace leaves it asleep. The first tool request wakes it. Changing the computer keeps the same conversation.
+If you already have a Web computer, you can still select it in the Computer menu to work with its files. Listing or selecting it leaves it asleep. The first tool request wakes it. With no saved preference, new chats start with **No computer** unless your deployment offers a managed **Cloud sandbox**. Changing the computer keeps the same conversation.
 
 ![A local Cloud chat writing and reading a file on the selected test workspace](./selected-workspace.png)
 
@@ -290,7 +290,7 @@ node --conditions=development --import tsx --test --test-concurrency=1 "$C/sync-
 
 ### Choose a Computer before the first task
 
-In the Cloud workspace, open **New session** and use the Computer menu in the top bar. Once confirmed, your choice becomes the preference for new chats in this browser, for this account and organization. If that Computer is offline or no longer available, a new chat uses Cloud when available. An existing chat or a Computer you explicitly picked for this draft never switches automatically. If the selection cannot be confirmed, the message stays unsent. Choose **No computer** to turn off computer tools for this chat and clear the preference.
+In the Cloud workspace, open **New session** and use the Computer menu in the top bar. Once confirmed, your choice becomes the preference for new chats in this browser, for this account and organization. If that Computer is unavailable, new chats use the managed **Cloud sandbox** when offered, otherwise **No computer**. An existing chat or a Computer you explicitly picked for this draft never switches automatically. If the selection cannot be confirmed, the message stays unsent. Choose **No computer** to turn off computer tools for this chat and clear the preference.
 
 ![The Computer menu on a new Cloud session with an unsent draft](./first-task-computer.png)
 
@@ -356,7 +356,7 @@ Calls for one workspace run one at a time. The workspace key is a parameter of t
 
 ### The default Computer
 
-The new chat picker checks the signed-in member's available Computers. It uses a confirmed preference first, then the managed Cloud sandbox, then the member's Cloud workspace. The client binds a workspace or preferred non-managed Computer before sending. It never chooses a registered VM or desktop without a prior choice.
+The new chat picker checks the signed-in member's available Computers. Only a confirmed preference can select a member's Web computer, registered VM or desktop for a new chat. With no preference, the first send can proceed without waiting for the computer directory.
 
 For a chat with no saved selection, the worker can adopt only the managed Cloud sandbox:
 
