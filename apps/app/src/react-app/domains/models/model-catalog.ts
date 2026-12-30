@@ -1,9 +1,11 @@
+import { AUTO_MODEL_ID, AUTO_PROVIDER_ID, FREE_MODELS_BEST_FIRST, KEYLESS_PROVIDER_ID } from "@/app/constants";
 import { AUTO_ROUTER_PROVIDER_ID, autoRouterIdFromModel } from "@openwork/types/den/auto-router";
 import { FAST_DEFAULT_VARIANT } from "@openwork/types/cloud-model-fast";
 import { getModelBehaviorControls, getModelBehaviorSelection } from "@/app/lib/model-behavior";
 import { DEFAULT_MODEL } from "@/app/constants";
 import type { ModelOption, ModelRef } from "@/app/types";
 import type { CloudImportedProvider } from "@/app/cloud/import-state";
+import { t } from "@/i18n";
 import { modelRefKey, nextFavoriteModel } from "../session/models/model-collections-store";
 
 export type ModelPickerCatalogState = {
@@ -47,15 +49,24 @@ export function modelTriggerSettings(input: {
   return { fast: false, summary: listed || input.verified ? nonDefaultModelSummary(input.model, input.value, selection.label) : null };
 }
 
-export const AUTO_MODEL_ID = "openai/gpt-6-luna";
-export const AUTO_PROVIDER_ID = "openwork-free";
+export { AUTO_MODEL_ID, AUTO_PROVIDER_ID };
 export const FREE_MODEL_NAME = "OpenWork Free";
 export const FREE_MODEL_ENGINE_TITLE = "GPT-6 Luna";
 export const AUTO_ROUTER_GROUP = "Smart";
+export const FREE_GROUP = "Free";
 export const SMART_MODEL_FALLBACK_NAME = "Smart";
 
 export function isAutoRouterModel(model: ModelRef | null | undefined) {
   return model?.providerID === AUTO_ROUTER_PROVIDER_ID;
+}
+
+export function isKeylessModel(model: ModelRef | null | undefined) {
+  return model?.providerID === KEYLESS_PROVIDER_ID;
+}
+
+function freeModelRank(model: ModelRef) {
+  const rank = FREE_MODELS_BEST_FIRST.findIndex((ranked) => modelRefKey(ranked) === modelRefKey(model));
+  return rank === -1 ? FREE_MODELS_BEST_FIRST.length : rank;
 }
 
 export function managesOwnBehavior(model: ModelRef | null | undefined) {
@@ -149,6 +160,8 @@ const MODEL_MAKERS: readonly [RegExp, string][] = [
 ];
 
 export function modelMakerId(model: ModelRef & { title?: string }): string | null {
+  const free = FREE_MODELS_BEST_FIRST[freeModelRank(model)];
+  if (free) return free.maker;
   const text = `${model.title ?? ""} ${model.modelID}`.toLowerCase();
   return MODEL_MAKERS.find(([pattern]) => pattern.test(text))?.[1] ?? null;
 }
@@ -156,6 +169,7 @@ export function modelMakerId(model: ModelRef & { title?: string }): string | nul
 export function modelStateLabel(model: ModelOption): string | null {
   if (model.gatewayAuthorization) return "Sign-in required";
   if (model.organizationPinOrder !== undefined) return "Pinned by your org";
+  if (isKeylessModel(model)) return t("models.keyless_notice");
   return null;
 }
 
@@ -207,7 +221,7 @@ export function nextPinnedModel(options: readonly ModelOption[], personal: reado
 }
 
 export function nextModelSource(options: readonly ModelOption[], pins: readonly ModelOption[], current: ModelRef | null) {
-  const available = [...pins, ...options].filter((option) => !option.disabled);
+  const available = [...pins, ...options].filter((option) => !option.disabled && !isKeylessModel(option));
   const sources = [...new Set(available.map(modelSource))];
   if (sources.length < 2) return null;
   const source = current ? modelSource(options.find((option) => modelRefKey(option) === modelRefKey(current)) ?? current) : null;
@@ -235,7 +249,11 @@ export function modelGroups(options: readonly ModelOption[], personal: readonly 
     .sort((a, b) => modelTitle(a).localeCompare(modelTitle(b)) || a.modelID.localeCompare(b.modelID)));
   add("Pinned", orderedModelPins(available, personal));
   add("Recent", recent.flatMap((model) => available.filter((option) => modelRefKey(option) === modelRefKey(model))), false);
-  add("OpenWork Models", available.filter((option) => option.providerID === "openwork" || option.providerID === AUTO_PROVIDER_ID));
+  const free = available.some(isKeylessModel)
+    ? available.filter((option) => isAutoModel(option) || isKeylessModel(option)).sort((a, b) => freeModelRank(a) - freeModelRank(b))
+    : [];
+  add("OpenWork Models", available.filter((option) => (option.providerID === "openwork" || option.providerID === AUTO_PROVIDER_ID) && !free.includes(option)));
+  add(FREE_GROUP, free);
   const providers = [...new Set(available.map((option) => option.providerID))].sort((a, b) => {
     const name = (id: string) => available.find((option) => option.providerID === id)?.description || id;
     return name(a).localeCompare(name(b));
@@ -256,7 +274,7 @@ export function nextAvailableModel(
 ): ModelOption | null {
   const skip = modelRefKey(unavailable);
   return modelGroups(options, personal, recent).flatMap((group) => group.items)
-    .find((option) => modelRefKey(option) !== skip && usable(option)) ?? null;
+    .find((option) => modelRefKey(option) !== skip && !isKeylessModel(option) && usable(option)) ?? null;
 }
 
 export function isPinModelShortcut(event: { key: string; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey: boolean }) {

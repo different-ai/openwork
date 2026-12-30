@@ -26,6 +26,22 @@ function expectOpenWorkMark(markup: string) {
   expect(markup).not.toMatch(/fill="(?:#|white|black)/);
 }
 
+describe("free model marks", () => {
+  test.each(["kilo", "kilo-free"])("%s is drawn in the text color, so it shows in every theme", (providerId) => {
+    const markup = renderToStaticMarkup(createElement(ProviderIcon, { providerId }));
+    expect(markup).toContain('fill="currentColor"');
+    expect(markup).not.toContain("<img");
+  });
+
+  test("the makers resolve through the logo sources the app already uses", () => {
+    const favicon = (domain: string) => `https://www.google.com/s2/favicons?sz=64&domain=${domain}`;
+    expect(providerLogoCandidates({ providerId: "reflection-ai" })).toEqual([favicon("reflection.ai")]);
+    expect(providerLogoCandidates({ providerId: "particle-ai" })).toEqual([favicon("particle.ai")]);
+    expect(providerLogoCandidates({ providerId: "upstage-ai" })).toEqual([favicon("upstage.ai")]);
+    expect(providerLogoCandidates({ providerId: "nvidia" })).toEqual(["https://cdn.simpleicons.org/nvidia"]);
+  });
+});
+
 describe("OpenWork provider brand mark", () => {
   test.each([
     { providerId: "openwork" },

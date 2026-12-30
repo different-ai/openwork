@@ -5,7 +5,7 @@ import { useEffect, type ReactNode } from "react";
 import { Toaster } from "@/components/ui/sonner";
 
 import { isWebDeployment } from "@/app/lib/openwork-deployment";
-import { hydrateOpenworkServerSettingsFromEnv } from "@/app/lib/openwork-server";
+import { createOpenworkServerClient, hydrateOpenworkServerSettingsFromEnv } from "@/app/lib/openwork-server";
 import { isDesktopRuntime } from "@/app/utils";
 import { ConnectLinkProvider } from "@/react-app/domains/cloud/connect-link-provider";
 import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
@@ -102,6 +102,18 @@ function WorkspaceBridges({ children }: AppProvidersProps) {
     networkMode: "always",
     gcTime: 0,
     refetchOnWindowFocus: false,
+  });
+  const keylessModels = useResolvedDesktopFeature("keylessModels");
+  useQuery({
+    queryKey: ["desktop", "keyless-models", keylessModels],
+    queryFn: async () => {
+      const { normalizedBaseUrl: baseUrl, resolvedHostToken: hostToken } = await resolveOpenworkConnection();
+      if (!baseUrl || !hostToken) throw new Error("The local server is not ready.");
+      return createOpenworkServerClient({ baseUrl, hostToken }).setKeylessModels(keylessModels === true);
+    },
+    enabled: isDesktopRuntime() && keylessModels !== undefined,
+    networkMode: "always",
+    gcTime: 0,
   });
 
   return (

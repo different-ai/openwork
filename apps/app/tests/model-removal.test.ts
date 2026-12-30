@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { KEYLESS_PROVIDER_ID } from "../src/app/constants";
 import type { ModelOption } from "../src/app/types";
 import { confirmedOrganizationRemoval, closestAvailableModel } from "../src/react-app/domains/session/surface/model-removal";
 import { computeModelAvailability, createUnavailableConfirmationGate } from "../src/react-app/domains/session/surface/model-availability";
@@ -67,6 +68,13 @@ describe("closest usable model", () => {
     expect(closestAvailableModel([luna, gemini], [gemini], [luna], old, () => true)).toEqual(gemini);
     expect(closestAvailableModel([luna, gemini], [], [gemini], old, () => true)).toEqual(gemini);
     expect(closestAvailableModel([luna, gemini], [], [], old, () => true)).toEqual(luna);
+  });
+  test("free models without a key are neither picked nor replaced on the person's behalf", () => {
+    const beam = option(KEYLESS_PROVIDER_ID, "reflection/beam-contributor", "Beam 1.0");
+    const auto = option(KEYLESS_PROVIDER_ID, "kilo-auto/free", "Auto Free");
+    expect(closestAvailableModel([beam, luna], [beam], [beam], old, () => true)).toEqual(luna);
+    expect(closestAvailableModel([beam], [beam], [], old, () => true)).toBeNull();
+    expect(closestAvailableModel([sonnet, auto], [], [], beam, () => true)).toBeNull();
   });
   test("never picks an unavailable, disabled, same, or sign-in-required model", () => {
     expect(closestAvailableModel([{ ...sonnet, disabled: true }, { ...haiku, gatewayAuthorization: { cloudProviderId: "ipr_gateway", credentialSetId: "gcs_auth" } }, luna], [], [], old, () => false)).toBeNull();

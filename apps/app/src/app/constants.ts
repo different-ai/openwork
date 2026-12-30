@@ -191,3 +191,16 @@ export function filterOpenWorkExtensionCatalogForPlatform<TEntry extends Pick<Mc
     return !platforms || platforms.includes(platform);
   });
 }
+
+export const AUTO_MODEL_ID = "openai/gpt-6-luna";
+export const AUTO_PROVIDER_ID = "openwork-free";
+export const KEYLESS_PROVIDER_ID = "kilo-free";
+
+export const FREE_MODELS_BEST_FIRST = [
+  { providerID: AUTO_PROVIDER_ID, modelID: AUTO_MODEL_ID, title: "GPT-6 Luna", maker: "openai", rating: null },
+  { providerID: KEYLESS_PROVIDER_ID, modelID: "reflection/beam-contributor", title: "Beam 1.0", maker: "reflection-ai", rating: 8 },
+  { providerID: KEYLESS_PROVIDER_ID, modelID: "particle-ai/particle-1:free", title: "Particle-1", maker: "particle-ai", rating: 7.5 },
+  { providerID: KEYLESS_PROVIDER_ID, modelID: "upstage/solar-mini-4-5-free", title: "Solar Mini 4.5", maker: "upstage-ai", rating: 7 },
+  { providerID: KEYLESS_PROVIDER_ID, modelID: "nvidia/nemotron-3.5-super-vl:free", title: "Nemotron 3.5 Super VL", maker: "nvidia", rating: 7 },
+  { providerID: KEYLESS_PROVIDER_ID, modelID: "kilo-auto/free", title: "Auto Free", maker: "kilo", rating: 7 },
+];

@@ -56,6 +56,7 @@ import { clearSessionDraft, saveSessionDraft } from "../sync/draft-store";
 import { useCloudChatAccess, useDesktopFeature } from "../status/use-desktop-feature";
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope";
 import { CloudRunComputerPicker, CloudRunControl, CloudWorkspaceDraftPicker, type CloudRunComputerChoice } from "./cloud-run-control";
+import type { FreeModelNotice } from "../models/free-model-chain";
 import { useCloudComposerOptions } from "./cloud-composer-options";
 import { prepareCloudDraft } from "./cloud-draft";
 import { useStartCloudRun } from "./use-start-cloud-run";
@@ -77,6 +78,7 @@ export type NewTaskComposerContext = {
   modelUnavailable?: boolean;
   modelUnavailableMessage?: string | null;
   modelRecoveryScope?: string;
+  freeModelNotice?: FreeModelNotice | null;
   organizationModelsEmpty?: boolean;
   onRefreshOrganizationModels?: () => void | Promise<void>;
   modelPickerOpen: boolean;
@@ -702,6 +704,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     modelUnavailable: context?.modelUnavailable,
     modelUnavailableMessage: context?.modelUnavailableMessage,
     modelRecoveryScope: context?.modelRecoveryScope,
+    freeModelNotice: context?.freeModelNotice,
     organizationModelsEmpty: context?.organizationModelsEmpty,
     modelPickerOpen: context?.modelPickerOpen ?? false,
     selectedModel: context?.selectedModel ?? FALLBACK_MODEL,

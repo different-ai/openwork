@@ -18,6 +18,16 @@ export type Parts = {
   /** @preserve */
   "composer.toolbar.refresh": { label: string; Icon: Glyph; disabled: boolean }
   /** @preserve */
+  "composer.freeModel.note.change": { label: string }
+  /** @preserve */
+  "composer.freeModel.note.dismiss": { label: string; Icon: Glyph }
+  /** @preserve */
+  "composer.freeModel.question.model": { label: string }
+  /** @preserve */
+  "composer.freeModel.question.later": { label: string }
+  /** @preserve */
+  "composer.freeModel.question.accept": { label: string }
+  /** @preserve */
   "composer.attachments": { label: string; Icon: Glyph; open: boolean; disabled: boolean }
   /** @preserve */
   "composer.attachments.direct": { label: string; Icon: Glyph; disabled: boolean }

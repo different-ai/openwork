@@ -36,6 +36,7 @@ import {
   subscribeQueuedDrain,
 } from "../surface/queued-drain-machine";
 import { hasComposerAutoSend } from "../surface/composer-auto-send";
+import { askForFreeModel, freeModelQuestionOpen } from "../models/free-model-chain";
 import { getSessionModelSelection, useSessionModelStore } from "../surface/session-model-store";
 import { restoreSessionModel } from "../surface/use-restore-session-model";
 import { draftToParts } from "./draft-parts";
@@ -48,7 +49,7 @@ import {
   type QueuedSendContext,
 } from "./queued-send-context";
 import { submitAfterDismissingSessionQuestions } from "./session-question-dismissal";
-import { ensureWorkspaceSessionSync, trackWorkspaceSessionSync } from "./session-sync";
+import { ensureWorkspaceSessionSync, trackWorkspaceSessionSync, transcriptHasImages } from "./session-sync";
 
 type WatchedSession = {
   sessionId: string;
@@ -149,7 +150,14 @@ async function performQueuedDraftSend(
         isCurrent: () => getQueuedSendGeneration(sessionId) === generation && getQueuedSendContext(sessionId) === context && context.isCurrent?.() !== false,
       });
       if (result?.outcome === "cancelled") { turn.cancel(); return "cancelled"; }
-      if (result?.outcome === "blocked") throw new AutoAccessRejected(result.wall);
+      if (result?.outcome === "blocked") {
+        const asked = askForFreeModel({ sessionId, engine: context.opencodeBaseUrl, model: sendModel, failure: { wall: result.wall },
+          images: draft.attachments.some((attachment) => attachment.kind === "image") || transcriptHasImages(context.workspaceId, sessionId),
+          onAnswer: () => dispatchQueuedDrain(sessionId, { type: "user_retry" }) });
+        if (!asked) throw new AutoAccessRejected(result.wall);
+        turn.cancel();
+        return "cancelled";
+      }
     }
     const command = draft.command;
     if (command) {
@@ -423,7 +431,7 @@ async function attemptDrain(sessionId: string) {
   const context = getQueuedSendContext(sessionId);
   if (!context) return;
   const nextItem = getNextComposerQueuedDraft(useComposerStateStore.getState(), sessionId, context.owner, getQueuedSendGeneration(sessionId));
-  if (!nextItem || hasComposerAutoSend(sessionId)
+  if (!nextItem || hasComposerAutoSend(sessionId) || freeModelQuestionOpen(sessionId)
     || (context.owner && hasComposerAutoSend(sessionId, context.owner))) return;
   if (!nextItem.steer && watched.lastObservedStatus?.type !== "idle") return;
   if (sessionWorkHeld(context.opencodeBaseUrl, sessionId)) return;

@@ -767,6 +767,20 @@ export type UI = {
       group?: PartChange<Parts["composer.attachments.group"], false>
       search?: PartChange<Parts["composer.attachments.search"], true>
     }
+    freeModel?: {
+      when?: PartCondition
+      note?: {
+        when?: PartCondition
+        change?: PartChange<Parts["composer.freeModel.note.change"], true>
+        dismiss?: PartChange<Parts["composer.freeModel.note.dismiss"], true>
+      }
+      question?: {
+        when?: PartCondition
+        accept?: PartChange<Parts["composer.freeModel.question.accept"], true>
+        later?: PartChange<Parts["composer.freeModel.question.later"], true>
+        model?: PartChange<Parts["composer.freeModel.question.model"], true>
+      }
+    }
     remoteAccess?: PartChange<Parts["composer.remoteAccess"], true> & {
       allow?: PartChange<Parts["composer.remoteAccess.allow"], true>
       decline?: PartChange<Parts["composer.remoteAccess.decline"], true>
@@ -3453,6 +3467,11 @@ export const partDefinitions = {
   "composer.toolbar.context": { fields: [], data: [], preserve: true },
   "composer.toolbar.sandbox": { fields: [], data: [], preserve: true },
   "composer.toolbar.refresh": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
+  "composer.freeModel.note.change": { fields: ["label"], data: ["label"], preserve: true },
+  "composer.freeModel.note.dismiss": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
+  "composer.freeModel.question.model": { fields: ["label"], data: ["label"], preserve: true },
+  "composer.freeModel.question.later": { fields: ["label"], data: ["label"], preserve: true },
+  "composer.freeModel.question.accept": { fields: ["label"], data: ["label"], preserve: true },
   "composer.attachments": { fields: ["icon","label"], data: ["Icon","disabled","label","open"], preserve: true },
   "composer.attachments.direct": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
   "composer.attachments.search": { fields: ["placeholder"], data: ["placeholder","view"], preserve: true },

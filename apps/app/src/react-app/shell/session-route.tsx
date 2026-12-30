@@ -218,6 +218,7 @@ import { modelRecoveryChatKey, useModelRecoveryStore } from "@/react-app/domains
 import { readModelDisplayMemory, rememberModelDisplayNames } from "@/react-app/domains/session/surface/model-display-memory";
 import { useSessionFindStore } from "@/react-app/domains/session/surface/find-store";
 import { useModelPicker } from "@/react-app/domains/session/modals/use-model-picker";
+import { freeModelForNewChat, newChatFreeModelNotice, useFreeModelChain } from "@/react-app/domains/session/models/free-model-chain";
 import { ModelPickerMediaContext } from "@/react-app/kernel/model-picker-media";
 import { usePreWorkspaceGatewayModels } from "@/react-app/domains/models/use-pre-workspace-gateway-models";
 import { GatewayModelAccessProvider, type GatewayModelSelectionHandle } from "@/react-app/domains/connections/provider-auth/gateway-model-access";
@@ -260,7 +261,7 @@ import { assignedModelOptions, mergeModelOptions } from "@/react-app/domains/con
 import { runtimeModelOptions } from "@/react-app/domains/models/catalog";
 import { CloudEngineCatalogContext, cloudEngineCatalogStatus } from "@/react-app/kernel/cloud-catalog-state";
 import { pickerFallbackModels } from "@/react-app/domains/connections/provider-auth/live-provider-sync";
-import { withImportedModelMetadata, isAutoModel, isRetiredStarterModel, shouldSelectInitialAuto, starterModel, openWorkModelsLunaReplacement, EXPLICIT_MODEL_CHOICE_KEY } from "@/react-app/domains/models/model-catalog";
+import { withImportedModelMetadata, isAutoModel, isKeylessModel, isRetiredStarterModel, shouldSelectInitialAuto, starterModel, openWorkModelsLunaReplacement, EXPLICIT_MODEL_CHOICE_KEY } from "@/react-app/domains/models/model-catalog";
 import {
   filterEntitledModelOptions,
   keylessProviderIds,
@@ -733,7 +734,10 @@ export function SessionRoute() {
   const observedAutoSnapshot = useObservedAutoAccessSnapshot(autoAccessWorkspace);
   const observedAutoStatus = observedAutoSnapshot?.status === "success" ? observedAutoSnapshot.data : undefined;
   const autoChecking = isDesktopRuntime() && observedAutoSnapshot?.status !== "error" && !observedAutoStatus;
-  const newTaskModel = modelForNewTask(configuredNewTaskModel, observedAutoStatus, autoChecking);
+  const allowedNewTaskModel = modelForNewTask(configuredNewTaskModel, observedAutoStatus, autoChecking);
+  const starterAccess = useMemo(() => observedAutoStatus ? { status: observedAutoStatus, checkedAt: observedAutoSnapshot?.dataUpdatedAt ?? 0 } : null,
+    [observedAutoStatus, observedAutoSnapshot?.dataUpdatedAt]);
+  const freeModelStops = useFreeModelChain((state) => state.stops);
   const newTaskVariant = newChatDefault.variant;
   useWorkspaceDefaultModelSync({ endpoint: selectedWorkspaceEndpoint, connected: !selectedWorkspaceError,
     model: modelForNewTask(sharedNewChatDefault.model, observedAutoStatus, autoChecking), variant: sharedNewChatDefault.variant, pending: autoChecking });
@@ -1341,8 +1345,6 @@ export function SessionRoute() {
       defaultModel: local.prefs.defaultModel,
       modelVariant: local.prefs.modelVariant ?? null,
     });
-  const newTaskBehavior = useMemo(() => getModelBehaviorSummary(newTaskModel?.providerID ?? "",
-    newTaskModel ? providerCatalog[newTaskModel.providerID]?.[newTaskModel.modelID] : undefined, newTaskVariant), [newTaskModel, newTaskVariant, providerCatalog]);
   const engineRootEndpoint = useMemo(
     () => (isDesktopRuntime() && !loading && workspaces.length === 0
       ? resolveEngineRootEndpoint({ baseUrl, token })
@@ -1551,6 +1553,14 @@ export function SessionRoute() {
     providerListQuery.data,
     restrictToCloudProviders,
   ]);
+  const startingModel = useCallback((configured: ModelRef | null, allowed: ModelRef | null) => freeModelForNewChat({
+    configured, allowed, checking: autoChecking, offered: entitledModelOptions, stops: freeModelStops, starter: starterAccess,
+  }), [autoChecking, entitledModelOptions, freeModelStops, starterAccess]);
+  const newTaskModel = useMemo(() => startingModel(configuredNewTaskModel, allowedNewTaskModel), [startingModel, configuredNewTaskModel, allowedNewTaskModel]);
+  const newTaskBehavior = useMemo(() => getModelBehaviorSummary(newTaskModel?.providerID ?? "",
+    newTaskModel ? providerCatalog[newTaskModel.providerID]?.[newTaskModel.modelID] : undefined, newTaskVariant), [newTaskModel, newTaskVariant, providerCatalog]);
+  const newTaskFreeModelNotice = useMemo(() => newChatFreeModelNotice({ configured: configuredNewTaskModel, chosen: newTaskModel,
+    stops: freeModelStops, starter: starterAccess }), [configuredNewTaskModel, newTaskModel, freeModelStops, starterAccess]);
   const newTaskLunaReplacement = openWorkModelsLunaReplacement(configuredNewTaskModel, entitledModelOptions);
   useEffect(() => {
     if (newTaskLunaReplacement) replaceNewTaskModel(newTaskLunaReplacement);
@@ -1580,7 +1590,7 @@ export function SessionRoute() {
     if (!opencodeZenBlocked) return;
     const current = local.prefs.defaultModel;
     if (current && current.providerID !== "opencode") return;
-    const usable = entitledModelOptions.filter((option) => option.providerID !== "opencode");
+    const usable = entitledModelOptions.filter((option) => option.providerID !== "opencode" && !isKeylessModel(option));
     const replacement = starterModel(usable) ?? usable[0];
     if (replacement) local.setPrefs((previous) => ({ ...previous, defaultModel: { providerID: replacement.providerID, modelID: replacement.modelID }, modelVariant: null }));
   }, [opencodeZenBlocked, entitledModelOptions, local]);
@@ -2887,6 +2897,7 @@ export function SessionRoute() {
       },
       draftScope: sessionDraftScope,
       selectedModel: newTaskModel ?? { providerID: "", modelID: "" },
+      freeModelNotice: newTaskFreeModelNotice,
       modelOptions: pickerFallbackOptions,
       modelUnavailable: resolveModelAvailability(newTaskModel).status === "unavailable",
       modelUnavailableMessage,
@@ -2957,6 +2968,7 @@ export function SessionRoute() {
     modelUnavailableMessage,
     modelRecoveryScope,
     newTaskModel,
+    newTaskFreeModelNotice,
     newTaskVariant,
     newTaskBehavior.label,
     newTaskBehavior.value,
@@ -3089,9 +3101,10 @@ export function SessionRoute() {
     const { model, variant } = newChatDefaultModel({ workspaceDefault: readWorkspaceDefaultModel(projectModelScope(scope, projectId)) ?? readWorkspaceDefaultModel(scope),
       orgDefault: orgDefaultModelForEngine(orgConfiguredDefaultModel, endpoint.opencodeBaseUrl),
       appDefault: { model: local.prefs.defaultModel, variant: local.prefs.modelVariant ?? null } });
-    const availableModel = modelForNewTask(model, observedAutoStatus, autoChecking);
+    const allowedModel = modelForNewTask(model, observedAutoStatus, autoChecking);
+    const availableModel = endpoint.opencodeBaseUrl === opencodeBaseUrl ? startingModel(model, allowedModel) : allowedModel;
     if (availableModel?.providerID && availableModel.modelID && !isRetiredStarterModel(availableModel)) useSessionModelStore.getState().setModel(sessionId, availableModel, variant);
-  }, [local.prefs.defaultModel, local.prefs.modelVariant, modelProfileId, observedAutoStatus, autoChecking, orgConfiguredDefaultModel]);
+  }, [local.prefs.defaultModel, local.prefs.modelVariant, modelProfileId, observedAutoStatus, autoChecking, orgConfiguredDefaultModel, opencodeBaseUrl, startingModel]);
 
   const handleCreateTaskInWorkspaceWithOpenMode = useCallback(async (
     workspaceId: string,

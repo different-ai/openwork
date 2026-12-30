@@ -140,10 +140,14 @@ function extension(filename: string) {
   return dot > 0 ? filename.slice(dot + 1).toLowerCase() : "";
 }
 
+export function isImageAttachment(filename: string, mime: string) {
+  return mime.startsWith("image/") || IMAGE_EXTENSIONS.has(extension(filename));
+}
+
 export function attachmentChipIcon(filename: string, mime: string): ChipIcon {
   const ext = extension(filename);
   if (mime.startsWith("video/") || VIDEO_EXTENSIONS.has(ext)) return "file-video";
-  if (mime.startsWith("image/") || IMAGE_EXTENSIONS.has(ext)) return "file-image";
+  if (isImageAttachment(filename, mime)) return "file-image";
   if (SHEET_EXTENSIONS.has(ext)) return "file-sheet";
   if (mime.startsWith("text/") || mime === "application/pdf" || TEXT_EXTENSIONS.has(ext)) return "file-text";
   return "file";

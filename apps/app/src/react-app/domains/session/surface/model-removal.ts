@@ -1,5 +1,5 @@
 import type { ModelOption, ModelRef } from "@/app/types";
-import { modelMakerId, modelGroups, modelTitle } from "@/react-app/domains/models/model-catalog";
+import { isKeylessModel, modelMakerId, modelGroups, modelTitle } from "@/react-app/domains/models/model-catalog";
 import { modelRefKey } from "../models/model-collections-store";
 
 export type RemovalInventory = {
@@ -24,13 +24,14 @@ export function closestAvailableModel(
   options: readonly ModelOption[], personal: readonly ModelRef[], recent: readonly ModelRef[],
   unavailable: ModelRef & { title?: string }, usable: (model: ModelOption) => boolean,
 ): ModelOption | null {
+  if (isKeylessModel(unavailable)) return null;
   const shortcuts = [...personal, ...recent].flatMap((ref) => {
     const option = options.find((candidate) => modelRefKey(candidate) === modelRefKey(ref));
     return option ? [option] : [];
   });
   const ordered = [...shortcuts, ...modelGroups(options, [], []).flatMap((group) => group.items)];
   const candidates = [...new Map(ordered.map((option) => [modelRefKey(option), option])).values()]
-    .filter((option) => !option.disabled && modelRefKey(option) !== modelRefKey(unavailable) && !option.gatewayAuthorization && usable(option));
+    .filter((option) => !option.disabled && !isKeylessModel(option) && modelRefKey(option) !== modelRefKey(unavailable) && !option.gatewayAuthorization && usable(option));
   const maker = modelMakerId(unavailable);
   const family = candidates.filter((option) => maker
     ? modelMakerId(option) === maker

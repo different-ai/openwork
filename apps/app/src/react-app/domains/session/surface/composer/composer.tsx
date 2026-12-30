@@ -69,6 +69,8 @@ import { connectionDiagnosticHistory, type ConnectionDiagnosticSource, type Send
 import { composerDiagnosticBlockers, firstSubmitBlock } from "./composer-diagnostics";
 import { attemptFirstSubmit, blockFirstSubmit, observeFirstComposer, observeFirstSubmitDisabled, startFirstTask, type StarterVariant } from "@/app/lib/analytics";
 import { resolveComposerSubmit } from "./composer-submit";
+import { FreeModelNote } from "./free-model-note";
+import type { FreeModelNotice } from "../../models/free-model-chain";
 import { ModelRecoveryNote } from "./model-recovery-note";
 import { modelRecoveryChatKey, useModelRecoveryStore } from "../model-recovery-store";
 import { useComposedDictation } from "./composed-dictation";
@@ -137,6 +139,8 @@ type ComposerProps = CloudCatalogControls & {
   modelUnavailable?: boolean;
   modelUnavailableMessage?: string | null;
   modelRecoveryScope?: string;
+  freeModelNotice?: FreeModelNotice | null;
+  onDismissFreeModelNotice?: () => void;
   organizationModelsEmpty?: boolean;
   statusLabel: string;
   modelPickerOpen: boolean;
@@ -2043,6 +2047,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               onChange={() => props.onModelPickerOpenChange(true)}
               onSwitchBack={(model) => props.onModelChange(model, null)}
             />
+            <FreeModelNote notice={props.freeModelNotice} selectedModel={props.selectedModel}
+              onChangeModel={() => props.onModelPickerOpenChange(true)} onDismiss={props.onDismissFreeModelNotice} />
             {props.busy && !props.stopping && escapeArmed ? (
               <div data-composer-stop-confirmation role="status" className="mt-2 text-[12px] font-medium text-gray-10">
                 {t("composer.escape_to_stop")}

@@ -71,6 +71,7 @@ export const PLUGIN_PARITY: Record<string, PluginParity> = {
     planned: "The Cloud model proxy must preserve quota markers for an engine hook to recognize and present without retrying.",
   },
   "openwork-gateway-quota": { cloud: "desktop-only", reason: "This wraps gateway responses for the older Desktop engine's provider loader." },
+  "openwork-keyless-default": { cloud: "desktop-only", reason: "This picks a free model on this computer when no provider has a key, and Cloud chats get their models from Den." },
   "openwork-mcp-readiness-v2": { cloud: "desktop-only", reason: "This waits for the Desktop engine to publish tool bindings from its local MCP configuration." },
   "openwork-mcp-results-v2": {
     cloud: "gap", reason: "Cloud preserves artifact launches and connector receipts but does not apply the same bounded shaping to nested tool results.",

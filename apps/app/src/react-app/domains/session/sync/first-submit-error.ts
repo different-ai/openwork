@@ -47,7 +47,8 @@ export function firstSubmitErrorReason(error: unknown, fallback: FirstSubmitBloc
     case "sandbox-trial-ended": return "policy";
     case "model-unavailable":
     case "gateway-selection-required":
-    case "free-model-limit": return "model";
+    case "free-model-limit":
+    case "keyless-limit": return "model";
     case "attachment-unsupported": return "attachment";
     case "network-unavailable":
     case "provider-unreachable":

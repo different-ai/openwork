@@ -1,3 +1,4 @@
+import { KEYLESS_PROVIDER_ID } from "@/app/constants";
 import { disconnectError, ProviderAccessError, refreshDeviceAccounts } from "@/react-app/infra/provider-accounts";
 import { rememberManagedGatewayProviders } from "./managed-gateway-registration";
 import { useSyncExternalStore } from "react";
@@ -3099,7 +3100,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     };
 
     try {
-      if (!credentialID && resolved.toLowerCase() === DESKTOP_RESTRICTION_OPENCODE_PROVIDER_ID) {
+      if (!credentialID && (resolved.toLowerCase() === DESKTOP_RESTRICTION_OPENCODE_PROVIDER_ID || resolved === KEYLESS_PROVIDER_ID)) {
         try {
           await removeProviderAuthCredentials(resolved);
         } catch {

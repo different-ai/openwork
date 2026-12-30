@@ -124,6 +124,7 @@ const fixtures = {
   "model-unavailable": ["Model unavailable: fixture", "alert", "Change model"],
   "workspace-unavailable": ["openwork:desktop ECONNREFUSED 127.0.0.1", "alert"],
   "free-model-limit": [apiError(429, "FreeUsageLimitError"), "alert", "Connect"],
+  "keyless-limit": [apiError(429, "PROMOTION_MODEL_LIMIT_REACHED"), "alert", "Change model"],
   "disk-full": ["ENOSPC", "alert"],
   "database-error": ["SQLITE_IOERR", "alert"],
   "gateway-auth-required": [{ code: "openwork_auth_required" }, "alert", "Connect"],

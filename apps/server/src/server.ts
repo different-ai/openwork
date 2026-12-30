@@ -112,6 +112,7 @@ import {
 } from "./desktop-cloud-sync.js";
 import { readInstalledCloudPlugins, removeCloudPlugin } from "./cloud-plugins.js";
 import { AnonymousInferenceService } from "./anonymous-inference.js";
+import { createKeylessModels, type KeylessModels } from "./keyless-models.js";
 import { resolveWorkspaceOpencodeConnection } from "./opencode-connection.js";
 import { listPortableFiles } from "./portable-files.js";
 import {
@@ -875,6 +876,11 @@ export async function startServer(
   });
   const anonymousInference = new AnonymousInferenceService(config, logger);
   anonymousInference.onEngineConfigChanged = () => { if (config.workspaces.length > 0 || enginePoolForConfig(config)) cloudProviderSync.markReloadPending(); };
+  const keylessModels = createKeylessModels({
+    config,
+    onChange: () => { if (config.workspaces.length > 0 || enginePoolForConfig(config)) cloudProviderSync.markReloadPending(); },
+    onError: (message) => logger.log("warn", "The free models that need no key could not be refreshed.", { error: message }),
+  });
   managedDesktopPolicy(config).onV2OnlyChange = (enabled) => {
     void engineV2Preview.setV2Only(enabled).catch(() => undefined);
   };
@@ -883,6 +889,7 @@ export async function startServer(
     void anonymousInference.initialize(config.port).then((changed) => {
       if (changed && config.workspaces.length > 0) cloudProviderSync.markReloadPending();
     }).catch(() => undefined);
+    void keylessModels.refresh();
     if (config.workspaces.length > 0 || enginePoolForConfig(config)) cloudProviderSync.markReloadPending();
   };
   const stopCloudComputer = await startCloudComputerBridge(config);
@@ -898,6 +905,7 @@ export async function startServer(
     engineV2Preview,
     () => managedEngineReady,
     anonymousInference,
+    keylessModels,
     fileSendApprovals,
   );
 
@@ -1231,6 +1239,7 @@ export async function startServer(
   } catch (error) {
     await taskRecovery?.stop().catch(() => undefined);
     captureServerException(error, { method: "START", route: "startServer" });
+    keylessModels.stop();
     anonymousInference.stop();
     cloudProviderSync.stop();
     await engineV2Preview.stop().catch(() => undefined);
@@ -1331,6 +1340,7 @@ export async function startServer(
       let recoveryError: unknown;
       try { await taskRecovery?.stop(); } catch (error) { recoveryError = error; }
       managedDesktopPolicy(config).onChange = undefined;
+      keylessModels.stop();
       anonymousInference.stop();
       cloudProviderSync.stop();
       await engineV2Preview.stop().catch(() => undefined);
@@ -2882,6 +2892,7 @@ function createRoutes(
   engineV2Preview: EngineV2Preview,
   isReady: () => boolean,
   anonymousInference: AnonymousInferenceService,
+  keylessModels: KeylessModels,
   fileSendApprovals: FileSendApprovals,
 ): Route[] {
   const routes: Route[] = [];
@@ -2983,6 +2994,14 @@ function createRoutes(
       throw new ApiError(400, "invalid_payload", "Only enabled is accepted.");
     }
     return privateProviderResponse(await anonymousInference.setAnalyticsEnabled(body.enabled));
+  });
+  addRoute(routes, "PUT", "/keyless-models", "host-token", async (ctx) => {
+    ensureWritable(config);
+    const body = await readJsonBody(ctx.request);
+    if (typeof body.enabled !== "boolean" || Object.keys(body).some((key) => key !== "enabled")) {
+      throw new ApiError(400, "invalid_payload", "Only enabled is accepted.");
+    }
+    return jsonResponse({ changed: await keylessModels.setEnabled(body.enabled) });
   });
   const nativeEngineForWorkspace = createNativeCloudMcpResolver(engineV2Preview);
   registerCoreRoutes({
