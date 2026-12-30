@@ -2038,7 +2038,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     if (!tab) {
       placeOffscreenBrowserViews();
       const id = registry.onScreenTabId();
-      if (suspendedTabs.get(id)?.automatic) runDetachedTask("restore idle browser tab", async () => {
+      const saved = suspendedTabs.get(id);
+      if (saved?.automatic && !saved.restoreFailed) runDetachedTask("restore idle browser tab", async () => {
         if (browserViewVisible && registry.onScreenTabId() === id && suspendedTabs.get(id)?.automatic) await resumeLookup(id);
       });
       return;
@@ -2298,19 +2299,19 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     });
   }
 
-  function resumeLookup(id) {
+  function resumeLookup(id, forNavigation = false) {
     const pending = restoringLookups.get(id);
     if (pending) return pending;
     const live = browserTabs.get(id);
     if (live) return Promise.resolve(live);
-    const restore = restoreBrowserTab(id).then(({ tab }) => tab).finally(() => restoringLookups.delete(id));
+    const restore = restoreBrowserTab(id, false, forNavigation).then(({ tab }) => tab).finally(() => restoringLookups.delete(id));
     restoringLookups.set(id, restore);
     return restore;
   }
 
   // Known live contents can identify their target without replacing the document
   // with a marker. Task protection is held by the page until explicit release.
-  async function restoreBrowserTab(tabId, protect = false) {
+  async function restoreBrowserTab(tabId, protect = false, forNavigation = false) {
     const saved = suspendedTabs.get(tabId);
     const live = browserTabs.get(tabId);
     if (live?.suspending || live?.operation) throw new Error("Browser tab is busy.");
@@ -2320,7 +2321,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       select: !saved?.automatic,
     });
     if (!live && saved.automatic) {
-      tab.lookupUrl = saved.url;
+      if (!forNavigation) tab.lookupUrl = saved.url;
       tab.restoringLookup = true;
     }
     const wasProtected = tab.automationProtected;
@@ -2329,7 +2330,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     if (protect) tab.automationProtected = true;
     sendBrowserState();
     try {
-      if (!live) await tab.view.webContents.loadURL(saved.url);
+      if (!live) await tab.view.webContents.loadURL(forNavigation ? "about:blank" : saved.url);
       if (!tab.domReady) await new Promise((resolve, reject) => {
         const contents = tab.view.webContents;
         const finish = () => {
@@ -2369,7 +2370,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     } catch (error) {
       if (browserTabs.get(tabId) === tab) {
         if (!live) {
-          saved.automatic = false;
+          saved.restoreFailed = true;
           closeBrowserTab(tabId, true);
         }
         else tab.automationProtected = wasProtected;

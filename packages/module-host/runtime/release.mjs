@@ -10,18 +10,24 @@ export function checkBackend(release) {
       reviewed.permissions.some(key => !release.permissions.includes(key))) {
     throw new Error("Match the backend identity and exact resource permissions.")
   }
+  if (release.backend.provides?.functions?.some(name => !reviewed.descriptor.functions.some(fn => fn.name === name))) {
+    throw new Error("Publish only declared backend functions.")
+  }
   return reviewed
 }
 
-export function declarations(release) {
+export function declarations(release, sharedOnly = false) {
   const backend = checkBackend(release)
   if (!backend) throw new Error("Include a reviewed backend to generate a client.")
-  return [
-    'declare module "openwork:backend" {',
-    ...backend.descriptor.functions.map(fn =>
+  const definitions = (id, functions) => [
+    'declare module "' + id + '" {',
+    ...functions.map(fn =>
       "  export function " + fn.name + "(input: " + typeOf(fn.input) +
       ", options?: { request?: string | undefined, signal?: AbortSignal | undefined }): Promise<" +
       typeOf(fn.output) + ">"),
     "}\n",
   ].join("\n")
+  if (!sharedOnly) return definitions("openwork:backend", backend.descriptor.functions)
+  const shared = backend.descriptor.functions.filter(fn => release.backend.provides?.functions?.includes(fn.name))
+  return definitions("openwork:service/" + release.id, shared)
 }

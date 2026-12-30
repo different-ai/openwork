@@ -23,6 +23,14 @@ const bindings = z.array(z.strictObject({
   reads: z.array(z.string().min(1).max(64)).max(128).default([]),
   permissions: extensionManifest.shape.permissions,
   requiredPermissions: extensionManifest.shape.requiredPermissions,
+  publication: z.strictObject({
+    digest: z.string().regex(/^[a-f0-9]{64}$/),
+    consumers: z.array(z.strictObject({
+      id: extensionManifest.shape.id, digest: z.string().regex(/^[a-f0-9]{64}$/),
+      permissions: extensionManifest.shape.servicePermissions.unwrap(),
+    })).max(32).default([]),
+    machines: z.array(extensionManifest.shape.id).max(8).default([]),
+  }).optional(),
 })).max(2048)
 
 type Invocation = {
@@ -168,5 +176,26 @@ export function extensionServices(file: string | undefined) {
     return checked
   }
 
-  return { backendActions, validateBackend, invokeBackend }
+  function providerBinding(release: ExtensionManifest, organizationId: string, digest: string,
+    access: { machine: string } | { id: string; digest: string; permissions: string[] }) {
+    const auth = authorize(configured, release, organizationId)
+    const publication = auth.selected.publication
+    if (!publication || publication.digest !== digest || !release.backend?.provides) return deny()
+    if ("machine" in access) {
+      if (!publication.machines.includes(access.machine)) return deny()
+    } else {
+      const consumers = publication.consumers.filter(item => item.id === access.id && item.digest === access.digest)
+      if (consumers.length !== 1 || !access.permissions.length ||
+        !access.permissions.every(key => consumers[0]?.permissions.includes(key))) return deny()
+    }
+    return {
+      service: auth.service,
+      verify: (signal: AbortSignal) => matchService(auth, signal),
+      current: () => JSON.stringify(configured(release, organizationId)) === JSON.stringify(auth.selected),
+      safe: (data: unknown) => !(data instanceof Uint8Array
+        ? Buffer.from(data).includes(auth.selected.token) : JSON.stringify(data).includes(auth.selected.token)),
+    }
+  }
+
+  return { backendActions, validateBackend, invokeBackend, providerBinding }
 }

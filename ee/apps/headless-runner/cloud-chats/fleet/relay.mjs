@@ -136,6 +136,7 @@ export function callbackRelay({ origin, gatewayOrigin: gateway, token, org, memb
       const response = await request(`${origin}${prefix}${path}`, {
         method: req.method, redirect: "manual", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]),
         headers: { authorization: `Bearer ${token}`, "x-openwork-chat-owner": owner, "content-type": "application/json", accept: "application/json, text/event-stream",
+          ...(path === "/computers" && req.headers["x-openwork-chat-machines"] === "1" ? { "x-openwork-chat-machines": "1" } : {}),
           ...(path === "/computers" && req.headers["x-openwork-chat-sandboxes"] === "1" ? { "x-openwork-chat-sandboxes": "1" } : {}),
           ...(req.method === "GET" && path === "/context" && req.headers["x-openwork-chat-agent-tools"] === "1" ? { "x-openwork-chat-agent-tools": "1" } : {}),
           ...(anthropicBeta !== undefined ? { "anthropic-beta": anthropicBeta } : {}) },

@@ -771,7 +771,7 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
   prepare = async (_tab, _args) => {}, inputScale = (_tab) => 1, capture = (_tab, _viewport) => null,
   onTaskEnd = (_tab) => {},
   sleepingTabsFor = (_sessionId) => [],
-  resumeLookup = async (_id) => null,
+  resumeLookup = async (_id, _forNavigation = false) => null,
   pendingLookup = (_sessionId, _url) => null,
   closeTemporaryTab = (_tab) => false,
   canReuse = (_tab, _disposition) => false,
@@ -929,18 +929,20 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
     const state = stateFor(tabId); state.status = status; state.operation = operation;
     changed(tabId, { status, operation });
   }
-  async function resolve(sessionId, tabId, operation, signal) {
+  async function resolve(sessionId, tabId, operation, signal, destination = undefined) {
     if (typeof sessionId !== "string" || !sessionId.trim()) fail("missing_session", "Browser control requires a requesting conversation.");
     const id = tabId || activeFor(sessionId);
     let tab = id && getTab(id);
     if (tab?.restoringLookup && ownerOf(id) === sessionId) tab = await resumeLookup(id);
-    if (!tab && id && ownerOf(id) === sessionId && ["open", "observe", "extract", "site_tools"].includes(operation)) {
+    if (!tab && id && ownerOf(id) === sessionId && ["open", "observe", "extract", "site_tools", "navigate", "handoff", "pause"].includes(operation)) {
       const saved = sleepingTabsFor(sessionId).find((item) => item.id === id);
       if (saved) {
-        if (!await allowed(saved.url)) fail("website_blocked", "Your organization does not allow this website.");
+        const navigating = operation === "navigate";
+        const url = navigating ? browserTaskUrl(destination).href : saved.url;
+        if (!await allowed(url)) fail("website_blocked", "Your organization does not allow this website.");
         signal?.throwIfAborted();
         if (!enabled() || ownerOf(id) !== sessionId) fail("tab_closed", "The browser tab is no longer available.");
-        tab = await resumeLookup(id);
+        tab = await resumeLookup(id, navigating);
       }
     }
     if (tab?.suspending || tab?.restoringLookup) fail("busy", "The page is changing. Try again when it is ready.");
@@ -1278,7 +1280,7 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
         publish(tab.tabId, "idle");
         return { ok: true, provider: "builtin", tabId: tab.tabId, url: safeUrl(tab.view.webContents.getURL()), visible: isVisible(tab.tabId), next: "observe", ...(page ? loaded(page) : {}) };
       }
-      tab = await Promise.race([resolve(sessionId, args.tabId, operation, requestSignal), canceled]);
+      tab = await Promise.race([resolve(sessionId, args.tabId, operation, requestSignal, args.url), canceled]);
       requestSignal.throwIfAborted();
       checkControl(sessionId, control);
       state = stateFor(tab.tabId);
