@@ -183,6 +183,14 @@ test("operations the external engine does not provide report as unsupported with
   expect(native.requests).toEqual([]);
 });
 
+test("Cloud chats never offer native commands or workspace skill attachments", async () => {
+  const native = externalEngine({ prompt: async () => {} });
+  const client = createClientV2(externalBase, undefined, {});
+  const result = await client.command.list({});
+  expect(result.data).toEqual([]);
+  expect(native.requests).toEqual([]);
+});
+
 test("linked chats and selected skills are refused before the external engine is asked", async () => {
   let delegated = 0;
   const native = externalEngine({

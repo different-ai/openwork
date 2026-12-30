@@ -57,7 +57,7 @@ export const EMPTY_CONNECT_CAPABILITY_INVENTORY: ConnectCapabilityInventory = {
   mcpStatuses: {},
 };
 
-export function connectPluginsForComposer(plugins: ConnectPluginCard[]): CloudImportedPlugin[] {
+export function connectPluginsForComposer(plugins: ConnectPluginCard[], cloudEngine = false): CloudImportedPlugin[] {
   return plugins.map((plugin) => ({
     pluginId: plugin.pluginId,
     marketplaceId: plugin.marketplaceId,
@@ -65,8 +65,10 @@ export function connectPluginsForComposer(plugins: ConnectPluginCard[]): CloudIm
     description: plugin.description,
     updatedAt: null,
     importedAt: null,
-    files: plugin.files,
-  }));
+    files: cloudEngine ? plugin.files.filter(file =>
+      file.objectType !== "command" && (file.objectType !== "skill" || file.skillOrigin === "openwork-connect")
+    ) : plugin.files,
+  })).filter(plugin => !cloudEngine || plugin.files.length > 0);
 }
 
 type MarketplacePlugin = {

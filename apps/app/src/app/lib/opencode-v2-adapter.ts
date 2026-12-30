@@ -3642,6 +3642,7 @@ export function createClientV2(
   };
 
   const listCommands = async (options?: RequestOptions): Promise<FieldsResult<V2CommandListItem[]>> => {
+    if (cloudEngine) return localResult(baseUrl, "/api/command", []);
     let commands = await request("GET", "/api/command", undefined, options?.signal);
     for (const delay of [250, 750, 1_500]) {
       if (!commands.response.ok || responseItems(commands.payload).length > 0) break;

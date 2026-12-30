@@ -35,7 +35,7 @@ import { taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption, type
 import type { TaskTurnOrigin } from "@openwork/product-analytics";
 import { createSessionInterruptionClient, hasTerminalSessionReply, interruptSessionTurn, sessionHasPendingSubmission, sessionNeedsStop, sessionWorkHeld, submitAfterInterruption, submitImmediateSessionTurn, subscribeSessionInterruption } from "@/app/lib/opencode-interruption";
 import { createClient, createPromptMessageID, isPromptAdmissionUnknown, promptAdmissionFailure, unwrap } from "@/app/lib/opencode";
-import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText } from "@/app/lib/opencode-v2-adapter";
+import { createClientV2, isCloudEngineBaseUrl, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText } from "@/app/lib/opencode-v2-adapter";
 import * as opencodeSessionNative from "@/app/lib/opencode-session-native";
 import type { NativeSessionSnapshotTarget } from "@/app/lib/opencode-session-native";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
@@ -2722,17 +2722,18 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   const listImportedPlugins = useCallback(async (): Promise<CloudImportedPlugin[]> => {
     const pushId = ++pluginConnectPushRef.current;
+    const cloudEngine = isCloudEngineBaseUrl(props.opencodeBaseUrl);
     const scope = readCloudInventoryScope();
     const cachedConnect = (scope ? readCachedConnectCapabilities(scope) : null) ?? EMPTY_CONNECT_CAPABILITY_INVENTORY;
     const connectPromise = loadSessionConnectCapabilities();
     void connectPromise.then((connect) => {
       if (pluginConnectPushRef.current !== pushId) return;
-      setToolImportedPlugins(connectPluginsForComposer(connect.plugins));
+      setToolImportedPlugins(connectPluginsForComposer(connect.plugins, cloudEngine));
     });
-    const plugins = connectPluginsForComposer(cachedConnect.plugins);
+    const plugins = connectPluginsForComposer(cachedConnect.plugins, cloudEngine);
     setToolImportedPlugins(plugins);
     return plugins;
-  }, []);
+  }, [props.opencodeBaseUrl]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastViewport = useRef<HTMLDivElement>(null);
@@ -3483,7 +3484,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       onStopSubagentSession={archived || childReadOnly ? undefined : stopSubagent}
                       composerSubagentToolCallIds={subagentTrackerToolCallIds}
                       onResumeInterrupted={canRetryFailedTurn && retryOwner === "transcript" ? handleResumeInterrupted : undefined}
-                      onRunCommand={!childReadOnly && !archived && archiveStateKnown && !archiveHeld ? handleRunCommand : undefined}
+                      onRunCommand={!isCloudEngineBaseUrl(props.opencodeBaseUrl) && !childReadOnly && !archived && archiveStateKnown && !archiveHeld ? handleRunCommand : undefined}
                       onOpenLibraryDetail={props.onOpenLibraryDetail}
                       onMcpReconnect={handleMcpReconnect}
                       onMcpReopenAuthorization={handleMcpReopenAuthorization}

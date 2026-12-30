@@ -3645,7 +3645,7 @@ export function SessionRoute() {
     navigateToSessionRoot: navigateToSessionRootForControl,
     createTaskInWorkspace: (workspaceId) => {
       const { focusedPane, secondary } = useWorkbenchStore.getState();
-      return handleCreateTaskInWorkspaceWithOpenMode(workspaceId, focusedPane === "secondary" && secondary ? "split" : "primary");
+      return handleCreateTaskInWorkspaceWithOpenMode(workspaceId, !cloudEngine && focusedPane === "secondary" && secondary ? "split" : "primary");
     },
     openModelPicker: openModelPickerForControl,
     refreshRouteState,
@@ -4644,7 +4644,7 @@ export function SessionRoute() {
       primarySlotIsConversation={!activityRouteActive && Boolean(standingChatSlot || pendingConversation || remoteTaskRouteActive)}
       primaryHeader={remoteTaskRouteActive && remoteThreadKey ? <RemoteSessionHeader key={remoteThreadKey} threadKey={remoteThreadKey} navigation={remoteHelperNavigation} /> : undefined}
       onOpenRemoteTask={openRemoteTask}
-      onStartSideChatWithQuote={handleStartSideChatWithQuote}
+      onStartSideChatWithQuote={cloudEngine ? undefined : handleStartSideChatWithQuote}
       retainedArtifactSlot={retainedArtifactsScope ? {
         scope: retainedArtifactsScope,
         active: dashboardRouteActive && !appsRouteActive,
@@ -4802,7 +4802,7 @@ export function SessionRoute() {
           openNewSessionDraft({ workspaceId, groupId }, navigate);
           focusPromptSoon();
         },
-        onCreateSplitTaskInWorkspace: handleCreateSplitTaskInWorkspace,
+        onCreateSplitTaskInWorkspace: cloudEngine ? undefined : handleCreateSplitTaskInWorkspace,
         onCreateTaskWithPrompt: async (
           workspaceId,
           prompt,
@@ -4984,7 +4984,7 @@ export function SessionRoute() {
       projects={projects.active}
       onCreateNewSession={createNewChat}
       newSplitDisabledReason={parentSideChatsEnabled ? sideChatCreateDisabledReason : undefined}
-      onCreateNewSplitSession={() => {
+      onCreateNewSplitSession={cloudEngine ? undefined : () => {
         if (selectedWorkspaceId) {
           void handleCreateSplitTaskInWorkspace(selectedWorkspaceId);
         }
