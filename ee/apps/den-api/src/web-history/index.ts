@@ -105,7 +105,7 @@ export async function transferWebHistory(input: WebHistoryTransfer): Promise<Web
       }
       const request = { mode: "copy", sessionId: chat.id, digest, chat }
       if (Buffer.byteLength(JSON.stringify(request)) > WEB_HISTORY_REQUEST_BYTES) fail("session_too_large")
-      entries.set(chat.id, { sessionId: chat.id, parent: chat.parentID, digest, read })
+      entries.set(chat.id, { sessionId: chat.id, parent: chat.parentID ?? chat.metadata?.openworkSessionLink.parentID, digest, read })
       messages += chat.messages.length
       attachments += count
     }
