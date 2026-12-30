@@ -67,6 +67,16 @@ export function observeTaskTurnSnapshot(baseUrl: string, snapshot: Pick<Openwork
   }
 }
 
+export type SendPreparation = {
+  readonly startedAt: number;
+  step: "session" | "model" | "command" | "access" | "history" | "interruption" | "workspace"
+    | "engine" | "group" | "edit_abort" | "edit_revert" | "draft" | "system_context" | "binding";
+};
+
+export function startSendPreparation(): SendPreparation {
+  return { startedAt: Date.now(), step: "session" };
+}
+
 export function trackTaskTurn(input: {
   baseUrl: string;
   sessionId: string;
@@ -74,17 +84,20 @@ export function trackTaskTurn(input: {
   origin: TaskTurnOrigin;
   model?: ModelRef | null;
   workspaceType?: string;
+  preparation?: SendPreparation;
   textLength: number;
 }) {
-  const { draft } = input;
+  const { draft, preparation } = input;
+  const workspaceType = input.workspaceType === "local" || input.workspaceType === "remote" || input.workspaceType === "cloud"
+    ? input.workspaceType : "unknown";
   const model = input.model ? { providerId: input.model.providerID, modelId: input.model.modelID } : undefined;
   const turnId = taskTurns.start(taskTurnScope(input.baseUrl, input.sessionId), draft.messageId ?? createPromptMessageID(), input.origin, model, {
     mode: draft.mode ?? "prompt",
     is_command: Boolean(draft.command),
     attachment_count: draft.attachments.length,
     text_length: input.textLength,
-    workspace_type: input.workspaceType ?? "unknown",
-  });
+    workspace_type: workspaceType,
+  }, preparation?.startedAt);
   let requested = false;
   let rejection: { error: unknown; status: number } | undefined;
   return {
@@ -110,7 +123,7 @@ export function trackTaskTurn(input: {
       if (!requested && error instanceof AttachmentUploadError) {
         const status = error.status;
         taskTurns.reject(turnId, "preparation", {
-          reason: "attachment_upload_failed",
+          reason: "attachment_upload_failed", preparation_step: "attachment_upload", workspace_type: workspaceType,
           http_status: status && Number.isInteger(status) && status >= 400 && status <= 599 ? status : null,
         });
         return;
@@ -125,9 +138,13 @@ export function trackTaskTurn(input: {
       const presentation = presentOpencodeSessionError(structured);
       const details = taskRunErrorAnalytics(structured, kind ? { ...presentation, kind } : presentation,
         selected ? { providerId: selected.providerID, modelId: selected.modelID } : model, model);
+      if (!requested) {
+        taskTurns.reject(turnId, "preparation", { ...details, preparation_step: preparation?.step ?? "unknown", workspace_type: workspaceType });
+        return;
+      }
       const classifiedStage = details.reason === "provider_timeout" || (error instanceof Error && error.name === "TimeoutError") ? "timeout"
-        : requested && details.http_status !== null && (details.http_status < 500 || details.http_status === 501)
-          ? "explicit_rejection" : requested ? "unknown" : "preparation";
+        : details.http_status !== null && (details.http_status < 500 || details.http_status === 501)
+          ? "explicit_rejection" : "unknown";
       taskTurns.reject(turnId, classifiedStage, details);
     },
     cancel() { taskTurns.cancelPending(turnId); },

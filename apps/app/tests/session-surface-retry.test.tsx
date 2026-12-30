@@ -109,7 +109,7 @@ async function openSurface(
     <PlatformProvider value={platform}><DenAuthProvider><DesktopConfigProvider><LocalProvider><ShellConfigProvider><TooltipProvider>
     <WorkspaceProvider client={null} workspaceId="workspace_fixture" selectedWorkspaceRoot="/fixture" openworkServerClient={client}>
       <PublicParts environment={environment}>
-      <SessionSurface key={shownSession} client={client} workspaceId="workspace_fixture" workspaceRoot="/fixture" sessionId={shownSession} draftScope="fixture-scope"
+      <SessionSurface key={shownSession} client={client} workspaceId="workspace_fixture" workspaceType="local" workspaceRoot="/fixture" sessionId={shownSession} draftScope="fixture-scope"
         activePermission={layout?.approval ? { id: "per_fixture", sessionID: shownSession, permission: "read", patterns: ["notes.md"], always: [], metadata: {}, receivedAt: 1, protocol: "v2" } : undefined}
         respondPermission={respond}
         isControlTarget={false} archived={archived} opencodeBaseUrl={opencodeBaseUrl} openworkToken={openworkToken}
@@ -516,6 +516,42 @@ test("editing a restored composer removes Retry and sends only the edited draft"
   expect(lastActivity()).toBeGreaterThan(0);
   expect(surface.attempts.map((attempt) => attempt.text)).toEqual([draftText, otherText]);
   expect(surface.state()).toEqual({ composer: "", failed: [] });
+});
+
+test("preparation failures keep the original start time, draft and failed-turn link through another failed retry", async () => {
+  const surface = await openSurface();
+  const events = (name: string) => (globalThis.__openwork?.events(500) ?? []).filter(event => event.name === "analytics." + name);
+  const before = events("task_turn_retry").length;
+  const started = Date.now();
+  setSystemTime(started);
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  setSystemTime(started + 900);
+  await surface.finish(false);
+  expect(surface.state()).toEqual({ composer: draftText, failed: [] });
+  expect(events("task_message_sent").at(-1)?.data).toMatchObject({ workspace_type: "local" });
+  const failed = events("task_send_failed").at(-1)?.data;
+  expect(failed).toMatchObject({ failure_stage: "preparation", preparation_step: "workspace",
+    duration_ms: 900, time_to_dispatch_ms: null, time_to_acceptance_ms: null });
+  expect(JSON.stringify(failed)).not.toContain(draftText);
+  await surface.click(retrySelector);
+  await surface.finish(false);
+  expect(surface.attempts.map(draft => draft.text)).toEqual([draftText, draftText]);
+  expect(surface.state()).toEqual({ composer: draftText, failed: [] });
+  expect(events("task_turn_retry")).toHaveLength(before + 1);
+  if (!failed || typeof failed !== "object" || !("turn_id" in failed)) throw new Error("Missing failed turn");
+  expect(events("task_turn_retry").at(-1)?.data).toMatchObject({ previous_turn_id: failed.turn_id, retry_kind: "draft" });
+});
+
+test("an uncertain submission during sandbox transition cannot restore a second copy for resending", async () => {
+  const surface = await openSurface();
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  await surface.finish(false, new PromptAdmissionUnknownError({ messageID: surface.attempts[0]?.messageId,
+    cause: new Error(JSON.stringify({ code: "engine_v2_preview_not_running" })) }));
+  expect(surface.state()).toEqual({ composer: "", failed: [] });
+  expect(surface.host.querySelector(retrySelector)).toBeNull();
+  expect(surface.attempts).toHaveLength(1);
 });
 
 test("a rate limit keeps the draft and links one explicit retry to the failed turn", async () => {

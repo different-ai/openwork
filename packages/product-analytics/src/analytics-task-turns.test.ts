@@ -29,6 +29,31 @@ function fixture(callbacks?: TurnCallbacks) {
 
 const model = { providerId: "direct", modelId: "test-model" };
 
+test("late registration includes send preparation in failure and output timings without duplicating a turn", () => {
+  const f = fixture();
+  f.time = 800;
+  const id = f.tracker.start("session", "steer", "steer", model, {}, 100);
+  assert.equal(f.tracker.start("session", "steer", "steer", model, {}), id);
+  f.tracker.reject(id, "preparation", { preparation_step: "history" });
+  assert.deepEqual(f.events.map(e => e.event), ["task_message_sent", "task_send_failed"]);
+  assert.partialDeepStrictEqual(f.events.at(-1)?.properties, {
+    duration_ms: 700, preparation_step: "history", time_to_dispatch_ms: null, time_to_acceptance_ms: null,
+  });
+
+  const next = f.tracker.start("session", "edit", "edit_resend", model, {}, 550);
+  f.tracker.dispatch(next);
+  f.time = 850;
+  f.tracker.accept(next);
+  f.tracker.assistant("session", "reply", "edit");
+  f.time = 900;
+  f.tracker.output("session", "reply", true);
+  f.tracker.completeTurn(next);
+  assert.partialDeepStrictEqual(f.events.at(-1)?.properties, {
+    duration_ms: 350, time_to_dispatch_ms: 250, time_to_acceptance_ms: 300,
+    time_to_first_output_ms: 350, time_to_first_text_ms: 350,
+  });
+});
+
 test("automatic retries belong to the active turn once and never create another send", () => {
   const { tracker, events } = fixture();
   const first = tracker.start("scope", "prompt", "composer", model, {});

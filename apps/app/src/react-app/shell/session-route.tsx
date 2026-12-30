@@ -241,7 +241,7 @@ import {
   markComposerAutoSend,
 } from "@/react-app/domains/session/surface/composer-auto-send";
 import { sendWithRevertRollback } from "@/react-app/domains/session/surface/safe-edit-resend";
-import { trackTaskTurn, withTaskTurnInterruption, type TrackedTaskTurn } from "@/react-app/domains/session/sync/task-turn-analytics";
+import { startSendPreparation, trackTaskTurn, withTaskTurnInterruption, type TrackedTaskTurn } from "@/react-app/domains/session/sync/task-turn-analytics";
 import type { TaskTurnOrigin } from "@openwork/product-analytics";
 import { assertQueuedSendCurrent, getQueuedSendGeneration } from "@/react-app/domains/session/surface/queued-drain-machine";
 import { CreateWorkspaceModal } from "@/react-app/domains/workspace/create-workspace-modal";
@@ -2107,6 +2107,7 @@ export function SessionRoute() {
 
     return {
       workspaceRoot: selectedWorkspaceRoot,
+      workspaceType: selectedWorkspace?.workspaceType,
       draftScope: sessionDraftScope,
       developerMode,
       modelLabel,
@@ -2152,7 +2153,8 @@ export function SessionRoute() {
       onOpenLibraryDetail: (detailId: string) => handleOpenExtensions(encodeURIComponent(detailId)),
       skillSharingProvider: CreatedSkillSharingProvider,
       readPromptBindingRevision: cloudEngine ? () => cloudBindingRevision : undefined,
-      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer", onTurnStarted?: (turn: TrackedTaskTurn) => void, delivery?: DurablePrompt): Promise<CloudMcpSubmissionResult> => {
+      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer", onTurnStarted?: (turn: TrackedTaskTurn) => void, delivery?: DurablePrompt, preparation = startSendPreparation()): Promise<CloudMcpSubmissionResult> => {
+        if (cloudEngine) preparation.step = "binding";
         if (cloudEngine && delivery && delivery.expectedBindingRevision === undefined) {
           throw new Error("Couldn’t verify the computer selection. Check it before sending again.");
         }
@@ -2170,10 +2172,13 @@ export function SessionRoute() {
           return { outcome: "cancelled", reason: "context_changed" };
         }
         assertCurrent();
+        preparation.step = "engine";
         return reloadCoordinator.withEngineReady(selectedWorkspaceId, async () => {
           assertCurrent();
+          preparation.step = "group";
           await ensurePendingConversationGroup(sessionDraftScope, selectedWorkspaceId, targetSessionId, assignNewSessionGroup);
           assertCurrent();
+          preparation.step = "model";
           const sessionModelSelection = getSessionModelSelection(targetSessionId);
           const sendModel = sessionModelSelection?.model ?? local.prefs.defaultModel;
           const savedEffort = sessionModelSelection ? sessionModelSelection.variant : modelVariantValue;
@@ -2207,10 +2212,12 @@ export function SessionRoute() {
                 : createClient(opencodeBaseUrl, selectedWorkspaceRoot || undefined,
                   { token: selectedWorkspaceServerToken, mode: "openwork" }, { desktopTransport: "main" });
               if (draft.persistent && (!isOpencodeV2Client(promptClient) || draft.command || draft.mode !== "prompt")) throw new Error(persistentUnavailable);
+              preparation.step = "session";
               if (unwrap(await promptClient.session.get({ sessionID: targetSessionId })).time.archived) {
                 throw new Error("This session is archived. Restore it before sending.");
               }
               assertCurrent();
+              if (draft.revertMessageId) preparation.step = "edit_abort";
               await sendWithRevertRollback({
                 assertCurrent,
                 revertMessageId: draft.revertMessageId,
@@ -2221,6 +2228,7 @@ export function SessionRoute() {
                     reason: "abort active run before replacing a reverted message",
                   })),
                 revert: async (messageId) => {
+                  preparation.step = "edit_revert";
                   const reverted = await revertSession(opencodeClient, targetSessionId, messageId);
                   applySessionRevert(selectedWorkspaceId, reverted);
                 },
@@ -2230,6 +2238,7 @@ export function SessionRoute() {
                     source: sessionModelSelection ? "session" : sendModel ? "app_default" : "none",
                   });
                   const turn = trackTaskTurn({
+                    preparation,
                     baseUrl: opencodeBaseUrl, sessionId: targetSessionId, draft, model: sendModel,
                     origin: draft.revertMessageId ? "edit_resend" : origin, workspaceType: selectedWorkspace?.workspaceType, textLength: text.length,
                   });
@@ -2279,10 +2288,12 @@ export function SessionRoute() {
                   }
 
                   const mediaModel = mediaAnalysisModelFor(sendModel);
+                  preparation.step = "draft";
                   const parts = await draftToParts(draft, selectedWorkspaceRoot, targetSessionId, attachmentEndpoint(selectedWorkspaceEndpoint),
                     mediaModel ? { model: mediaModel, assertCurrent } : undefined);
                   parts.push(...agentPromptNoteParts(targetSessionId, personalAgentsOrganizationIdNow(personalAgentsSnapshot.current)));
                   assertCurrent();
+                  preparation.step = "system_context";
                   const system = await buildOpenworkSessionSystemContext(client, {
                     workspaceId: selectedWorkspaceId,
                     cacheKey: targetSessionId,
@@ -2557,6 +2568,7 @@ export function SessionRoute() {
     const scopedSurface = {
       ...surfaceProps,
       workspaceRoot,
+      workspaceType: workspace.workspaceType,
       modelRecoveryScope: JSON.stringify([sessionDraftScope, endpoint.opencodeBaseUrl, workspace.id]),
       folderAttachments: projects.active || !hasServerClient(endpoint) ? cloudFolder.review : undefined,
       modelUnavailable: false,
@@ -2591,7 +2603,7 @@ export function SessionRoute() {
       },
       environmentRuntimeKey,
       onApplyEnvironmentChanges: undefined,
-      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer", onTurnStarted?: (turn: TrackedTaskTurn) => void): Promise<CloudMcpSubmissionResult> => {
+      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer", onTurnStarted?: (turn: TrackedTaskTurn) => void, _delivery?: DurablePrompt, preparation = startSendPreparation()): Promise<CloudMcpSubmissionResult> => {
         const targetSessionId = sessionId.trim() || session.sessionId;
         const generation = getQueuedSendGeneration(targetSessionId);
         const assertCurrent = () => {
@@ -2605,10 +2617,13 @@ export function SessionRoute() {
           return { outcome: "cancelled", reason: "context_changed" };
         }
         assertCurrent();
+        preparation.step = "engine";
         return reloadCoordinator.withEngineReady(workspace.id, async () => {
           assertCurrent();
+          preparation.step = "group";
           await ensurePendingConversationGroup(sessionDraftScope, workspace.id, targetSessionId, assignNewSessionGroup);
           assertCurrent();
+          preparation.step = "model";
           const sessionModelSelection = getSessionModelSelection(targetSessionId);
           const sendModel = sessionModelSelection?.model ?? local.prefs.defaultModel;
           const savedEffort = sessionModelSelection ? sessionModelSelection.variant : modelVariantValue;
@@ -2638,10 +2653,12 @@ export function SessionRoute() {
                 : createClient(endpoint.opencodeBaseUrl, workspaceRoot || undefined,
                   { token: endpoint.token, mode: "openwork" }, { desktopTransport: "main" });
               if (draft.persistent && (!isOpencodeV2Client(promptClient) || draft.command || draft.mode !== "prompt")) throw new Error(persistentUnavailable);
+              preparation.step = "session";
               if (unwrap(await promptClient.session.get({ sessionID: targetSessionId })).time.archived) {
                 throw new Error("This session is archived. Restore it before sending.");
               }
               assertCurrent();
+              if (draft.revertMessageId) preparation.step = "edit_abort";
               await sendWithRevertRollback({
                 assertCurrent,
                 revertMessageId: draft.revertMessageId,
@@ -2652,6 +2669,7 @@ export function SessionRoute() {
                     reason: "abort active run before replacing a reverted message",
                   })),
                 revert: async (messageId) => {
+                  preparation.step = "edit_revert";
                   const reverted = await revertSession(workspaceOpencodeClient, targetSessionId, messageId);
                   applySessionRevert(endpoint.workspaceId, reverted);
                 },
@@ -2661,6 +2679,7 @@ export function SessionRoute() {
                     source: sessionModelSelection ? "session" : sendModel ? "app_default" : "none",
                   });
                   const turn = trackTaskTurn({
+                    preparation,
                     baseUrl: endpoint.opencodeBaseUrl, sessionId: targetSessionId, draft, model: sendModel,
                     origin: draft.revertMessageId ? "edit_resend" : origin, workspaceType: workspace.workspaceType, textLength: text.length,
                   });
@@ -2698,10 +2717,12 @@ export function SessionRoute() {
                     return;
                   }
                   const mediaModel = mediaAnalysisModelFor(sendModel);
+                  preparation.step = "draft";
                   const parts = await draftToParts(draft, workspaceRoot, targetSessionId, attachmentEndpoint(endpoint),
                     mediaModel ? { model: mediaModel, assertCurrent } : undefined);
                   parts.push(...agentPromptNoteParts(targetSessionId, personalAgentsOrganizationIdNow(personalAgentsSnapshot.current)));
                   assertCurrent();
+                  preparation.step = "system_context";
                   const system = await buildOpenworkSessionSystemContext(endpoint.client, {
                     workspaceId: workspace.id,
                     cacheKey: targetSessionId,
