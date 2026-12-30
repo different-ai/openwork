@@ -197,13 +197,13 @@ test("the copied project heading preserves disclosure, focus and the native sibl
     }}>
       <ChatGroupsSection index={{ ...index, key: "private-key", readable: true, sections: matchSections(index.groups) }}
         entries={[]} renderChat={() => null} renderSideChat={() => null}
-        controls={controls} editor={null} setEditor={noop} renderActions={() => null} />
+        controls={{ ...controls, homeId: "test" }} editor={null} setEditor={noop} renderActions={() => null} renderDraft={() => null} />
     </SidebarContext.Provider>
   </SidebarProvider></PlatformProvider>);
   const selector = "[data-chat-groups] > div:first-child > button";
   const title = { sidebar: { projects: { groups: { heading: { label: "Sections" } } } } };
   expect(container.querySelector(selector)).toBeNull();
-  const clean = get("[data-chat-groups]").innerHTML;
+  const clean = get("[data-chat-groups]").cloneNode(true);
   await apply([], title);
   const native = get(selector).outerHTML;
   const sibling = get("[data-chat-section] button:last-child");
@@ -232,6 +232,6 @@ test("the copied project heading preserves disclosure, focus and the native sibl
   await apply(copies, { sidebar: { projects: { groups: { item: { empty: { label: "Drop a chat" } } } } } });
   expect(section.textContent).toBe("Private projectDrop a chat");
   await apply([]);
-  expect(get("[data-chat-groups]").innerHTML).toBe(clean);
+  expect(get("[data-chat-groups]").isEqualNode(clean)).toBe(true);
   expect(get("[data-chat-section] button:last-child")).toBe(sibling);
 });

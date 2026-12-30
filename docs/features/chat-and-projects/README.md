@@ -26,15 +26,15 @@ Each section is its own group in the sidebar with the same look as **Pinned**, a
 - Names match regardless of capitalization or surrounding spaces. **Sales** and **Enterprise Sales** stay separate. A chat appears only once even if several links point to it.
 - New assignments appear automatically. If South renames Sales to Deals, its assigned chats appear under Deals. North keeps Sales. In the section editor, use the menu beside a project to manage only its original group.
 - **Move to project section** changes the original assignment within that project, including in Classic. For chat-only projects, **Move to project** changes the project assignment. Owned side chats follow their main chat.
-- **Add to section** links a chat without moving it. **New section** asks for a name and creates an empty personal list. Find it in the **Recent chats** menu, in **Add to section**, or as the **+** that appears when you point at a section heading. Right-click a list to rename it, add several chats at once or remove it. **•••** on its heading opens the same choices in one dialog. Personal lists with a matching name share one section. Removing a personal list preserves the original chats and groups. **Undo** restores the list.
+- **Add to section** links a chat without moving it. Right-click **Recent chats** or a section heading and choose **New section** to create an empty personal list. The **+** on a section starts a new chat in its first project. An empty personal list uses the usual New chat destination. Right-click a list to rename it, add several chats at once or remove it. **•••** on its heading opens the same choices in one dialog. Personal lists with a matching name share one section. Removing a personal list preserves the original chats and groups. **Undo** restores the list.
 
 Personal lists and direct links are saved on this device for the current profile and organization. Unavailable or archived chats stay hidden until they return. An empty section shows just its name until you drop a chat on it. Switching to Classic hides the lists and keeps them for the next switch back.
 
-[Projects and sections](groups.png) ([before](groups-before.png)) · [New section](new-section.png) ([before](new-section-before.png)) · [Manage Sales across projects](group-editor.png) · [Right-click menu in a browser](right-click-menu.png) ([beside the macOS menu](right-click-menu-native.png))
+[Projects and sections](groups.png) ([before](groups-before.png)) · [Section actions](section-actions.png) · [New section](new-section.png) ([before](new-section-before.png)) · [Manage Sales across projects](group-editor.png) · [Right-click menu in a browser](right-click-menu.png) ([beside the macOS menu](right-click-menu-native.png))
 
 ## Recent chats
 
-The filter beside **Recent chats** opens one menu. **New section** comes first. Checkmarks show the current sort order and scheduled chat visibility.
+The filter beside **Recent chats** opens one menu. Checkmarks show the current sort order and scheduled chat visibility.
 
 - **Sort by** last activity, date created or name. Last activity uses the latest work in the main chat or its side chats, even while collapsed. Date created uses the main chat's creation date.
 - **Scheduled** runs can appear alongside other chats, in a collapsible section, or stay hidden from Recent chats. The separate section shows just the run names. Hiding runs keeps section links and pins available and does not pause any automation.

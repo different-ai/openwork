@@ -40,7 +40,7 @@ export type SidebarContextValue = {
   onOpenSession: (workspaceId: string, sessionId: string) => void;
   prefetchIntent?: import("../surface/session-history").SessionPrefetchIntent;
   onPrefetchSession?: (workspaceId: string, sessionId: string) => void | (() => void);
-  onCreateTaskInWorkspace: (workspaceId: string, groupId?: string) => void;
+  onCreateTaskInWorkspace: (workspaceId: string, groupId?: string, sectionId?: string) => void;
   onCreateSplitTaskInWorkspace: (workspaceId: string) => void;
   onOpenRenameSession?: (sessionId: string, workspaceId: string) => void;
   onOpenDeleteSession?: (sessionId: string, workspaceId: string) => void;

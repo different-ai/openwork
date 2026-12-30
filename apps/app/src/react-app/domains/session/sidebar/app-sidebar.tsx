@@ -679,7 +679,7 @@ export type AppSidebarProps = {
   onSelectWorkspace: (workspaceId: string) => Promise<boolean> | boolean | void;
   onOpenSession: (workspaceId: string, sessionId: string) => void;
   onPrefetchSession?: (workspaceId: string, sessionId: string) => void | (() => void);
-  onCreateTaskInWorkspace: (workspaceId: string, groupId?: string) => void;
+  onCreateTaskInWorkspace: (workspaceId: string, groupId?: string, sectionId?: string) => void;
   onCreateSplitTaskInWorkspace: (workspaceId: string) => void;
   onOpenRenameSession?: (sessionId: string, workspaceId: string) => void;
   onOpenDeleteSession?: (sessionId: string, workspaceId: string) => void;
@@ -1202,6 +1202,7 @@ function ProjectsList({ groups, projects, feed, history, sections, filedKeys, ar
   );
   const chatGroups = projects.chatGroups && <ChatGroupsSection controls={projects.chatGroups} index={sections}
     editor={editor} setEditor={setEditor} entries={feed.filed}
+    renderDraft={(workspaceId, groupId, sectionId) => <NewSessionDraftRow workspaceId={workspaceId} groupId={groupId} sectionId={sectionId} />}
     renderChat={entry => <FeedSessionRow entry={entry} subtitle="" />}
     renderSideChat={chat => chat.parentId ? <SideChatSubRow session={chat.session} workspaceId={chat.workspaceId}
       parentId={chat.parentId} workspaceName={chat.project} /> : null}
@@ -1213,16 +1214,23 @@ function ProjectsList({ groups, projects, feed, history, sections, filedKeys, ar
     : <RecentChatsDropZone index={sections} filed={filedKeys}>
         <SidebarGroup className="pb-0 pt-4">
           <div className="flex h-6 items-center justify-between pe-2 ps-3">
-            <PublicPart path="sidebar.projects.recent" value={{ label: t("projects.recent") }}>
-              {({ label }) => <h2 className={SIDEBAR_SECTION_LABEL}>{label}</h2>}
+            <PublicPart path="sidebar.projects.recent.create" value={{ label: t("chat_groups.new"), Icon: Plus, invoke: () => setEditor(newChatGroup()) }}>
+              {({ label, Icon, invoke }) => <ActionContextMenu actions={projects.chatGroups ? [{ type: "item", id: "new-section", label,
+                icon: <Icon className="size-4" />, onSelect: invoke }] : []}
+                render={<h2 className={cn(SIDEBAR_SECTION_LABEL, "flex-1")} />}>
+                <PublicPart path="sidebar.projects.recent" value={{ label: t("projects.recent") }}>
+                  {({ label }) => <span>{label}</span>}
+                </PublicPart>
+              </ActionContextMenu>}
             </PublicPart>
-            {projects.recent && projects.chatGroups && <RecentChatMenu options={projects.recent} create={() => setEditor(newChatGroup())}
+            {projects.recent && projects.chatGroups && <RecentChatMenu options={projects.recent}
               openArchived={() => setShowArchived(true)} />}
           </div>
           <SidebarMenuSub className="pb-0.5 empty:hidden">
             {groups.map(({ workspace }) => <React.Fragment key={workspace.id}>
               <NewSessionDraftRow workspaceId={workspace.id} />
-              {states[workspace.id]?.groups.map(group => <NewSessionDraftRow key={group.id} workspaceId={workspace.id} group={group} />)}
+              {(workspace.id === projects.homeId || workspace.chatHome || !projects.chatGroups) && states[workspace.id]?.groups.map(group =>
+                <NewSessionDraftRow key={group.id} workspaceId={workspace.id} group={group} />)}
             </React.Fragment>)}
           </SidebarMenuSub>
         </SidebarGroup>
@@ -1420,7 +1428,7 @@ const FEED_SECTION_LABEL: Record<Exclude<FeedSection, "all">, () => string> = {
   inactive: () => t("workspace_list.feed_inactive"),
 };
 
-function RecentChatMenu({ options, create, openArchived }: { options: NonNullable<ChatProjects["recent"]>; create: () => void; openArchived: () => void }) {
+function RecentChatMenu({ options, openArchived }: { options: NonNullable<ChatProjects["recent"]>; openArchived: () => void }) {
   const trigger = React.useRef<HTMLButtonElement>(null);
   const choice = <T extends string,>(label: string, value: T, labels: Record<T, React.ReactNode>, change: (next: T) => void) => (
     <DropdownMenuGroup>
@@ -1446,9 +1454,6 @@ function RecentChatMenu({ options, create, openArchived }: { options: NonNullabl
     </PublicPart>
     <DropdownMenuContent side="inline-end" align="start" sideOffset={24}
       className={cn(COMPACT_MENU_CONTENT_CLASS, "w-max max-w-(--available-width)")}>
-      <PublicPart path="sidebar.projects.recent.create" value={{ label: t("chat_groups.new"), Icon: Plus, invoke: create }}>
-        {({ label, Icon, invoke }) => <DropdownMenuItem className="text-foreground!" onClick={invoke}><Icon />{label}</DropdownMenuItem>}
-      </PublicPart>
       <PublicPart path="sidebar.projects.recent.openArchived" value={{ label: t("recent.archived"), Icon: Archive, invoke: openArchived }}>
         {({ label, Icon, invoke }) => <DropdownMenuItem className="text-foreground!" onClick={invoke}><Icon />{label}</DropdownMenuItem>}
       </PublicPart>
@@ -2318,34 +2323,37 @@ function WorkspaceSidebarGroup({
   );
 }
 
-function useNewSessionDraft(workspaceId: string, groupId?: string) {
+function useNewSessionDraft(workspaceId: string, groupId?: string, sectionId?: string) {
   const ctx = useSidebarContext();
-  const destination = { workspaceId, groupId };
+  const destination = { workspaceId, groupId, sectionId };
   const persisted = useNewTaskDraftState(ctx.draftScope, workspaceId, newSessionDraftSlot(destination));
   const key = newSessionDraftOwnerKey(ctx.draftScope, destination);
   const composer = useComposerStateStore((state) => state.sessions[key]);
   const conversations = usePendingConversationStore((state) => state.conversations);
   const pending = Object.values(conversations).filter((entry) => entry.scope === ctx.draftScope && entry.destination.workspaceId === workspaceId
-    && entry.destination.groupId === groupId && !entry.destination.parent && !entry.sessionId);
+    && entry.destination.groupId === groupId && entry.destination.sectionId === sectionId && !entry.destination.parent && !entry.sessionId);
   const preview = persistableComposerDraftText(composer?.draft ?? persisted.snapshot?.text ?? "").trim();
   const hasSourceDraft = Boolean(composer?.draft || composer?.attachments.length || persisted.snapshot?.text);
   return { hasDraft: hasSourceDraft || pending.length > 0, hasSourceDraft, pending, preview };
 }
 
-export function NewSessionDraftRow({ workspaceId, group, onOpen }: {
+export function NewSessionDraftRow({ workspaceId, group, groupId = group?.id, sectionId, onOpen }: {
   workspaceId: string;
   group?: SessionGroupDefinition;
+  groupId?: string;
+  sectionId?: string;
   onOpen?: () => void;
 }) {
-  const draft = useNewSessionDraft(workspaceId, group?.id);
+  const draft = useNewSessionDraft(workspaceId, groupId, sectionId);
+  const target = { workspaceId, groupId, sectionId, onOpen };
   return <>
-    {draft.pending.map((entry) => <DraftSessionRow key={entry.id} onOpen={onOpen} workspaceId={workspaceId} groupId={group?.id}
+    {draft.pending.map((entry) => <DraftSessionRow key={entry.id} {...target}
       title={persistableComposerDraftText(entry.submitted.draft).trim() || "New session"} pending={entry} />)}
-    {draft.hasSourceDraft ? <DraftSessionRow onOpen={onOpen} workspaceId={workspaceId} groupId={group?.id} title={draft.preview || "New session"} /> : null}
+    {draft.hasSourceDraft ? <DraftSessionRow {...target} title={draft.preview || "New session"} /> : null}
   </>;
 }
 
-function DraftSessionRow({ workspaceId, groupId, title, pending, onOpen }: { onOpen?: () => void; workspaceId: string; groupId?: string; title: string; pending?: PendingConversation }) {
+function DraftSessionRow({ workspaceId, groupId, sectionId, title, pending, onOpen }: { onOpen?: () => void; workspaceId: string; groupId?: string; sectionId?: string; title: string; pending?: PendingConversation }) {
   const ctx = useSidebarContext();
   const location = useLocation();
   const navigate = useNavigate();
@@ -2354,6 +2362,7 @@ function DraftSessionRow({ workspaceId, groupId, title, pending, onOpen }: { onO
   const selected = ctx.selectedWorkspaceId === workspaceId && !ctx.selectedSessionId
     && location.pathname.endsWith("/session")
     && (new URLSearchParams(location.search).get("pendingConversation") || undefined) === pending?.id
+    && (new URLSearchParams(location.search).get("draftSection") || undefined) === sectionId
     && (new URLSearchParams(location.search).get("draftGroup") || undefined) === groupId;
   const metadata = pending ? pending.phase === "creation-failed" ? "Not sent" : "" : "Draft";
   return <SidebarMenuSubItem className="flex items-center" data-sidebar-draft-workspace-id={workspaceId} data-sidebar-draft-group-id={groupId ?? ""} data-sidebar-pending-conversation={pending?.id}>
@@ -2367,9 +2376,14 @@ function DraftSessionRow({ workspaceId, groupId, title, pending, onOpen }: { onO
           style={ctx.projects ? undefined : { paddingInlineStart: sidebarRowPaddingInlineStart(0) }}
           onClick={() => {
             onOpen?.();
-            if (!pending) { ctx.onCreateTaskInWorkspace(workspaceId, groupId); return; }
+            if (!pending) {
+              if (sectionId) ctx.onCreateTaskInWorkspace(workspaceId, groupId, sectionId);
+              else ctx.onCreateTaskInWorkspace(workspaceId, groupId);
+              return;
+            }
             const query = new URLSearchParams({ pendingConversation: pending.id });
             if (groupId) query.set("draftGroup", groupId);
+            if (sectionId) query.set("draftSection", sectionId);
             navigate(`${workspaceSessionRoute(workspaceId)}?${query}`);
           }}
           onPointerEnter={() => setHovered(true)}

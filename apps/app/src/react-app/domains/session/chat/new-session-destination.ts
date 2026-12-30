@@ -7,11 +7,13 @@ import { encodeComposerMentionValue } from "../surface/composer/mention-encoding
 export type NewSessionDestination = {
   workspaceId: string;
   groupId?: string;
+  sectionId?: string;
   parent?: WorkbenchSessionTab;
   sideDraftId?: string;
 };
 
 export function newSessionDraftSlot(destination: NewSessionDestination): string {
+  if (destination.sectionId) return `${NEW_TASK_DRAFT_SESSION_ID}${JSON.stringify([destination.groupId ?? null, null, destination.sectionId])}`;
   if (!destination.groupId && !destination.parent) return NEW_TASK_DRAFT_SESSION_ID;
   const slot = [destination.groupId ?? null, destination.parent?.sessionId ?? null];
   if (destination.parent && destination.sideDraftId) slot.push(destination.sideDraftId);
@@ -63,6 +65,8 @@ export function openNewSessionDraft(destination: NewSessionDestination, navigate
   }
   const workbench = useWorkbenchStore.getState();
   workbench.focusPane("primary");
-  const query = destination.groupId ? `?draftGroup=${encodeURIComponent(destination.groupId)}` : "";
-  navigate(`${workspaceSessionRoute(destination.workspaceId)}${query}`);
+  const query = new URLSearchParams();
+  if (destination.groupId) query.set("draftGroup", destination.groupId);
+  if (destination.sectionId) query.set("draftSection", destination.sectionId);
+  navigate(`${workspaceSessionRoute(destination.workspaceId)}${query.size ? `?${query}` : ""}`);
 }
