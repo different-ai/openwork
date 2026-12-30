@@ -98,7 +98,7 @@ import ProviderAuthModal, { PROVIDER_LABELS } from "@/react-app/domains/connecti
 import { keylessProviderIds } from "@/react-app/domains/connections/provider-auth/provider-policy";
 import ConnectionsModals from "@/react-app/domains/connections/modals";
 import { ProviderAudiencePicker } from "./provider-audience-picker";
-import { CloudModelSettings } from "@/react-app/domains/settings/pages/cloud-model-settings";
+import { CloudModelSettings } from "@/react-app/shell/cloud-model-settings";
 import { useHostedWebRuntime } from "@/react-app/kernel/hosted-web-runtime";
 import { AiSettingsView } from "@/react-app/domains/settings/pages/ai-view";
 import { ORG_OPENWORK_MODELS_PROVIDER_ID, planOpenWorkModelsRow } from "@/react-app/domains/settings/pages/openwork-models-row";

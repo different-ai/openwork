@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { CLOUD_ENGINE_PATH, registerCloudEngine } from "../src/react-app/kernel/cloud-engine";
 import { cloudCatalogStatus } from "../src/react-app/kernel/cloud-catalog-state";
 import { buildModelCatalog, runtimeModelOptions } from "../src/react-app/domains/models/catalog";
-import { CloudModelList, readCloudModels } from "../src/react-app/domains/settings/pages/cloud-model-settings";
+import { CloudModelList, readCloudModels } from "../src/react-app/shell/cloud-model-settings";
 
 const baseUrl = `https://api.example.test${CLOUD_ENGINE_PATH}`;
 const retry = () => undefined;

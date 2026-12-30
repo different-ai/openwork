@@ -10,10 +10,10 @@ import { cloudCatalogStatus } from "@/react-app/kernel/cloud-catalog-state";
 import { useCloudEngine } from "@/react-app/kernel/cloud-engine-registration";
 import { useDenAuth } from "@/react-app/kernel/den-auth-context";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
-import { LayoutStack } from "../settings-layout";
-import { SettingsPanel, SettingsPanelDescription, SettingsPanelHeading, SettingsPanelTitle } from "../shell/panel";
-import { getSettingsTabLabel } from "../shell/settings-page";
-import { ProviderList, ProviderMeta, ProviderRow } from "./provider-rows";
+import { LayoutStack } from "../domains/settings/settings-layout";
+import { SettingsPanel, SettingsPanelDescription, SettingsPanelHeading, SettingsPanelTitle } from "../domains/settings/shell/panel";
+import { getSettingsTabLabel } from "../domains/settings/shell/settings-page";
+import { ProviderList, ProviderMeta, ProviderRow } from "../domains/settings/pages/provider-rows";
 
 export async function readCloudModels(baseUrl: string, signal: AbortSignal) {
   const client = createClientV2(baseUrl, undefined, {});
@@ -44,7 +44,9 @@ export function CloudModelSettings({ pending }: { pending: boolean }) {
     hasModels: runtime ? options.length > 0 : undefined,
     error: disconnected ? true : models.error,
   });
-  return <CloudModelList status={status} options={options} busy={models.isFetching} retry={() => void (disconnected ? auth.refresh() : models.refetch())} />;
+  return <PublicPart path="settings.providers.section" value={{ scope: "organization", audience: true }}>
+    <CloudModelList status={status} options={options} busy={models.isFetching} retry={() => void (disconnected ? auth.refresh() : models.refetch())} />
+  </PublicPart>;
 }
 
 export function CloudModelList({ status, options, busy, retry }: {
