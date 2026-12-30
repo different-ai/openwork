@@ -342,3 +342,39 @@ test("shared chat operations pin the existing private runner and the chat port",
   service.serviceDetails.url = "headless-workerd-test:8080"
   assert.throws(() => assertFleet(service, den, service.id))
 })
+
+test("a Web move admits exactly the additional owner on both sides of the relay", async t => {
+  const { createHash } = await import("node:crypto")
+  const second = `org_${"3".repeat(26)}:usr_${"4".repeat(26)}`
+  const hash = createHash("sha256").update(second).digest("hex")
+  const settings = { ...env, OPENWORK_CHAT_MEMBER_HASHES: hash }
+  const config = fleetConfig(settings)
+  assert.equal(config.vars.OPENWORK_CHAT_MEMBER_HASHES, hash)
+  assert.equal(fleetConfig({ ...env, OPENWORK_CHAT_MEMBER_HASHES: "none" }).vars.OPENWORK_CHAT_MEMBER_HASHES, "")
+  assert.ok(provisionSpec(den, settings, gateway).envVars.some(e => e.key === "OPENWORK_CHAT_MEMBER_HASHES" && e.value === hash))
+  assert.equal(JSON.stringify(config).includes(second), false)
+  for (const invalid of [second, "*", hash.slice(1), hash + ",", "a".repeat(64) + ",*"]) {
+    assert.throws(() => fleetConfig({ ...settings, OPENWORK_CHAT_MEMBER_HASHES: invalid }))
+  }
+
+  const seen = []
+  const relay = callbackRelay({
+    origin: denOrigin(den.serviceDetails.url), org, memberHashes: hash, token: env.OPENWORK_CHAT_DEN_TOKEN,
+    request: async (_url, init) => {
+      seen.push(init.headers["x-openwork-chat-owner"])
+      return Response.json({})
+    },
+  })
+  relay.listen(0, "127.0.0.1")
+  await once(relay, "listening")
+  t.after(() => relay.close())
+  const path = `http://127.0.0.1:${relay.address().port}/v1/internal/cloud-chats/catalog`
+  for (const [who, status] of [
+    [owner, 200], [second, 200], [second.replace("usr_4", "usr_5"), 403], [second.replace("org_3", "org_4"), 403],
+  ]) {
+    const response = await fetch(path, { headers: { "x-openwork-chat-owner": who, "x-openwork-chat-relay": "1" } })
+    assert.equal(response.status, status)
+    await response.text()
+  }
+  assert.deepEqual(seen, [owner, second])
+})
