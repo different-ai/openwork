@@ -214,7 +214,7 @@ The files belong to the private chat. They are not written to a Computer or a sa
 
 Click a file name in a reply to open it beside the chat, in the same file panel local chats use. The file is read live from the selected Computer, so **Reload file** shows what is on disk now. After changing Computers, reopen the file from the new working folder. A web page opens running: its own stylesheets and scripts from the shared folder are inlined and the page runs in a sandboxed frame. Markdown renders as a document. Pages and Markdown have **Preview** and **Code** views, and **Code** shows the file as written. A CSV opens as a table and other text opens as code.
 
-With an existing Web computer selected, open **Working folder** to browse and search its shared files. You can also type `@` and part of a name. Computer matches start with `/shared/`. Earlier attachments still refer to the chat copy. Searching the computer or opening its folder can wake it.
+If you can use a computer in Workbot, select an available Web computer you own and open **Working folder** to browse its shared files. You can also type `@` and part of a name. Computer matches start with `/shared/`. Earlier attachments still refer to the chat copy. Searching the computer or opening its folder can wake it.
 
 You can edit supported files on that Web computer. If another edit or a selection change interrupts a save, check the original file and reopen it before trying again. On older computers, a folder name that the server interprets as a workspace alias can prevent the file from opening. Other computer types keep their existing view-only access.
 

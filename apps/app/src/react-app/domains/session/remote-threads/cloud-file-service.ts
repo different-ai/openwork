@@ -10,6 +10,7 @@ import { useCloudChatComputerSelection } from "./cloud-chat-computer-picker"
 export type CloudFileSource = {
   target: { client: Pick<DenClient, "readCloudChatFile" | "readCloudChatFileBytes"> & Partial<Pick<DenClient, "cloudWorkspaceFile">>; org: string; sessionId: string } | null
   binding: { data?: Selected | null }
+  workspaceRevision?: string | null
   refreshBinding?: () => Promise<{ data?: Selected | null }>
 }
 
@@ -44,16 +45,16 @@ export function useCloudFileService(sessionId: string | null, organizationId: st
   return useSelectedComputerFiles(useCloudChatComputerSelection(sessionId, organizationId))
 }
 
-export function useSelectedComputerFiles({ target, binding, refreshBinding }: CloudFileSource) {
+export function useSelectedComputerFiles({ target, binding, workspaceRevision, refreshBinding }: CloudFileSource) {
   const { client, org, sessionId } = target ?? {}
   const computerId = binding.data?.computerId ?? null
   const revision = binding.data?.revision ?? null
   return useMemo(() => client && org && sessionId ? cloudFileService({
-    target: { client, org, sessionId }, binding: { data: { computerId, revision } }, refreshBinding,
-  }) : null, [client, org, sessionId, computerId, revision, refreshBinding])
+    target: { client, org, sessionId }, binding: { data: { computerId, revision } }, workspaceRevision, refreshBinding,
+  }) : null, [client, org, sessionId, computerId, revision, workspaceRevision, refreshBinding])
 }
 
-export function cloudFileService({ target, binding, refreshBinding }: CloudFileSource): ArtifactFileService {
+export function cloudFileService({ target, binding, workspaceRevision, refreshBinding }: CloudFileSource): ArtifactFileService {
   const revision = binding.data?.computerId ? binding.data.revision : null
   const filename = (path: string) => path.split(/[/\\]/).pop() ?? null
   const selected = async () => {
@@ -70,7 +71,7 @@ export function cloudFileService({ target, binding, refreshBinding }: CloudFileS
     return { path: file.path, content: file.content, data: new TextEncoder().encode(file.content) }
   }
   const workspace = target?.client.cloudWorkspaceFile
-  const editable = workspace && target && revision && isWebChatComputer(binding.data?.computerId)
+  const editable = workspace && target && revision && workspaceRevision === revision && isWebChatComputer(binding.data?.computerId)
   async function read(path: string) {
     if (!workspace || !target || !revision) throw new Error(noComputer)
     const result = await workspace(target.org, target.sessionId, { action: "read", revision, path }).catch(explain)

@@ -1,4 +1,6 @@
 import {
+  availableWebWorkspace,
+  type CloudChatComputers,
   chatWorkspaceFileRequestSchema,
   isWebChatComputer,
   cloudChatBindingSchema,
@@ -26,6 +28,8 @@ import type { OrganizationContext } from "../../orgs.js"
 import { chatCellRequest, hostedChatAddress } from "../../remote-sessions/chat-cell.js"
 import { resolveCloudActor } from "../../remote-sessions/cloud-actor.js"
 import { skillFileMimeType } from "../../skill-files.js"
+import { workbotOrigin } from "../../workbot/config.js"
+import { resolveMemberWorkbotSettings } from "../../workbot/team-settings.js"
 
 const computersRoute = "/v1/cloud/chats/computers"
 const paramsSchema = z.object({ sessionId: cloudChatSessionIdSchema })
@@ -39,7 +43,7 @@ const errorSchema = z.object({
 const commonResponses = {
   400: jsonResponse("The request or selection was invalid.", z.union([invalidRequestSchema, errorSchema])),
   401: jsonResponse("Sign in required.", unauthorizedSchema),
-  403: jsonResponse("Web access or the Computer grant is required.", errorSchema),
+  403: jsonResponse("Web access or the required Computer permission is missing.", errorSchema),
   404: jsonResponse("The chat or Computer was not found, or the feature is off.", errorSchema),
   409: jsonResponse("The selection changed, or the chat or Computer is not ready.", errorSchema),
   503: jsonResponse("The Computer service could not be reached.", errorSchema),
@@ -62,6 +66,14 @@ function hostedComputerDirectory() {
   return hostedChatAddress(url)
 }
 
+async function canUseWorkbotComputer({ organization, currentMember }: OrganizationContext) {
+  if (!workbotOrigin()) return false
+  const settings = await resolveMemberWorkbotSettings({
+    organizationId: organization.id, memberId: currentMember.id, userId: currentMember.userId, requireTeamLookup: true,
+  })
+  return settings.enabled
+}
+
 async function listComputers(context: OrganizationContext | undefined, signal: AbortSignal) {
   if (signal.aborted) return clientClosed()
   if (!context) return json({ error: "organization_not_found" }, 404)
@@ -70,6 +82,16 @@ async function listComputers(context: OrganizationContext | undefined, signal: A
   const logFailure = (error_code: string) => appLogger.warn("cloud_chat_computers_failed", {
     route: computersRoute, error_code, organization_id: organizationId,
   })
+  const directory = async (computers: CloudChatComputers["computers"]) => {
+    // Only Den can grant file access. Older cells can still supply the ordinary picker entries.
+    const allowed = computers.some(availableWebWorkspace) && await canUseWorkbotComputer(context).catch(() => {
+      logFailure("workbot_access_unavailable")
+      return false
+    })
+    if (signal.aborted) return clientClosed()
+    return json({ computers: computers.map(({ workspaceFiles: _ignored, ...computer }) =>
+      allowed && availableWebWorkspace(computer) ? { ...computer, workspaceFiles: true } : computer) }, 200)
+  }
 
   try {
     const access = await getOpenWorkWebRuntimeAccess(organizationId, { userId })
@@ -86,7 +108,7 @@ async function listComputers(context: OrganizationContext | undefined, signal: A
   if (response?.ok) {
     const parsed = cloudChatComputersSchema.safeParse(await response.json().catch(() => null))
     if (signal.aborted) return clientClosed()
-    if (parsed.success) return json(parsed.data, 200)
+    if (parsed.success) return directory(parsed.data.computers)
     logFailure("invalid_cell_directory")
     return unavailable()
   }
@@ -103,13 +125,13 @@ async function listComputers(context: OrganizationContext | undefined, signal: A
     const resolution = await resolveCloudActor(organizationId, userId, true)
     if (signal.aborted) return clientClosed()
     if (!("actor" in resolution)) return json(resolution.payload, resolution.status)
-    const directory = await listChatComputers(resolution.actor, true)
+    const fallback = await listChatComputers(resolution.actor, true)
     if (signal.aborted) return clientClosed()
-    const { computers } = cloudChatComputersSchema.parse(directory)
-    return json({ computers: computers.map(({ startsWhenNeeded, ...computer }) => ({
+    const { computers } = cloudChatComputersSchema.parse(fallback)
+    return directory(computers.map(({ startsWhenNeeded, ...computer }) => ({
       ...computer,
       ...(startsWhenNeeded === true ? { startsWhenNeeded } : {}),
-    })) }, 200)
+    })))
   } catch {
     if (signal.aborted) return clientClosed()
     logFailure("den_directory_unavailable")
@@ -212,9 +234,13 @@ async function workspaceFiles(context: OrganizationContext | undefined, sessionI
     if (!computerId || !isWebChatComputer(computerId) || folder !== "/shared" || initial.data.revision !== input.revision) throw changed()
     const { organization, currentMember } = context
     const actor = { organizationId: organization.id, userId: currentMember.userId, memberId: currentMember.id }
+    const requireComputer = async () => {
+      if (!await canUseWorkbotComputer(context)) throw new WorkspaceFileError(403, "Working folder access requires Workbot computer access.")
+    }
+    await requireComputer()
     const target = await chatSandboxes.workspace(actor, computerId, signal)
     const check = async () => {
-      const latest = await binding()
+      const [latest] = await Promise.all([binding(), requireComputer()])
       if ("refused" in latest || latest.data.computerId !== computerId || latest.data.revision !== input.revision || latest.data.folder !== folder) throw changed()
     }
     await check()
@@ -233,7 +259,7 @@ export function registerCloudComputerRoutes<T extends { Variables: Partial<Organ
     computersRoute,
     describeMemberRoute({
       tags: ["Cloud"], summary: "List Computers available to the member's Cloud chats", "x-mcp": false,
-      description: "Returns the member's authorized Computers, current availability and shared folder references.",
+      description: "Returns the member's authorized Computers, current availability and shared folders. Only an available Web computer with Workbot computer access offers workspaceFiles.",
       responses: { 200: jsonResponse("Available Computers.", cloudChatComputersSchema), ...commonResponses },
     }),
     orgMemberRoute(), requireFeature("cloudChats"), requireFeature("computers"),

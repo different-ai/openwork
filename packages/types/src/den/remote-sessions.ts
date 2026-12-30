@@ -252,6 +252,7 @@ export const cloudChatComputersSchema = z.object({
     folder: z.string(),
     kind: z.enum(["member_machine", "local_sandbox", "cloud_sandbox"]).optional(),
     startsWhenNeeded: z.boolean().optional(),
+    workspaceFiles: z.boolean().optional(),
   })),
 }).meta({ ref: "CloudChatComputers" })
 export type CloudChatComputers = z.infer<typeof cloudChatComputersSchema>
@@ -275,6 +276,10 @@ export type CloudChatBinding = z.infer<typeof cloudChatBindingSchema>
 
 export function isWebChatComputer(id: string | null | undefined) {
   return Boolean(id && /^sandbox_[a-f0-9]{64}$/.test(id))
+}
+
+export function availableWebWorkspace(computer: CloudChatComputers["computers"][number]) {
+  return computer.kind === "cloud_sandbox" && computer.online && computer.folder === "/shared" && isWebChatComputer(computer.id)
 }
 
 const workspacePath = z.string().min(1).max(1024)

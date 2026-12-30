@@ -250,6 +250,7 @@ export type MemberWorkbotSettingsInput = {
   memberId?: string | null
   userId?: string | null
   organization?: { metadata: unknown }
+  requireTeamLookup?: boolean
 }
 
 export type MemberWorkbotSettingsDeps = {
@@ -323,6 +324,7 @@ export async function resolveMemberWorkbotSettings(
       agentFrom: resolved.agent.from,
     }
   } catch (error) {
+    if (input.requireTeamLookup) throw error
     console.warn("[workbot-team-settings] could not resolve a member's team settings", error instanceof Error ? error.message : error)
     return fromOrganization
   }
