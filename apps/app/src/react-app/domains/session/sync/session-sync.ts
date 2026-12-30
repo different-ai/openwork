@@ -1462,8 +1462,9 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
         credentialRun.failed = true;
         if (active && credentialRun.providerId && isProviderCredentialRejection(sessionError)) {
           useProviderCredentialHealth.getState().observe(workspaceId, credentialRun.providerId, "rejected", credentialRun.startedAt);
-        } else if (active && credentialRun.providerId && credentialRun.modelId && errorPresentation.kind === "provider-access-denied") {
-          useProviderCredentialHealth.getState().denyModel(workspaceId, credentialRun.providerId, credentialRun.modelId, credentialRun.startedAt);
+        } else if (active && credentialRun.providerId && credentialRun.modelId &&
+          (errorPresentation.kind === "provider-access-denied" || errorPresentation.kind === "provider-payment-required" || errorPresentation.kind === "model-unavailable")) {
+          useProviderCredentialHealth.getState().denyModel(workspaceId, credentialRun.providerId, credentialRun.modelId, credentialRun.startedAt, errorPresentation.kind);
         }
       }
       if (errorPresentation.gatewayUsage) void queryClient.invalidateQueries({ queryKey: gatewayUsageQueryPrefix });

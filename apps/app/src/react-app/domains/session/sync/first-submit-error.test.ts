@@ -40,3 +40,11 @@ test("provider payment blocks keep the billing detail without raw account text",
   assert.equal(firstSubmitErrorReason(error), "policy");
   assert.equal(firstSubmitErrorDetail(error), "provider_payment_required");
 });
+
+test("a rejected provider request keeps the first submit detail", () => {
+  for (const statusCode of [400, 413]) {
+    const error = { name: "APIError", data: { statusCode } };
+    assert.equal(firstSubmitErrorDetail(error), "request_rejected");
+    assert.equal(firstSubmitErrorReason(error), "model");
+  }
+});

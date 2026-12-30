@@ -4,6 +4,7 @@ import { checkDesktopAppRestriction, type DesktopAppRestrictionChecker } from ".
 import { DEFAULT_MODEL } from "../src/app/constants";
 import { AUTO_MODEL_ID, AUTO_PROVIDER_ID } from "../src/react-app/domains/models/model-catalog";
 import { computeModelAvailability } from "../src/react-app/domains/session/surface/model-availability";
+import { buildModelCatalog, resolveRetainedSelection, runtimeModelOptions } from "../src/react-app/domains/models/catalog";
 import { assertEngineHasModel } from "../src/react-app/shell/engine-model-check";
 import { providerListFromConnected } from "../src/react-app/infra/provider-list-query";
 
@@ -97,4 +98,36 @@ test("a send cancelled during the check stops without reporting a missing model"
     readModels: async () => { current = false; return none; },
     assertCurrent: () => { if (!current) throw new Error("Send cancelled by Stop."); },
   })).rejects.toThrow("Send cancelled by Stop.");
+});
+
+const guard = { providerID: "groq", modelID: "meta-llama/llama-prompt-guard-2-22m" };
+
+test("Groq moderation models stay identifiable in old chats without becoming chat choices", () => {
+  const [moderation] = runtimeModelOptions(listing(guard));
+  const chat = { ...moderation, modelID: "allam-2-7b" };
+  const custom = { ...moderation, providerID: "my-local-server" };
+  const policy = { signedIn: true, restrictToCloud: false, checkRestriction };
+  const catalog = buildModelCatalog({ ...policy, runtime: [moderation, chat, custom],
+    fallback: [{ ...moderation, modelID: "meta-llama/llama-guard-4-12b" }],
+    pending: [{ ...moderation, modelID: "meta-llama/llama-prompt-guard-2-86m" }] });
+  expect(catalog.known).toHaveLength(5);
+  expect(catalog.options.map(({ providerID, modelID }) => [providerID, modelID])).toEqual([
+    ["groq", "allam-2-7b"], ["my-local-server", guard.modelID],
+  ]);
+  expect(resolveRetainedSelection({ ...policy, catalog, current: guard, sessionScoped: true, catalogState: "ready" }))
+    .toMatchObject({ model: guard, title: guard.modelID, reason: "unavailable" });
+});
+
+test("a stored Groq classifier cannot start an engine request even while the catalog is loading", async () => {
+  const providerList = listing(guard);
+  expect(computeModelAvailability(guard, { workspaceReady: true, loading: false, signedIn: true,
+    cloudProviderSyncReady: true, openWorkModelsSyncing: false, restrictToCloud: false,
+    checkRestriction, cloudProviderList: null, providerList })).toEqual({ status: "unavailable", reason: "model_missing" });
+  for (const knownModels of [providerList, undefined]) {
+    await expect(assertEngineHasModel({ model: guard, knownModels, checkRestriction, assertCurrent: () => {},
+      readModels: () => { throw new Error("Unexpected read"); } })).rejects.toThrow("ProviderModelNotFoundError");
+  }
+  for (const model of [{ ...guard, providerID: "custom" }, { ...guard, modelID: "openai/gpt-oss-20b" }]) {
+    await check(model, [], listing(model)).result;
+  }
 });

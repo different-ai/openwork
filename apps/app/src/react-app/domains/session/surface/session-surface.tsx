@@ -1904,22 +1904,20 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (gatewaySelected || isAutoModel(selected)) return false;
     const rejection = recentSessionRejection(props.workspaceId, props.opencodeBaseUrl, selected);
     if (!rejection || rejection === retry.rejection) return false;
-    const credentials = "status" in rejection;
-    const message = credentials ? "Check your model connection" : "Check access to this model";
+    const kind = "status" in rejection ? "provider-credentials" : rejection.kind;
+    const [message, description, reason, detail] = ({
+      "provider-credentials": ["Check your model connection", "Your provider recently rejected this connection. Your message is unsent. Reconnect or choose another provider.", "auth", "provider_credentials"],
+      "provider-access-denied": ["Check access to this model", "Your provider recently denied access to this model. Your message is unsent. Choose another model or check your access.", "policy", "provider_access_denied"],
+      "provider-payment-required": ["Check your provider balance", "Your provider recently required payment for this model. Your message is unsent. Check your credits or billing, or change models.", "policy", "provider_payment_required"],
+      "model-unavailable": ["Choose another model", "Your provider recently reported this model was unavailable. Your message is unsent. Choose another model or check its name.", "model", "model_unavailable"],
+    } as const)[kind];
     setError({
       message, retry: { ...retry, rejection },
       presentation: {
-        kind: credentials ? "provider-credentials" : "provider-access-denied",
-        title: message,
-        description: credentials
-          ? "Your provider recently rejected this connection. Your message is unsent. Reconnect or choose another provider."
-          : "Your provider recently denied access to this model. Your message is unsent. Choose another model or check your access.",
-        technicalDetails: "", recoveryPrompt: interruptedTaskRecoveryPrompt,
+        kind, title: message, description, technicalDetails: "", recoveryPrompt: interruptedTaskRecoveryPrompt,
       },
     });
-    if (retry.kind === "draft" && !retry.draft.revertMessageId) {
-      blockFirstSubmit(credentials ? "auth" : "policy", credentials ? "provider_credentials" : "provider_access_denied");
-    }
+    if (retry.kind === "draft" && !retry.draft.revertMessageId) blockFirstSubmit(reason, detail);
     return true;
   }, [gatewaySelected, props.opencodeBaseUrl, props.workspaceId, sessionModel.selectedModel, setError]);
 

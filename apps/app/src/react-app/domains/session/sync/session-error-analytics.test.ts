@@ -66,7 +66,7 @@ test("names provider HTTP failures without a code, and says the status is the ev
   ] as const;
   for (const [status, provider, reason, responsible] of cases) {
     const result = analytics(apiError(status), provider);
-    assert.equal(result.error_kind, status === 402 ? "provider-payment-required" : "generic");
+    assert.equal(result.error_kind, status === 402 ? "provider-payment-required" : status === 400 ? "provider-request-rejected" : "generic");
     assert.equal(result.http_status, status);
     assert.equal(result.reason, reason);
     assert.equal(result.reason_source, "http_status");
@@ -190,4 +190,30 @@ test("a recognized provider code wins over the error type and transport cause", 
   assert.equal(result.reason, "model_unavailable");
   assert.equal(result.reason_source, "error_code");
   assert.equal(result.error_code, "model_not_found");
+});
+
+test("request rejections report only a fixed category for structured parameters", () => {
+  for (const [param, issue] of [["tools[0].function.parameters", "tools"], ["tool_choice", "tools"],
+    ["max_completion_tokens", "output_limit"], ["response_format", "response_format"], ["temperature", "sampling"],
+    ["test@example.org", null], ["toolsForCustomer", null]] as const) {
+    const error = apiError(400);
+    error.data.responseBody = JSON.stringify({ error: { param, message: "test@example.org" } });
+    const result = analytics(error, "direct-provider");
+    assert.equal(result.request_issue, issue);
+    assert.doesNotMatch(JSON.stringify(result), /test@example.org|Customer|parameters/);
+    if (issue === "tools") assert.match(presentOpencodeSessionError(error).description ?? "", /tools/);
+  }
+  assert.equal(analytics(apiError(413, "rate_limit_exceeded"), "groq").request_issue, "request_size");
+  assert.equal(analytics(apiError(429, "rate_limit_exceeded"), "groq").request_issue, null);
+  assert.equal(analytics(apiError(400, "context_length_exceeded"), "groq").reason, "conversation_too_long");
+  assert.equal(analytics(providerError(400, { type: "authentication_error" }), "direct-provider").reason, "provider_credentials");
+});
+
+test("an explicit local model tools rejection is safe to group even without a parameter", () => {
+  const error = apiError(400);
+  error.data.responseBody = JSON.stringify({ error: "registry.example/private/model does not support tools" });
+  assert.equal(analytics(error, "ollama").request_issue, "tools");
+  assert.doesNotMatch(JSON.stringify(analytics(error, "ollama")), /private/);
+  error.data.responseBody = JSON.stringify({ error: "some other tools problem" });
+  assert.equal(analytics(error, "ollama").request_issue, null);
 });
