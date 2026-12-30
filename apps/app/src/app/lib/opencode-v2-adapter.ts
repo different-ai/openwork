@@ -1,6 +1,7 @@
 import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
 import { CLOUD_CHAT_MAX_FILES, CLOUD_CHAT_MAX_PATH_LENGTH, cloudChatSessionIdSchema, cloudChatStoredFileInfoSchema, cloudChatStoredFileName, cloudRunSchema } from "@openwork/types/den/remote-sessions";
 import { z } from "zod";
+import { personalProviderFailure, type PersonalProviderTestInput, type PersonalProviderTestResult } from "@openwork/types/personal-provider-test";
 import { providerKeyErrorCode } from "./inference-access";
 import { readGatewayUsageScope } from "./gateway-usage-scope";
 import { DenApiError, resolveDenBaseUrls } from "./den";
@@ -3712,6 +3713,27 @@ export function createClientV2(
     });
   };
 
+  const testSavedModel = async (
+    input: Pick<PersonalProviderTestInput, "provider" | "model">,
+    signal: AbortSignal,
+  ): Promise<PersonalProviderTestResult> => {
+    if (signal.aborted) return { outcome: "cancelled" };
+    if (!workspaceMount || !auth.token || !isLoopbackOpenworkServerUrl(baseUrl) || cloudEngine || externalOperations) return { outcome: "need_key" };
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
+    try {
+      const result = await request("POST", "/api/experimental/generate", {
+        prompt: "Reply with OK.",
+        model: { providerID: input.provider, id: input.model },
+      }, deadline);
+      deadline.throwIfAborted();
+      const data = responseData(result.payload);
+      if (!result.response.ok) return { outcome: personalProviderFailure(result.response.status, data) };
+      return { outcome: readString(data, "text")?.trim() ? "working" : "no_reply" };
+    } catch {
+      return { outcome: signal.aborted ? "cancelled" : "unreachable" };
+    }
+  };
+
   const generateWithSmallModel = async (
     parameters: { prompt: string; model: { providerID: string; modelID: string } },
     options?: RequestOptions,
@@ -4055,6 +4077,7 @@ export function createClientV2(
     wakePersistentRest,
     durableInbox,
     archivedSessions: externalOperations?.archivedSessions,
+    testSavedModel,
     generateWithSmallModel,
     generateFromSession,
     sessionRunEnd,

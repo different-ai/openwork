@@ -78,3 +78,15 @@ test("cancelling while local inference is in progress aborts the only call", asy
   assert.equal(calls, 1);
   assert.equal(result.outcome, "cancelled");
 });
+
+test("an explicit local Ollama address never falls back to a saved key or a different endpoint", async () => {
+  const result = await testPersonalProvider({ provider: "ollama", model: "local", baseUrl: "http://127.0.0.1:11435/v1" }, controller.signal, {
+    readKey: async () => { throw new Error("unexpected key read"); },
+    fetch: async (url, init) => {
+      assert.equal(url, "http://127.0.0.1:11435/v1/chat/completions");
+      assert.equal(new Headers(init.headers).has("authorization"), false);
+      return Response.json(reply);
+    },
+  });
+  assert.deepEqual(result, { outcome: "working" });
+});

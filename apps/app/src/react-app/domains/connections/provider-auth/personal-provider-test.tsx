@@ -41,14 +41,20 @@ export function PersonalProviderTestFields(props: {
 }) {
   const id = useId();
   const [selected, setSelected] = useState(props.models?.[0] ?? "");
-  const [address, setAddress] = useState(props.endpoint ?? "");
+  const saved = props.source === "settings" || props.source === "chat";
+  const [address, setAddress] = useState(() => {
+    if (!props.endpoint || !URL.canParse(props.endpoint)) return "";
+    const url = new URL(props.endpoint);
+    return url.username || url.password || url.search || url.hash ? "" : props.endpoint;
+  });
   const [result, setResult] = useState<PersonalProviderTestResult | null>(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef<AbortController | null>(null);
   const fixed = personalProviderEndpoints.get(props.provider);
   const custom = !fixed || Boolean(props.endpoint && props.endpoint !== fixed);
   const model = (props.model ?? selected).trim();
-  const baseUrl = custom ? address.trim() : undefined;
+  const baseUrl = custom ? address.trim() || undefined : undefined;
+  const disabled = props.disabled || !model || (custom && !baseUrl && !saved);
   const reset = () => {
     pending.current?.abort();
     pending.current = null;
@@ -66,13 +72,14 @@ export function PersonalProviderTestFields(props: {
     },
   }));
   const run = async () => {
-    if (pending.current || props.disabled || !model || (custom && !baseUrl)) return;
+    if (pending.current || disabled) return;
     const request = new AbortController();
     pending.current = request;
     setBusy(true);
     setResult(null);
     const key = props.readKey?.().trim() || undefined;
-    const input = { provider: props.provider, model, key, baseUrl };
+    const savedEndpoint = saved && !key && (!baseUrl || baseUrl === props.endpoint);
+    const input = { provider: props.provider, model, key, baseUrl: savedEndpoint && props.provider !== "ollama" ? undefined : baseUrl };
     const response = await props.check(input, request.signal).catch((): PersonalProviderTestResult => ({ outcome: "unreachable" }));
     if (request.signal.aborted || pending.current !== request) return;
     pending.current = null;
@@ -83,13 +90,12 @@ export function PersonalProviderTestFields(props: {
       failure: response.outcome === "working" ? null : response.outcome,
     });
   };
-  const disabled = props.disabled || !model || (custom && !baseUrl);
   const unlisted = !result && model && props.models?.length && !props.models.includes(model);
   return (
     <PublicPart path="connections.provider.detail.test" value={{ busy, disabled: Boolean(disabled) }}>
       <div ref={lifetime} className="space-y-2 text-xs">
         {custom ? <Input aria-label="OpenAI-compatible API address" data-testid="personal-test-address"
-          placeholder="https://example.com/v1" value={address} disabled={props.disabled}
+          placeholder={saved ? "Saved API address" : "https://example.com/v1"} value={address} disabled={props.disabled}
           onChange={event => { reset(); setAddress(event.target.value); }} /> : null}
         {props.model ? null : <>
           <Input aria-label="Model to test" data-testid="personal-test-model" list={id}

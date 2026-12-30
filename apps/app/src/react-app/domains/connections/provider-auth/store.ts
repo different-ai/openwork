@@ -1,4 +1,4 @@
-import type { PersonalProviderTest } from "@openwork/types/personal-provider-test";
+import { personalProviderEndpoints, type PersonalProviderTest } from "@openwork/types/personal-provider-test";
 import { disconnectError, ProviderAccessError, refreshDeviceAccounts } from "@/react-app/infra/provider-accounts";
 import { rememberManagedGatewayProviders } from "./managed-gateway-registration";
 import { useSyncExternalStore } from "react";
@@ -2850,12 +2850,14 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     const workspace = options.runtimeWorkspaceId();
     if (!client || disposed || isCloudManagedProviderKey(input.provider)) return { outcome: "unreachable" };
     const current = options.client();
-    if (current && isOpencodeV2Client(current) && !input.key && !input.baseUrl && input.provider !== "ollama") {
-      return { outcome: "need_key" };
-    }
     const started = Date.now();
-    const result = await client.testPersonalProvider(input, signal);
-    if (signal.aborted || disposed || workspace !== options.runtimeWorkspaceId() || client !== personalTestClient()) return { outcome: "cancelled" };
+    const savedClient = current && isOpencodeV2Client(current) && !input.key && !input.baseUrl && input.provider !== "ollama" ? current : null;
+    const endpoint = getProviderAuthProviders().find(provider => provider.id === input.provider)?.endpoint;
+    if (!savedClient && !input.baseUrl && endpoint && endpoint !== personalProviderEndpoints.get(input.provider)) return { outcome: "address" };
+    const result = savedClient
+      ? await savedClient.testSavedModel(input, signal)
+      : await client.testPersonalProvider(input, signal);
+    if (signal.aborted || disposed || current !== options.client() || workspace !== options.runtimeWorkspaceId() || client !== personalTestClient()) return { outcome: "cancelled" };
     if (workspace && !input.key && !input.baseUrl && result.outcome === "working") {
       useProviderCredentialHealth.getState().observe(workspace, input.provider, "verified", started, Date.now(), input.model);
     }
