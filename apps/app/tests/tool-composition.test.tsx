@@ -248,13 +248,24 @@ test("the quiet feature filters before aggregation while failures, consent, imag
   expect(container.querySelectorAll("[data-tool-aggregate-row]")).toHaveLength(4)
   expect(container.textContent).toContain("Unfiltered text")
   await act(async () => host.commit(plan(quiet.reads.ui.tools).parts))
-  for (const output of ["<path>docs</path>\n<type>directory</type><entries>x</entries>", "<type>file</type>\n<content>x</content>"]) {
+  for (const output of [
+    "<path>docs</path>\n<type>directory</type><entries>x</entries>", "<type>file</type>\n<content>x</content>",
+    "Read file /demo/brief.md, lines 1-1\n1: Keep the introduction short.",
+    "Read file notes, lines 2-3\n2: two\n3: ", "Read file empty, 0 lines",
+    "Read directory notes, entries 1-2\nbrief.md\nplan.md", "Read directory empty, 0 entries",
+  ]) {
     await show(<TextToolAggregateGroup parts={[{ type: "dynamic-tool", toolName: "read", toolCallId: "done", state: "output-available", input: {}, output }]} />)
     expect(container.querySelector("[data-tool-aggregate]")).toBeNull()
   }
   const protectedReads: DynamicToolUIPart[] = [
     ...["<content>partial</entries>", "<type>directory</type><content>error</content>",
-      "Denied <entries>list</entries>", "<content>data</content> truncated"].map((output, i) => ({
+      "Denied <entries>list</entries>", "<content>data</content> truncated",
+      "Read file notes, lines 1-2\n1: partial", "Read file notes, lines 1-2\n1: one\n3: three",
+      "Read file notes, lines 1-1\nPermission denied", "Read file notes, lines 1-1\n1: text\n[Output truncated. Continue reading with offset: 2]",
+      "Read file notes, line 1\n1: [line 1 is too long]", "Read file notes, lines 1-1\n1: ... (line truncated to 2000 chars)",
+      "Read directory notes, entries 1-2\nbrief.md",
+      "Read directory notes, entries 1-1\nbrief.md\n[Output truncated. Continue reading with offset: 2]",
+      "Read file notes, 0 lines\nError", "Image read successfully"].map((output, i) => ({
       type: "dynamic-tool" as const, toolName: "read", toolCallId: "unknown-" + i, state: "output-available" as const, input: {}, output,
     })),
     { ...read("photo"), callProviderMetadata: { openwork: { readImages: [{ key: "im", name: "pic", url: "data:image/png;base64,AA==" }] } } },

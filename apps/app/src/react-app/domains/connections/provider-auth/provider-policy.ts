@@ -4,6 +4,7 @@ import {
   isDesktopProviderBlocked,
   type DesktopAppRestrictionChecker,
 } from "@/app/cloud/desktop-app-restrictions";
+import { isGroqClassifier } from "@/app/lib/model-behavior";
 import type { ModelOption, ModelRef } from "@/app/types";
 import { isCloudManagedProviderKey } from "./cloud-provider-config";
 
@@ -75,12 +76,12 @@ export function hideBuiltInZenFallback<T extends Pick<ModelOption, "providerID">
   return options.some((option) => !fallback(option)) ? options.filter((option) => !fallback(option)) : [...options];
 }
 
-export function filterEntitledModelOptions<T extends Pick<ModelOption, "providerID"> & { disabled?: boolean }>(
+export function filterEntitledModelOptions<T extends Pick<ModelOption, "providerID"> & { modelID?: string; modelId?: string; disabled?: boolean }>(
   options: readonly T[],
   input: FilterEntitledModelOptionsInput,
 ): T[] {
   return options.filter((option) => {
-    if (option.disabled) return false;
+    if (option.disabled || isGroqClassifier(option.providerID, option.modelID ?? option.modelId ?? "")) return false;
     return isProviderAllowedByDesktopPolicy({
       providerId: option.providerID,
       restrictToCloud: input.restrictToCloud,

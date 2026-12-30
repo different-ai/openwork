@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile, spawn } from "node:child_process"
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { once } from "node:events"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -17,6 +17,9 @@ const tmp = await mkdtemp(join(tmpdir(), "cloud-chat-check-"))
 const cli = resolve(import.meta.dirname, "../../../../packages/cell-host/bin/cell-host.mjs")
 const key = () => randomBytes(32).toString("hex")
 const token = key(), callback = key(), org = `org_${"1".repeat(26)}`, owner = `${org}:usr_${"2".repeat(26)}`
+const additional = `org_${"3".repeat(26)}:usr_${"4".repeat(26)}`
+let expectedOwner = owner
+const memberHashes = createHash("sha256").update(additional).digest("hex")
 const configuredModel = `gwm_${"a".repeat(26)}`
 const gatewayToken = `ow_gw_cc_${"A".repeat(32)}.${"B".repeat(43)}`
 const defaultModel = { id: `gwm_${"b".repeat(26)}`, name: "Fixture Standard", protocol: "openai", gatewayProviderId: `ipr_${"1".repeat(26)}` }
@@ -160,7 +163,7 @@ const den = async (url, init) => {
     return new Response(stream, { headers: { "content-type": "text/event-stream" } })
   }
 
-  assert.equal(init.headers["x-openwork-chat-owner"], owner)
+  assert.equal(init.headers["x-openwork-chat-owner"], expectedOwner)
   assert.equal(init.headers.authorization, `Bearer ${callback}`)
   assert.equal(init.headers["x-openwork-chat-relay"], undefined)
   const path = parsed.pathname
@@ -187,7 +190,7 @@ const den = async (url, init) => {
   }
   assert.fail(`Unexpected Den callback: ${route}`)
 }
-const relay = callbackRelay({ origin: "http://127.0.0.1", gatewayOrigin: gatewayFixtureOrigin, token: callback, org, request: async (url, init) => {
+const relay = callbackRelay({ origin: "http://127.0.0.1", gatewayOrigin: gatewayFixtureOrigin, token: callback, org, memberHashes, request: async (url, init) => {
   try {
     return await den(url, init)
   } catch (error) {
@@ -271,7 +274,7 @@ async function replay(node) {
   assert.equal(callbacks.length, before, "Replay unexpectedly sent a Den callback.")
 }
 try {
-  const config = fleetConfig({ OPENWORK_CHAT_MODEL_ID: configuredModel, OPENWORK_CHAT_ORG_ID: org, OPENWORK_CHAT_CELL_TOKEN: token })
+  const config = fleetConfig({ OPENWORK_CHAT_MODEL_ID: configuredModel, OPENWORK_CHAT_ORG_ID: org, OPENWORK_CHAT_CELL_TOKEN: token, OPENWORK_CHAT_MEMBER_HASHES: memberHashes })
   assert.equal(config.vars.OPENWORK_CHAT_CATALOG, "1", "The hosted fleet preflight requires dynamic catalog mode.")
   await writeFile(join(bundle, "wrangler.json"), JSON.stringify(config), { mode: 0o600 })
   relay.listen(8789, "127.0.0.1")
@@ -288,6 +291,12 @@ try {
   assert.equal((await first.request("/computers", undefined, "org_other:usr_other")).status, 401)
   assert.equal((await first.request("/computers", undefined, owner, callback)).status, 401)
   assert.deepEqual(callbacks, [])
+  assert.equal((await first.request("/computers", undefined, additional.replace("usr_4", "usr_5"))).status, 401)
+  assert.equal((await first.request("/computers", undefined, additional.replace("org_3", "org_4"))).status, 401)
+  expectedOwner = additional
+  assert.equal((await first.request("/computers", undefined, additional)).status, 200)
+  assert.equal(callbacks.includes("GET /computers"), true)
+  expectedOwner = owner
   assert.equal((await first.request("/computers")).status, 200)
   // The SDK model list is a snapshot and can initially precede provider settlement.
   const expectedCatalog = models.map(model => [model.id, model.name, "openwork"]).sort()

@@ -89,6 +89,39 @@ node packages/cli/bin/openwork.mjs dev ./my-dashboard --account current
 
 Open the printed local URL, select **Dashboard** and look for **Company dashboard**. Edit the greeting and approve the next build to see the change. Stop with Ctrl+C.
 
+## Keep work independent of the open page
+
+Use a page component for work that should end when the page closes. For a user-started operation that should continue when the person returns to chat, an installed extension can take a **hold**. The hold belongs to this installation in the current signed-in workspace, not to the initiating component.
+
+```tsx
+import type { PageProps } from "@openwork/ui/modules"
+
+async function runJob({ hold }: PageProps, run: (signal: AbortSignal) => Promise<void>) {
+  if (!hold) throw new Error("This host does not support background work.")
+  const job = hold()
+  try {
+    await run(job.signal)
+  } finally {
+    job.release()
+  }
+}
+```
+
+Call this from a user action, not during render. Pass `signal` to cancellable work and use it to close sockets, stop tracks and clean up timers. Keep a Stop action available that calls `release()`; repeated releases are safe. The last release ends background access polling. Losing the installation or the signed-in workspace aborts its holds. A hold does not grant extra permissions, keep a suspended browser running, or survive quitting the app. Continue checking resource-specific access on the server.
+
+For controls that should outlive a particular page, contribute a component to `app.session`. This slot stays mounted across page changes in the same extension visit. It can observe the same extension state as a page. Mounting a control does not automatically start work or take a hold.
+
+```tsx
+import type { ClientExports } from "@openwork/ui/modules"
+import { JobControls } from "./job-controls"
+
+export const app = {
+  session: { after: [{ id: "job-controls", render: JobControls }] },
+} satisfies ClientExports["app"]
+```
+
+Return `null` from `JobControls` while idle. Use `reportRecording` only to report real recording state, not to keep unrelated work active. Existing recording reports also keep permission checks fresh.
+
 ## Change just one control
 
 You can change the composer microphone without writing a page. Replace the contents of `client.tsx` with this one export to try it on its own.

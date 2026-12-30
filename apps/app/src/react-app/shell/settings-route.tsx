@@ -98,10 +98,14 @@ import ProviderAuthModal, { PROVIDER_LABELS } from "@/react-app/domains/connecti
 import { keylessProviderIds } from "@/react-app/domains/connections/provider-auth/provider-policy";
 import ConnectionsModals from "@/react-app/domains/connections/modals";
 import { ProviderAudiencePicker } from "./provider-audience-picker";
+import { CloudModelSettings } from "@/react-app/shell/cloud-model-settings";
+import { useHostedWebRuntime } from "@/react-app/kernel/hosted-web-runtime";
 import { AiSettingsView } from "@/react-app/domains/settings/pages/ai-view";
 import { ORG_OPENWORK_MODELS_PROVIDER_ID, planOpenWorkModelsRow } from "@/react-app/domains/settings/pages/openwork-models-row";
 import { useProviderAccounts } from "@/react-app/infra/provider-accounts";
 import { deviceProviders, useLocalProviderEngineStates } from "@/react-app/domains/connections/provider-auth/local-provider-engine-state";
+import { captureAnalyticsEvent } from "@/app/lib/analytics";
+import { personalTestSummary, type PersonalTestReceipt } from "@/react-app/design-system/personal-provider-test";
 import { LocalModelsBlocked, OllamaConfig } from "@/react-app/domains/settings/ollama-config";
 import "@/react-app/domains/settings/browser-extension-config";
 import { useSettingsExtensionController } from "@/react-app/domains/settings/settings-extension-controller";
@@ -526,6 +530,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const platform = usePlatform();
   const pushToTalkEnabled = useDesktopFeature("dictationPushToTalk");
   const checkDesktopRestriction = useCheckDesktopRestriction();
+  const hostedRuntime = useHostedWebRuntime();
   const restrictionNotice = useRestrictionNotice();
   const desktopConfig = useDesktopConfig();
   const reloadCoordinator = useReloadCoordinator();
@@ -906,6 +911,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const openworkServerSnapshot = useOpenworkServerStoreSnapshot(openworkServerStore);
   const connectionsSnapshot = useConnectionsStoreSnapshot(connectionsStore);
   const providerAuthSnapshot = useProviderAuthStoreSnapshot(providerAuthStore);
+  const personalTest = providerAudience && providerAuthStore.personalTestClient() ? providerAuthStore.testPersonalProvider : undefined;
   const cloudSession = useCloudSession();
   const libraryAdd = onboardingImprovement && cloudSession.isSignedIn && cloudSession.hasActiveOrg
     && (requestedAdd === "connection" || requestedAdd === "skill") ? requestedAdd : undefined;
@@ -1471,7 +1477,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     const workspaceId = runtimeWorkspaceId?.trim() ?? "";
     if (!client || !workspaceId) {
       setLocalProviderError("OpenWork server is not connected for this workspace.");
-      return;
+      return false;
     }
 
     setLocalProviderBusy(true);
@@ -1494,23 +1500,26 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       } catch {
       }
       setLocalProviderStatus(done.status);
+      return true;
     } catch (error) {
       setLocalProviderError(describeRouteError(error));
+      return false;
     } finally {
       setLocalProviderBusy(false);
     }
   }, [local, openworkClient, reloadCoordinator, runtimeWorkspaceId, selectedWorkspaceEndpoint]);
 
-  const installLocalProvider = useCallback(async (input: LocalProviderInstallInput) => {
+  const installLocalProvider = useCallback(async (input: LocalProviderInstallInput, test?: PersonalTestReceipt) => {
     const modelId = input.modelId.trim();
     if (!modelId) {
       setLocalProviderError("Model ID is required.");
       return;
     }
-    await applyLocalProviderPatch(buildLocalProviderInstallPatch({ ...input, modelId }), {
+    const saved = await applyLocalProviderPatch(buildLocalProviderInstallPatch({ ...input, modelId }), {
       status: `Added ${input.name} with ${modelId}.`,
       ...(input.setDefault ? { defaultModel: { providerID: input.providerId, modelID: modelId } } : {}),
     });
+    if (saved && test && test.model === modelId) captureAnalyticsEvent("personal_provider_saved", personalTestSummary(input.providerId, test));
   }, [applyLocalProviderPatch]);
 
   const syncLocalProvider = useCallback(async (input: LocalProviderSyncInput) => {
@@ -2156,6 +2165,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     enablementContext,
     restartLocalServer: restartExtensionLocalServer,
     localProvider: {
+      onTestProvider: personalTest,
       busy: localProviderBusy,
       status: localProviderStatus,
       error: localProviderError,
@@ -2536,12 +2546,15 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           </SettingsStack>
         );
       case "ai":
+        if (hostedRuntime !== "workspace") return <CloudModelSettings pending={hostedRuntime === "pending"} />;
         return (
           <>
           {deviceShare.dialog}
           <AiSettingsView
             key={JSON.stringify([chatEngine.baseUrl, runtimeWorkspaceId])}
             audience={providerAudience}
+            testProvider={personalTest}
+            testCatalog={providerAuthSnapshot.providerAuthProviders}
             onLocalModels={() => navigateSettingsPath("ollama")}
             shareRows={deviceShare.rows}
             onShareProvider={deviceShare.open}
@@ -2669,6 +2682,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         }
         return (
           <OllamaConfig
+            onTestProvider={personalTest}
             busy={localProviderBusy}
             status={localProviderStatus}
             error={localProviderError}
@@ -3149,11 +3163,12 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         onCheckClaudeAgentInstalled={providerAuthStore.checkClaudeAgentInstalled}
         onSelect={providerAuthStore.startProviderAuth}
         replacing={replacement?.label}
-        onSubmitApiKey={(id, key, answers) => {
+        onTestProvider={personalTest}
+        onSubmitApiKey={(id, key, answers, testedModel, saveRefusedKey) => {
           if (replacement && (replacement.provider !== id || replacement.workspace !== runtimeWorkspaceId || replacement.baseUrl !== chatEngine.baseUrl)) {
             throw new Error("The workspace or provider changed. Choose the key again.");
           }
-          return providerAuthStore.submitProviderApiKey(id, key, answers, replacement?.id);
+          return providerAuthStore.submitProviderApiKey(id, key, answers, replacement?.id, testedModel, saveRefusedKey);
         }}
         onSubmitOAuth={providerAuthStore.completeProviderAuthOAuth}
         onRefreshProviders={providerAuthStore.refreshProviders}

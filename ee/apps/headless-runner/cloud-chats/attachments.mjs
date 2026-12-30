@@ -94,12 +94,28 @@ export async function removeOriginals(tx, sessionId, messageId, manifest = []) {
   }
 }
 
+async function originalChunk(storage, sessionId, messageId, index, offset, length) {
+  const chunk = await storage.get(chunkKey(sessionId, messageId, index, offset))
+  if (typeof chunk !== "string" || chunk.length !== Math.min(chunkLength, length - offset)) throw new Error("Incomplete attachment.")
+  return chunk
+}
+
+export async function readOriginalData(storage, sessionId, messageId, index, length) {
+  if (!Number.isSafeInteger(length) || length < 1 || length > Math.ceil(CLOUD_CHAT_MAX_FILE_BYTES / 3) * 4) {
+    throw new Error("Invalid attachment length.")
+  }
+  const chunks = []
+  for (let offset = 0; offset < length; offset += chunkLength) {
+    chunks.push(await originalChunk(storage, sessionId, messageId, index, offset, length))
+  }
+  return chunks.join("")
+}
+
 function originalStream(storage, sessionId, messageId, index, length) {
   let offset = 0
   return new ReadableStream({
     async pull(controller) {
-      const chunk = await storage.get(chunkKey(sessionId, messageId, index, offset))
-      if (typeof chunk !== "string" || chunk.length !== Math.min(chunkLength, length - offset)) throw new Error("Incomplete attachment.")
+      const chunk = await originalChunk(storage, sessionId, messageId, index, offset, length)
       controller.enqueue(Uint8Array.fromBase64 ? Uint8Array.fromBase64(chunk) : Uint8Array.from(atob(chunk), c => c.charCodeAt(0)))
       offset += chunk.length
       if (offset === length) controller.close()

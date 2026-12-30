@@ -4,6 +4,14 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./personal-provider-test": {
+      "types": {
+        "openwork-build": "./dist/types/src/personal-provider-test.d.ts",
+        "default": "./src/personal-provider-test.ts"
+      },
+      "development": "./src/personal-provider-test.ts",
+      "default": "./src/personal-provider-test.ts"
+    },
     "./connector-brand": {
       "types": {
         "openwork-build": "./dist/types/src/connector-brand.d.ts",
@@ -373,6 +381,14 @@
       },
       "development": "./src/den/remote-sessions.ts",
       "default": "./src/den/remote-sessions.ts"
+    },
+    "./den/web-history": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/web-history.d.ts",
+        "default": "./src/den/web-history.ts"
+      },
+      "development": "./src/den/web-history.ts",
+      "default": "./src/den/web-history.ts"
     },
     "./den/managed-models-policy": {
       "types": {

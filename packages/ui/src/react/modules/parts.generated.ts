@@ -28,35 +28,36 @@ import type { Parts as P24 } from "./parts/environment"
 import type { Parts as P25 } from "./parts/file-menu"
 import type { Parts as P26 } from "./parts/frame"
 import type { Parts as P27 } from "./parts/gateway-usage"
-import type { Parts as P28 } from "./parts/library-actions"
-import type { Parts as P29 } from "./parts/library-edit"
-import type { Parts as P30 } from "./parts/library"
-import type { Parts as P31 } from "./parts/local-providers"
-import type { Parts as P32 } from "./parts/message-history"
-import type { Parts as P33 } from "./parts/models"
-import type { Parts as P34 } from "./parts/palette"
-import type { Parts as P35 } from "./parts/panel"
-import type { Parts as P36 } from "./parts/preferences"
-import type { Parts as P37 } from "./parts/projects"
-import type { Parts as P38 } from "./parts/providers"
-import type { Parts as P39 } from "./parts/session-navigation"
-import type { Parts as P40 } from "./parts/session-sidebar"
-import type { Parts as P41 } from "./parts/session"
-import type { Parts as P42 } from "./parts/settings-accounts"
-import type { Parts as P43 } from "./parts/settings-diagnostics"
-import type { Parts as P44 } from "./parts/settings-nav"
-import type { Parts as P45 } from "./parts/settings-project"
-import type { Parts as P46 } from "./parts/settings-support"
-import type { Parts as P47 } from "./parts/shortcuts"
-import type { Parts as P48 } from "./parts/sidebar-actions"
-import type { Parts as P49 } from "./parts/sidebar-lists"
-import type { Parts as P50 } from "./parts/sidebar"
-import type { Parts as P51 } from "./parts/switcher"
-import type { Parts as P52 } from "./parts/task-starters"
-import type { Parts as P53 } from "./parts/tools"
-import type { Parts as P54 } from "./parts/usage"
+import type { Parts as P28 } from "./parts/intro"
+import type { Parts as P29 } from "./parts/library-actions"
+import type { Parts as P30 } from "./parts/library-edit"
+import type { Parts as P31 } from "./parts/library"
+import type { Parts as P32 } from "./parts/local-providers"
+import type { Parts as P33 } from "./parts/message-history"
+import type { Parts as P34 } from "./parts/models"
+import type { Parts as P35 } from "./parts/palette"
+import type { Parts as P36 } from "./parts/panel"
+import type { Parts as P37 } from "./parts/preferences"
+import type { Parts as P38 } from "./parts/projects"
+import type { Parts as P39 } from "./parts/providers"
+import type { Parts as P40 } from "./parts/session-navigation"
+import type { Parts as P41 } from "./parts/session-sidebar"
+import type { Parts as P42 } from "./parts/session"
+import type { Parts as P43 } from "./parts/settings-accounts"
+import type { Parts as P44 } from "./parts/settings-diagnostics"
+import type { Parts as P45 } from "./parts/settings-nav"
+import type { Parts as P46 } from "./parts/settings-project"
+import type { Parts as P47 } from "./parts/settings-support"
+import type { Parts as P48 } from "./parts/shortcuts"
+import type { Parts as P49 } from "./parts/sidebar-actions"
+import type { Parts as P50 } from "./parts/sidebar-lists"
+import type { Parts as P51 } from "./parts/sidebar"
+import type { Parts as P52 } from "./parts/switcher"
+import type { Parts as P53 } from "./parts/task-starters"
+import type { Parts as P54 } from "./parts/tools"
+import type { Parts as P55 } from "./parts/usage"
 
-export type Parts = P0 & P1 & P2 & P3 & P4 & P5 & P6 & P7 & P8 & P9 & P10 & P11 & P12 & P13 & P14 & P15 & P16 & P17 & P18 & P19 & P20 & P21 & P22 & P23 & P24 & P25 & P26 & P27 & P28 & P29 & P30 & P31 & P32 & P33 & P34 & P35 & P36 & P37 & P38 & P39 & P40 & P41 & P42 & P43 & P44 & P45 & P46 & P47 & P48 & P49 & P50 & P51 & P52 & P53 & P54
+export type Parts = P0 & P1 & P2 & P3 & P4 & P5 & P6 & P7 & P8 & P9 & P10 & P11 & P12 & P13 & P14 & P15 & P16 & P17 & P18 & P19 & P20 & P21 & P22 & P23 & P24 & P25 & P26 & P27 & P28 & P29 & P30 & P31 & P32 & P33 & P34 & P35 & P36 & P37 & P38 & P39 & P40 & P41 & P42 & P43 & P44 & P45 & P46 & P47 & P48 & P49 & P50 & P51 & P52 & P53 & P54 & P55
 export type UI = {
   activity?: {
     when?: PartCondition
@@ -301,6 +302,7 @@ export type UI = {
     layout?: PartChange<Parts["app.layout"], false> & {
       navigation?: PartChange<Parts["app.layout.navigation"], false>
     }
+    session?: PartChange<Parts["app.session"], true>
   }
   artifacts?: {
     when?: PartCondition
@@ -388,6 +390,13 @@ export type UI = {
       view?: PartChange<Parts["artifacts.panel.view"], true> & {
         option?: PartChange<Parts["artifacts.panel.view.option"], false>
       }
+    }
+    window?: {
+      when?: PartCondition
+      focus?: PartChange<Parts["artifacts.window.focus"], true>
+      frame?: PartChange<Parts["artifacts.window.frame"], true>
+      open?: PartChange<Parts["artifacts.window.open"], true>
+      return?: PartChange<Parts["artifacts.window.return"], true>
     }
   }
   automations?: {
@@ -711,6 +720,10 @@ export type UI = {
         copy?: PartChange<Parts["chat.recovery.details.copy"], true>
       }
       indicator?: PartChange<Parts["chat.recovery.indicator"], true>
+      provider?: PartChange<Parts["chat.recovery.provider"], false> & {
+        change?: PartChange<Parts["chat.recovery.provider.change"], false>
+        test?: PartChange<Parts["chat.recovery.provider.test"], false>
+      }
       retry?: PartChange<Parts["chat.recovery.retry"], true>
     }
     reply?: {
@@ -984,7 +997,9 @@ export type UI = {
         alternatives?: PartChange<Parts["connections.provider.detail.alternatives"], true>
         apiKey?: PartChange<Parts["connections.provider.detail.apiKey"], true>
         environment?: PartChange<Parts["connections.provider.detail.environment"], true>
+        keyField?: PartChange<Parts["connections.provider.detail.keyField"], false>
         methods?: PartChange<Parts["connections.provider.detail.methods"], false>
+        test?: PartChange<Parts["connections.provider.detail.test"], false>
       }
       heading?: PartChange<Parts["connections.provider.heading"], true>
       picker?: {
@@ -995,6 +1010,16 @@ export type UI = {
         loading?: PartChange<Parts["connections.provider.picker.loading"], false>
         search?: PartChange<Parts["connections.provider.picker.search"], true>
         shortcuts?: PartChange<Parts["connections.provider.picker.shortcuts"], false>
+      }
+      test?: {
+        when?: PartCondition
+        address?: PartChange<Parts["connections.provider.test.address"], false>
+        cancel?: PartChange<Parts["connections.provider.test.cancel"], false>
+        dialog?: PartChange<Parts["connections.provider.test.dialog"], false>
+        key?: PartChange<Parts["connections.provider.test.key"], false>
+        model?: PartChange<Parts["connections.provider.test.model"], false>
+        panel?: PartChange<Parts["connections.provider.test.panel"], false>
+        run?: PartChange<Parts["connections.provider.test.run"], false>
       }
     }
     signIn?: {
@@ -1291,6 +1316,10 @@ export type UI = {
         chart?: PartChange<Parts["dashboard.usage.workbot.chart"], true>
       }
     }
+  }
+  intro?: PartChange<Parts["intro"], false> & {
+    caption?: PartChange<Parts["intro.caption"], false>
+    skip?: PartChange<Parts["intro.skip"], false>
   }
   library?: {
     when?: PartCondition
@@ -2465,6 +2494,7 @@ export type UI = {
         recover?: PartChange<Parts["settings.providers.device.recover"], true>
         replace?: PartChange<Parts["settings.providers.device.replace"], true>
         share?: PartChange<Parts["settings.providers.device.share"], true>
+        test?: PartChange<Parts["settings.providers.device.test"], false>
       }
       gateway?: {
         when?: PartCondition
@@ -3170,6 +3200,10 @@ export const partDefinitions = {
   "session.question.back": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
   "session.question.disclosure": { fields: ["icon"], data: ["Icon","expanded"], preserve: true },
   "automations.detail.approval.openRun": { fields: ["label"], data: ["label"], preserve: true },
+  "artifacts.window.frame": { fields: [], data: [], preserve: true },
+  "artifacts.window.return": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
+  "artifacts.window.focus": { fields: ["label"], data: ["label"], preserve: true },
+  "artifacts.window.open": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
   "artifacts.gallery": { fields: [], data: ["active","grid","selected"], preserve: true },
   "artifacts.gallery.create": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
   "artifacts.gallery.retry": { fields: ["label"], data: ["label"], preserve: true },
@@ -3391,6 +3425,9 @@ export const partDefinitions = {
   "catalog.dashboard.empty": { fields: ["label","visible"], data: ["label"], preserve: false },
   "catalog.dashboard.empty.add": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
   "catalog.dashboard.empty.readOnly": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "chat.recovery.provider": { fields: ["visible"], data: ["canChange"], preserve: false },
+  "chat.recovery.provider.test": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "chat.recovery.provider.change": { fields: ["label","visible"], data: ["label"], preserve: false },
   "chat.message.timestamp.display": { fields: ["format","visible"], data: ["format","role"], preserve: false, options: {"format":["adaptive","time","full"]} },
   "chat.message.error.access": { fields: [], data: ["canRetry","readOnly"], preserve: true },
   "chat.message.error.limit": { fields: [], data: ["canRetry","readOnly"], preserve: true },
@@ -3562,6 +3599,7 @@ export const partDefinitions = {
   "computers.panel.popout": { fields: ["icon"], data: ["Icon","detached"], preserve: true },
   "computers.panel.fullscreen": { fields: ["icon"], data: ["Icon","expanded"], preserve: true },
   "computers.panel.minimize": { fields: ["icon"], data: ["Icon","minimized"], preserve: true },
+  "settings.providers.device.test": { fields: ["visible"], data: ["disabled"], preserve: false },
   "settings.providers.description": { fields: [], data: ["sharing","signedIn"], preserve: true },
   "settings.providers.policy": { fields: [], data: [], preserve: true },
   "settings.providers.loadError": { fields: [], data: ["stale"], preserve: true },
@@ -3618,6 +3656,15 @@ export const partDefinitions = {
   "connections.provider.picker.available": { fields: ["label"], data: ["label"], preserve: true },
   "connections.provider.picker.empty": { fields: ["label","visible"], data: ["filtered","label"], preserve: false },
   "connections.provider.picker.shortcuts": { fields: ["visible"], data: [], preserve: false },
+  "connections.provider.detail.test": { fields: ["visible"], data: ["busy","disabled"], preserve: false },
+  "connections.provider.detail.keyField": { fields: ["visible"], data: ["disabled"], preserve: false },
+  "connections.provider.test.address": { fields: ["visible"], data: ["disabled"], preserve: false },
+  "connections.provider.test.model": { fields: ["visible"], data: ["disabled"], preserve: false },
+  "connections.provider.test.run": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
+  "connections.provider.test.cancel": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "connections.provider.test.dialog": { fields: ["visible"], data: ["source"], preserve: false },
+  "connections.provider.test.panel": { fields: ["visible"], data: ["source"], preserve: false },
+  "connections.provider.test.key": { fields: ["visible"], data: [], preserve: false },
   "connections.provider.detail.methods": { fields: ["label","visible"], data: ["label"], preserve: false },
   "connections.provider.detail.alternatives": { fields: ["label"], data: ["label"], preserve: true },
   "connections.provider.detail.apiKey": { fields: [], data: ["replacing"], preserve: true },
@@ -3986,6 +4033,7 @@ export const partDefinitions = {
   "chat.message.documents": { fields: [], data: ["count"], preserve: true },
   "chat.message.documents.card": { fields: ["icon"], data: ["Icon","hasExcerpt"], preserve: true },
   "chat.message.documents.card.open": { fields: ["label"], data: ["label"], preserve: true },
+  "app.session": { fields: [], data: [], preserve: true },
   "app.layout": { fields: [], data: ["mobile","navigationOpen","section","slots"], preserve: false },
   "app.layout.navigation": { fields: [], data: ["mobile","navigationOpen","section","slots"], preserve: false },
   "settings.frame.heading": { fields: ["title","visible"], data: ["title"], preserve: false },
@@ -4051,6 +4099,9 @@ export const partDefinitions = {
   "sidebar.account.manual.panel": { fields: [], data: [], preserve: true },
   "sidebar.account.manual.code": { fields: [], data: [], preserve: true },
   "sidebar.account.manual.submit": { fields: [], data: [], preserve: true },
+  "intro": { fields: ["visible"], data: ["scene"], preserve: false },
+  "intro.caption": { fields: ["visible"], data: ["scene"], preserve: false },
+  "intro.skip": { fields: ["action","label","visible"], data: ["invoke","label"], preserve: false },
   "library.add.direct": { fields: ["icon","label"], data: ["Icon","disabled","kind","label","pending"], preserve: true },
   "library.add.picker.trigger": { fields: ["icon"], data: ["Icon","disabled","pending"], preserve: true },
   "library.inventory.entry.menu.trigger": { fields: ["icon"], data: ["Icon"], preserve: true },

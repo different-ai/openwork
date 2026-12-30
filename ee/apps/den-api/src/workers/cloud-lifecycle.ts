@@ -13,6 +13,7 @@ import {
   type ProvisionInput,
   type ProvisionedInstance,
   type StopInstanceResult,
+  type WakeInput,
 } from "@openwork-ee/cloud-runtime/orchestrator"
 import { cloudComputerSizeMachine, cloudRuntimeConfigured, cloudRuntimeStore, getCloudRuntime, type CloudRuntimeAvailabilityOptions } from "./cloud-runtime.js"
 import {
@@ -35,7 +36,7 @@ type WorkerId = typeof WorkerTable.$inferSelect.id
 type WorkerStatus = typeof WorkerTable.$inferSelect.status
 type CloudWorker = Pick<typeof WorkerTable.$inferSelect, "id" | "name" | "status" | "last_active_at" | "updated_at"> & Partial<Pick<typeof WorkerTable.$inferSelect, "org_id" | "size">>
 type WorkerToken = typeof WorkerTokenTable.$inferSelect
-type WakeWorker = (input: ProvisionInput) => Promise<ProvisionedInstance>
+type WakeWorker = (input: WakeInput) => Promise<ProvisionedInstance>
 type ProvisionWorker = (input: ProvisionInput) => Promise<ProvisionedInstance>
 type StopWorker = (workerId: WorkerId) => Promise<StopInstanceResult>
 type FlushWorker = (workerId: WorkerId) => Promise<boolean>
@@ -59,6 +60,7 @@ type CloudLifecycleStore = {
 }
 
 type WakeCloudWorkerOptions = {
+  existingInstance?: WakeInput["existingInstance"]
   store?: CloudLifecycleStore
   wakeWorker?: WakeWorker
   provisionWorker?: ProvisionWorker
@@ -220,7 +222,7 @@ async function safelyMarkWorkerFailed(store: CloudLifecycleStore, workerId: Work
 
 async function runClaimedCloudWorkerRecovery(workerId: WorkerId, options: WakeCloudWorkerOptions) {
   const store = options.store ?? databaseCloudLifecycleStore
-  const wakeWorker = options.wakeWorker ?? ((input: ProvisionInput) => getCloudRuntime().wake(input))
+  const wakeWorker = options.wakeWorker ?? ((input: WakeInput) => getCloudRuntime().wake(input))
   const provisionWorker = options.provisionWorker ?? ((input: ProvisionInput) => getCloudRuntime().provision(input))
   const materializeProviders = options.materializeProviders ?? materializeCloudWorkerProviders
   const deadlineMs = options.deadlineMs ?? env.cloudProvisionDeadlineMs
@@ -252,13 +254,14 @@ async function runClaimedCloudWorkerRecovery(workerId: WorkerId, options: WakeCl
       return
     }
 
-    const machine = cloudComputerSizeMachine(worker.size)
+    const machine = options.existingInstance ? undefined : cloudComputerSizeMachine(worker.size)
     const wakeInput = {
       workerId,
       name: worker.name,
       hostToken,
       clientToken,
       activityToken,
+      ...(options.existingInstance ? { existingInstance: options.existingInstance } : {}),
       ...(machine ? { machine } : {}),
     }
     await withProvisioningHeartbeat({
@@ -271,7 +274,7 @@ async function runClaimedCloudWorkerRecovery(workerId: WorkerId, options: WakeCl
             try {
               return await wakeWorker(wakeInput)
             } catch (error) {
-              if (!isCloudRuntimeInstanceMissingError(error)) {
+              if (options.existingInstance || !isCloudRuntimeInstanceMissingError(error)) {
                 throw error
               }
 

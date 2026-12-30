@@ -1,6 +1,7 @@
 import { createHeadlessThreadClient } from "@openwork/headless-threads"
 import { parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { z } from "zod"
+import type { WebHistoryRequest } from "@openwork/types/den/web-history"
 import { cloudDocumentText } from "./cloud-document-text.js"
 import { allowStructuredAttachments } from "@openwork/types/modules"
 import { cloudImagePreviews } from "./cloud-image-previews.js"
@@ -130,6 +131,15 @@ async function requestCell(
   await response.body?.cancel().catch(() => { init?.signal?.throwIfAborted() })
   logFailure("cell_status", response.status)
   return Response.json(RUNTIME_FAILED, { status: 503 })
+}
+
+export async function chatCellHistoryRequest(scope: Scope, payload: WebHistoryRequest): Promise<Response> {
+  const config = cellConfig()
+  const owner = ownerKey(scope)
+  if (!config || !owner) return Response.json(NOT_CONFIGURED, { status: 503 })
+  return requestCell(config, owner, "/internal/history", {
+    method: "POST", body: JSON.stringify(payload),
+  }, { lifetimeMs: TRANSFER_TIMEOUT_MS })
 }
 
 export async function chatCellRequest(scope: Scope, path: string, init?: RequestInit): Promise<Response> {

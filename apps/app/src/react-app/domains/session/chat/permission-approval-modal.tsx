@@ -336,10 +336,17 @@ function cloudComputerApproval(permission: PendingPermission) {
   };
 }
 
+const cloudToolActions = new Map([
+  ["create_app", "Create an artifact"],
+  ["update_app", "Update an artifact"],
+  ["create_skill", "Create a private skill"],
+  ["update_skill", "Publish a new skill version"],
+]);
+
 function cloudAgentToolApproval(permission: PendingPermission) {
   if (permission.permission !== "openwork.cloud.agent_tool") return null;
   const name = permission.patterns.length === 1 ? permission.patterns[0] : null;
-  const action = name === "create_app" ? "Create an artifact" : name === "update_app" ? "Update an artifact" : null;
+  const action = name && cloudToolActions.get(name);
   const title = action ? `${action}?` : "Allow this OpenWork request?";
   const description = permission.metadata?.description;
   if (typeof description !== "string" || !description.trim() || description.length >= 2000) {

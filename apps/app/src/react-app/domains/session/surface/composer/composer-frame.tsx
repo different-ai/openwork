@@ -6,7 +6,7 @@ export function ComposerFrame({ children, panelRef, topAccessory }: {
   topAccessory?: ReactNode;
 }) {
   return (
-    <div ref={panelRef} className="@container/composer relative overflow-visible rounded-[18px] border border-dls-border bg-dls-surface transition-all">
+    <div ref={panelRef} data-composer-frame="" className="@container/composer relative overflow-visible rounded-[18px] border border-dls-border bg-dls-surface transition-all">
       {topAccessory ? <div className="relative z-10">{topAccessory}</div> : null}
       {children}
     </div>

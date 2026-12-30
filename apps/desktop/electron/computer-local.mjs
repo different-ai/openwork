@@ -292,7 +292,7 @@ export function createLocalComputerAdapter({
       // The guide names the exact System Settings entry macOS will list.
       const entry = await permissionEntry().catch(() => "");
       const guideEnv = typeof entry === "string" && entry && entry.length <= 64 ? { ...env, OPENWORK_COMPUTER_USE_ENTRY: entry } : env;
-      const child = spawnChild(state.binary, ["permissions-guide", permission], { env: guideEnv, stdio: ["pipe", "pipe", "ignore"] });
+      const child = spawnChild(state.binary, [record.single ? "permission-guide-single" : "permissions-guide", permission], { env: guideEnv, stdio: ["pipe", "pipe", "ignore"] });
       record.child = child;
       record.terminated = new Promise((resolve) => {
         child.once("close", () => {
@@ -334,7 +334,7 @@ export function createLocalComputerAdapter({
             record.ready = true;
             acceptReady();
           } else if (event.event === "requested") {
-            if (!["accessibility", "screenRecording"].includes(event.permission)) { fail(); return; }
+            if (!["accessibility", "screenRecording"].includes(event.permission) || (record.single && event.permission !== record.permission)) { fail(); return; }
           } else if (event.event === "refresh") {
             void refreshSetup(record);
           } else if (event.event === "visibility" && typeof event.visible === "boolean") {
@@ -379,7 +379,8 @@ export function createLocalComputerAdapter({
       const { readiness, detail, permissions } = state;
       return { readiness, detail, ...(permissions ? { permissions } : {}) };
     },
-    async setup(permission) {
+    async setup(permission, single = false) {
+      if (companion && (single || companion.single)) throw new Error("Finish the open permission guide first.");
       if (!["accessibility", "screenRecording"].includes(permission)) throw new Error("Choose Accessibility or Screen Recording settings.");
       if (companion?.lifetime.signal.aborted) throw new Error("Computer Use permission setup termination has not been confirmed.");
       if (companion?.starting) {
@@ -400,7 +401,7 @@ export function createLocalComputerAdapter({
         }
         return { setupId };
       }
-      const record = { setupId, permission, epoch: setupEpoch, lifetime: new AbortController(), visible: true, ready: false, exited: false };
+      const record = { setupId, permission, single, epoch: setupEpoch, lifetime: new AbortController(), visible: true, ready: false, exited: false };
       companion = record;
       record.starting = startCompanion(record, permission).finally(() => { record.starting = null; });
       return record.starting;

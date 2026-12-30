@@ -44,6 +44,14 @@ export function createConversationStore(storage, owner) {
     return conversation?.id === id ? Object.freeze(conversation) : null
   }
 
+  async function find(sessionId) {
+    if (typeof sessionId !== "string" || !sessionPattern.test(sessionId)) return null
+    const conversation = await storage.get(sessionKey(sessionId))
+    if (!conversation?.id || conversation.nativeSessionId !== sessionId || conversation.visibility !== "private" ||
+      conversation.createdBy !== userId || conversation.organizationId !== organizationId) return null
+    return await lookup(conversation.id)
+  }
+
   async function reserved(sessionId) {
     return await storage.get(sessionKey(sessionId)) !== undefined
   }
@@ -57,5 +65,5 @@ export function createConversationStore(storage, owner) {
     })
   }
 
-  return { ensure, lookup, reserved, retire }
+  return { ensure, lookup, find, reserved, retire }
 }

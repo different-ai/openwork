@@ -207,6 +207,9 @@ import { ActivityLayoutContext, MessageList } from "@/components/chat/message-li
 import { MessageListProvider, type DispatchAction } from "@/components/chat/message-list-provider";
 import { createPortableReplyCopyAdapter } from "./message-copy-actions";
 import { TaskOutcomeFeedback } from "./task-outcome-feedback";
+import type { PersonalProviderTest } from "@openwork/types/personal-provider-test";
+import { PersonalProviderTestDialog } from "@/react-app/design-system/personal-provider-test";
+import { ProviderTestContext } from "@/components/chat/task-recovery";
 import { NoCreatedSkillSharing, type CreatedSkillSharingProviderProps } from "@/react-app/kernel/created-skill-sharing";
 import { AUTOMATION_SESSION_TITLE_PREFIX, useSessionExtensions } from "@/react-app/kernel/session-extensions";
 import { personalAgentProposalsInParts } from "@/components/tools/openwork-automation-proposal";
@@ -352,6 +355,7 @@ export type SessionSurfaceProps = {
   safeStringify?: (value: unknown) => string;
   onChangeModel?: (model: { providerID: string; modelID: string }) => void;
   providerConnectedCount?: number;
+  onTestProvider?: PersonalProviderTest;
   onConnectFailedModel?: (authorization: GatewayModelAuthorization) => void;
   onOpenSettingsSection?: ((section: ComposerSettingsSection) => void) | undefined;
   onOpenLibraryDetail?: ((detailId: string) => void) | undefined;
@@ -1900,22 +1904,20 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (gatewaySelected || isAutoModel(selected)) return false;
     const rejection = recentSessionRejection(props.workspaceId, props.opencodeBaseUrl, selected);
     if (!rejection || rejection === retry.rejection) return false;
-    const credentials = "status" in rejection;
-    const message = credentials ? "Check your model connection" : "Check access to this model";
+    const kind = "status" in rejection ? "provider-credentials" : rejection.kind;
+    const [message, description, reason, detail] = ({
+      "provider-credentials": ["Check your model connection", "Your provider recently rejected this connection. Your message is unsent. Reconnect or choose another provider.", "auth", "provider_credentials"],
+      "provider-access-denied": ["Check access to this model", "Your provider recently denied access to this model. Your message is unsent. Choose another model or check your access.", "policy", "provider_access_denied"],
+      "provider-payment-required": ["Check your provider balance", "Your provider recently required payment for this model. Your message is unsent. Check your credits or billing, or change models.", "policy", "provider_payment_required"],
+      "model-unavailable": ["Choose another model", "Your provider recently reported this model was unavailable. Your message is unsent. Choose another model or check its name.", "model", "model_unavailable"],
+    } as const)[kind];
     setError({
       message, retry: { ...retry, rejection },
       presentation: {
-        kind: credentials ? "provider-credentials" : "provider-access-denied",
-        title: message,
-        description: credentials
-          ? "Your provider recently rejected this connection. Your message is unsent. Reconnect or choose another provider."
-          : "Your provider recently denied access to this model. Your message is unsent. Choose another model or check your access.",
-        technicalDetails: "", recoveryPrompt: interruptedTaskRecoveryPrompt,
+        kind, title: message, description, technicalDetails: "", recoveryPrompt: interruptedTaskRecoveryPrompt,
       },
     });
-    if (retry.kind === "draft" && !retry.draft.revertMessageId) {
-      blockFirstSubmit(credentials ? "auth" : "policy", credentials ? "provider_credentials" : "provider_access_denied");
-    }
+    if (retry.kind === "draft" && !retry.draft.revertMessageId) blockFirstSubmit(reason, detail);
     return true;
   }, [gatewaySelected, props.opencodeBaseUrl, props.workspaceId, sessionModel.selectedModel, setError]);
 
@@ -2206,6 +2208,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (!item || !target || (item.steer && (item.steer.owner !== sessionOwner || item.steer.generation !== generation))) return;
     const drain = getQueuedDrainState(props.sessionId);
     if (drain.phase.kind !== "ready" && drain.phase.kind !== "halted" && drain.phase.itemId === id) return;
+    if (item.steer && (drain.phase.kind === "sending" || drain.phase.kind === "admission_unknown")) return;
+    if (item.steer && drain.phase.kind === "ready") cloudQueueBlockedRef.current = false;
     const steer = item.steer ?? { owner: sessionOwner, generation, agent: getSessionAgentSelection(props.sessionId, props.selectedAgent) };
     clearPrivateInput(props.sessionId);
     useComposerStateStore.getState().requestQueuedDraftSend(props.sessionId, id, steer);
@@ -3368,6 +3372,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }), [props.sessionId, renderedMessages, hasFullHistory, openingHistory.pages.ready, openingHistory.pages.hasNewer]);
   useControlAction(props.isControlTarget ? sessionReadTranscriptControlAction : null);
 
+  const [testing, setTesting] = useState<string | null>(null);
+  const testTarget = sessionModel.selectedModel;
+  const testScope = JSON.stringify([sessionOwner, testTarget.providerID, testTarget.modelID]);
+  const openTest = useCallback(() => setTesting(testScope), [testScope]);
+  const canTest = recoveryWritable && props.onTestProvider && !gatewaySelected && !isAutoModel(testTarget)
+    && !/^(?:ipr_|lpr_|openwork(?:-|$)|claude-agent$)/i.test(testTarget.providerID);
   const directErrorCard = error && !hideDirectGatewayError ? <SessionErrorCard
     developerMode={props.developerMode}
     error={error}
@@ -3722,6 +3732,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     onEdit={editQueuedDraft}
                     sending={sendingQueued}
                     sendingId={sendingQueuedId}
+                    requestState={inboxClient ? undefined
+                      : stopping ? "stopping"
+                      : queuedDrainState.phase.kind === "admission_unknown" ? "checking"
+                      : sendingQueued || sending || autoSending ? "waiting"
+                      : sessionModelPending ? "model"
+                      : queuedDrainState.phase.kind === "halted" && queuedDrainState.phase.reason === "needs_input" ? "input"
+                      : "paused"}
                   />
                 ) : null}
                 {subagentTrackerShown && !archived ? (
@@ -3781,6 +3798,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   return (
     <DevProfiler id="SessionSurface">
+    <ProviderTestContext.Provider value={canTest ? openTest : null}>
+    {canTest && testing === testScope && props.onTestProvider && <PublicPart path="connections.provider.test.panel" value={{ source: "chat" }}>
+        <PersonalProviderTestDialog provider={testTarget.providerID}
+      model={testTarget.modelID} source="chat" check={props.onTestProvider} close={() => setTesting(null)} />
+      </PublicPart>}
     <MarkdownTableExpand>
     <div
       data-session-surface-id={props.sessionId}
@@ -3829,6 +3851,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       /> : null}
     </div>
     </MarkdownTableExpand>
+    </ProviderTestContext.Provider>
     </DevProfiler>
   );
 }

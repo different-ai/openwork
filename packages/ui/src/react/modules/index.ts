@@ -1,5 +1,7 @@
 export * from "./contract"
+export { useFloatingSurface, type SurfaceHost, type SurfaceOptions } from "./floating-surface"
 export * from "./decisions"
+export * from "./ui-data"
 export type { ClientExports, UIState, UI } from "./exports"
 export type { EditableField, PartPath, PartProps, PartChange, PartCondition, PartAction, Insertion } from "./part-contract"
 export { partDefinitions, type Parts } from "./parts.generated"

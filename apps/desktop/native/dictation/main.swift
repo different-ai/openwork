@@ -173,6 +173,11 @@ func fail(_ code: String) -> Never {
 }
 
 let arguments = CommandLine.arguments
+// Separate entry point: never initialize dictation, speech recognition or the mic here.
+if arguments.dropFirst() == ["--application-audio"] {
+  if #available(macOS 15.2, *) { runApplicationAudio() }
+  exit(3)
+}
 let localeIndex = arguments.firstIndex(of: "--locale")
 let localeIdentifier = localeIndex.flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil } ?? Locale.current.identifier
 

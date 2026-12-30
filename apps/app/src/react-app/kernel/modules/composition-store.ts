@@ -30,7 +30,7 @@ export function compositionStore(release: Release, scope: string, workspace: str
   function decode(raw: string) {
     const prefs = readPreferences(raw, key);
     const app = release.apps.find(item => item.id === prefs.selected) ?? release.apps[0];
-    const { edits } = appPreferences(app, prefs.apps[app.id]);
+    const { edits } = appPreferences(app, prefs.apps[app.id], scope === "local");
     const provider = prefs.provider?.release === release.digest ? prefs.provider.source : null;
     return { app, edits, provider, revision: prefs.revision, prefs };
   }
@@ -46,7 +46,7 @@ export function compositionStore(release: Release, scope: string, workspace: str
     }
     if (edit.edits) {
       const prior = edit.reset ? undefined : prefs.apps[app.id];
-      prefs.apps[app.id] = appPreferences(app, prior).save(edit.edits);
+      prefs.apps[app.id] = appPreferences(app, prior, scope === "local").save(edit.edits);
     }
     if (edit.provider !== undefined) prefs.provider = edit.provider ? { source: edit.provider, release: release.digest } : null;
     prefs.revision = crypto.randomUUID();

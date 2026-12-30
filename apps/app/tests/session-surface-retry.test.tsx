@@ -221,6 +221,25 @@ test("a denied model offers Change model and leaves other models on that provide
   await surface.finish(true);
 });
 
+for (const [kind, hint] of [
+  ["provider-payment-required", "billing"],
+  ["model-unavailable", "unavailable"],
+] as const) test(`a recent ${kind} keeps the draft and offers a model change or one deliberate send`, async () => {
+  const surface = await openSurface();
+  useProviderCredentialHealth.getState().denyModel("workspace_fixture", fixtureModel.providerID, fixtureModel.modelID, Date.now(), kind);
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  expect(surface.attempts).toHaveLength(0);
+  const card = surface.host.querySelector('[data-testid="session-error-card"]');
+  expect(card?.textContent).toContain(hint);
+  expect(card?.textContent).toContain("Change model");
+  expect(surface.state().composer).toBe(draftText);
+  expect(surface.host.querySelector(retrySelector)?.getAttribute("aria-label")).toBe("Send anyway");
+  await surface.click(retrySelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([draftText]);
+  await surface.finish(true);
+});
+
 test("an interrupted task warns before resuming and preserves the continuation", async () => {
   const surface = await openSurface();
   await surface.seedFailedTurn();

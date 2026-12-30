@@ -54,7 +54,7 @@ export async function isOpenWorkModelsAllowanceResponse(base: URL, url: URL, res
     && body.error.source === OPENWORK_MODELS_ALLOWANCE_SOURCE;
 }
 
-async function readBoundedJson(response: Response): Promise<unknown> {
+export async function readBoundedJson(response: Response): Promise<unknown> {
   const reader = response.clone().body?.getReader();
   if (!reader) return null;
   let timer: ReturnType<typeof setTimeout> | undefined;

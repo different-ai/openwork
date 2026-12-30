@@ -69,3 +69,34 @@ test.each([
     unsubscribe();
   }
 });
+
+test("requesting the same waiting draft again wakes one sender without changing ownership or priority", async () => {
+  const { claimQueuedSend, dispatchQueuedDrain, resetQueuedDrainForTests } = await import("../src/react-app/domains/session/surface/queued-drain-machine");
+  const steer = { owner: "here", generation: 0, agent: "agent" };
+  const [one, two] = order();
+  store.getState().requestQueuedDraftSend(sessionId, one.id, steer);
+  store.getState().requestQueuedDraftSend(sessionId, two.id, steer);
+  const original = order();
+  const sends: string[] = [];
+  const stop = store.subscribe((state, previous) => {
+    if (state.queuedDrafts[sessionId] === previous.queuedDrafts[sessionId]) return;
+    const item = getNextComposerQueuedDraft(state, sessionId, steer.owner, steer.generation);
+    if (item && claimQueuedSend(sessionId, item.id, true)) sends.push(item.id);
+  });
+  try {
+    dispatchQueuedDrain(sessionId, { type: "stop_confirmed" });
+    store.getState().requestQueuedDraftSend(sessionId, one.id, { ...steer, owner: "elsewhere" });
+    store.getState().requestQueuedDraftSend(sessionId, one.id, { ...steer, generation: 1 });
+    expect(sends).toEqual([]);
+    store.getState().requestQueuedDraftSend(sessionId, one.id, steer);
+    store.getState().requestQueuedDraftSend(sessionId, one.id, steer);
+    expect(sends).toEqual([one.id]);
+    dispatchQueuedDrain(sessionId, { type: "send_unknown", itemId: one.id, messageID: "pending", at: 1 });
+    store.getState().requestQueuedDraftSend(sessionId, one.id, steer);
+    expect(sends).toEqual([one.id]);
+    expect(order()).toEqual(original);
+  } finally {
+    stop();
+    resetQueuedDrainForTests();
+  }
+});

@@ -377,6 +377,7 @@ import {
   workspaceSettingsRoute,
 } from "./workspace-routes";
 import { WorkspaceProvider } from "./workspace-provider";
+import { ArtifactWindowHost } from "./artifact-window";
 import { sameOpenTargets, type OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
 import { SettingsSurface } from "./settings-route";
 import { projectModelScope, readWorkspaceDefaultModel, setWorkspaceDefaultModel, useWorkspaceDefaultModel, workspaceModelScope, writeStoredDefaultModel } from "@/react-app/kernel/model-config";
@@ -2109,6 +2110,7 @@ export function SessionRoute() {
         modelPicker.setCompactOpen(false);
       },
       providerConnectedCount: hasUsableModel ? 1 : providerConnectedIds.length,
+      onTestProvider: providerAudience && !cloudEngine && sessionProviderAuthStore.personalTestClient() ? sessionProviderAuthStore.testPersonalProvider : undefined,
       onConnectFailedModel: handleConnectGatewayProvider,
       onOpenSettingsSection: (section: ComposerSettingsSection) => {
         openComposerConfigure(section, {
@@ -2424,6 +2426,8 @@ export function SessionRoute() {
     handleOpenExtensions,
     handleOpenSettings,
     handleConnectGatewayProvider,
+    providerAudience,
+    sessionProviderAuthStore,
     hasUsableModel,
     handleApplyEnvironmentChanges,
     environmentRuntimeKey,
@@ -4516,6 +4520,7 @@ export function SessionRoute() {
     {cloudEngine || projects.active ? cloudFolder.dialog : null}
     <CloudFileRenderer.Provider value={cloudEngine ? CloudFileChip : null}>
     <CloudEngineCatalogContext.Provider value={engineCatalog}>
+    <ArtifactWindowHost>
     <SessionPage
       sandboxTrialNotice={<SandboxTrialNotice />}
       startupComposerRef={startupComposerRef}
@@ -4614,8 +4619,9 @@ export function SessionRoute() {
         onCancelClaudeAgentSignIn: sessionProviderAuthStore.cancelClaudeAgentSignIn,
         onCheckClaudeAgentInstalled: sessionProviderAuthStore.checkClaudeAgentInstalled,
         onSelect: sessionProviderAuthStore.startProviderAuth,
-        onSubmitApiKey: async (providerId, apiKey, answer) => {
-          const result = await sessionProviderAuthStore.submitProviderApiKey(providerId, apiKey, answer);
+        onTestProvider: providerAudience && sessionProviderAuthStore.personalTestClient() ? sessionProviderAuthStore.testPersonalProvider : undefined,
+        onSubmitApiKey: async (providerId, apiKey, answer, testedModel, saveRefusedKey) => {
+          const result = await sessionProviderAuthStore.submitProviderApiKey(providerId, apiKey, answer, undefined, testedModel, saveRefusedKey);
           if (!providerAudience) showProviderModels(providerId);
           return result;
         },
@@ -4933,6 +4939,7 @@ export function SessionRoute() {
       extensionsActive={extensionsMainOpen}
       onAccessibleTargetsChange={updatePaletteAccessibleTargets}
     />
+    </ArtifactWindowHost>
     </CloudEngineCatalogContext.Provider>
     </CloudFileRenderer.Provider>
     </ComputerAccessBridge>

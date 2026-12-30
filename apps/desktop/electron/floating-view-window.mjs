@@ -8,6 +8,7 @@
 
 export const FLOATING_VIEW_PREFIX = "openwork-floating-";
 export const BROWSER_POPOUT_NAME = `${FLOATING_VIEW_PREFIX}browser`;
+export const SURFACE_POPOUT_NAME = /^openwork-floating-surface-[1-3]$/;
 export const ARTIFACT_POPOUT_NAME = /^openwork-floating-artifact-[1-9]\d*$/;
 // Must match COMPUTER_POPOUT_PREFIX in the app's computer-popout.ts.
 export const COMPUTER_POPOUT_NAME = /^openwork-computer-view-\d+$/;
@@ -35,8 +36,24 @@ function localPortalPopoutWebPreferences(extra = {}) {
  * draws its toolbar itself, so no page ever loads in the window's own document.
  * @returns {import("electron").BrowserWindowConstructorOptions | null}
  */
-export function floatingViewWindowOptions({ url, frameName, dark = false, platform = process.platform }) {
+export function floatingViewWindowOptions({ url, frameName, features = "", dark = false, platform = process.platform }) {
   if (url !== "about:blank" || typeof frameName !== "string") return null;
+  if (platform === "darwin" && SURFACE_POPOUT_NAME.test(frameName)) {
+    const size = (key, minimum, maximum) => {
+      const part = features.split(",").find(item => item.trim().startsWith(key + "="));
+      const value = Number(part?.split("=")[1]);
+      return Number.isSafeInteger(value) ? Math.min(maximum, Math.max(minimum, value)) : minimum;
+    };
+    const width = size("width", 200, 640);
+    const height = size("height", 48, 480);
+    return {
+      show: false, frame: false, skipTaskbar: true, resizable: false,
+      fullscreenable: false, maximizable: false, minimizable: false,
+      width, height, minWidth: width, minHeight: height, maxWidth: width, maxHeight: height,
+      backgroundColor: dark ? "#111113" : "#fcfcfd",
+      webPreferences: localPortalPopoutWebPreferences({ backgroundThrottling: false }),
+    };
+  }
   const browser = frameName === BROWSER_POPOUT_NAME;
   const artifact = platform === "darwin" && ARTIFACT_POPOUT_NAME.test(frameName);
   if (!browser && !artifact) return null;
