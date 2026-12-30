@@ -1,3 +1,4 @@
+import { workspaceContext } from "../workspace.mjs"
 import test from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
@@ -76,11 +77,16 @@ test("review only reads JSON and refuses client generation for a stale digest", 
   assert.match(stale.stderr, /review_changed/)
 })
 
-test("the two documented envelopes match the reviewed Office tool and its output", () => {
+test("documented envelopes match the Office tool and the optional workspace view", () => {
   const doc = readFileSync(new URL("../CONTRACT.md", import.meta.url), "utf8")
   const blocks = Array.from(doc.matchAll(/^```json\n([\s\S]*?)^```/gm), match => JSON.parse(match[1]))
-  assert.equal(blocks.length, 2)
-  const [call, reply] = blocks
+  assert.equal(blocks.length, 3)
+  const [call, reply, view] = blocks
+  const context = workspaceContext(view, new AbortController().signal)
+  const room = context.workspace.open(view.id)
+  assert.equal(room.can(["data", "notes"], "create"), true)
+  assert.throws(() => room.collection("notes").create({ text: "check only" }))
+  assert.equal(context.close(), undefined)
   const policy = JSON.parse(readFileSync(new URL("../examples/office.json", import.meta.url), "utf8"))
   const descriptor = parseDescriptor(meetings)
   const fn = descriptor.functions.find(fn => fn.name === call.name)

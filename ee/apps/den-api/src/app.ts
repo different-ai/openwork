@@ -51,6 +51,7 @@ import { registerToolPermissionRoutes } from "./routes/tool-permissions/index.js
 import { registerPersonalAgentRoutes } from "./routes/personal-agents/index.js"
 import { registerRecordPermissionRoutes } from "./routes/record-permissions/index.js"
 import { registerComputerRunnerRoutes } from "./routes/computer-runners/index.js"
+import { computerServiceExchangePath, registerComputerServiceRoutes } from "./routes/computer-services.js"
 import { registerDesktopComputerSourceRoutes } from "./routes/computer-sources/index.js"
 import { computerTerminalResponses, registerComputerTerminalRoutes } from "./routes/computer-terminals.js"
 import { registerSessionRunnerRoutes } from "./routes/session-runners/index.js"
@@ -220,6 +221,7 @@ if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) {
     await next()
   })
 }
+registerComputerServiceRoutes(app)
 app.use("*", sessionMiddleware)
 app.use("*", auditRequestMiddleware)
 app.use("*", confineConfigTokens)
@@ -545,7 +547,7 @@ const openApiOptions: Parameters<typeof generateSpecs>[1] = {
     },
   },
   includeEmptyPaths: true,
-  exclude: ["/docs", "/openapi.json"],
+  exclude: ["/docs", "/openapi.json", computerServiceExchangePath],
   excludeMethods: ["OPTIONS"],
   defaultOptions: {
     ALL: {

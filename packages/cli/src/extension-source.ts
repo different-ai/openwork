@@ -28,7 +28,15 @@ export function extensionTypes() {
   const declarations = readFileSync(file, "utf8").trimEnd().split("\n")
   const hooks = ["useWorkspace", "useCollection", "usePresence", "useAgent"]
   const channels = new URL(packaged ? "./channel-api.ts" : "../../types/src/channel-api.ts", import.meta.url)
-  return modelBehaviorTypes() + '\ndeclare module "openwork:channels" {\n' +
+  const media = new URL(packaged ? "./media-api.ts" : "../../types/src/media-api.ts", import.meta.url)
+  return modelBehaviorTypes() + '\ndeclare module "openwork:permissions" {\n' +
+    '  export type SystemPermission = "accessibility" | "screenRecording"\n' +
+    '  export function available(permission: SystemPermission): boolean\n' +
+    '  export function request(permission: SystemPermission, options?: { signal?: AbortSignal }): Promise<{ ok: true } | { ok: false; reason: import("openwork:media").MediaFailure; message: string }>\n}\n' +
+    '\ndeclare module "openwork:media" {\n' +
+    readFileSync(media, "utf8").trimEnd().split("\n").map(line => "  " + line).join("\n") +
+    '\n  export const available: MediaAccess["available"]\n  export const request: MediaAccess["request"]\n}\n' +
+    '\ndeclare module "openwork:channels" {\n' +
     readFileSync(channels, "utf8").trimEnd().split("\n").map(line => "  " + line).join("\n") +
     "\n  export const openChannel: OpenChannel\n}\n" + '\ndeclare module "openwork:workspace" {\n' +
     [...declarations, ...hooks.map(name => 'export const ' + name + ': WorkspaceHooks["' + name + '"]')]

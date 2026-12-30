@@ -40,6 +40,7 @@ import { createPrivateTextFilter } from "./private-text-filter.mjs";
 import { createApplicationMenu } from "./app-menu.mjs";
 import { createNativeContextMenus } from "./context-menu.mjs";
 import { createNativeDictation, createSpeechDictation } from "./native-dictation.mjs";
+import { applicationAudio } from "./application-audio.mjs";
 import { applyBrandAppName } from "./brand-app-name.mjs";
 import { createBrowserPanel } from "./browser-panel.mjs";
 import { deferBrowserStop } from "@openwork/computer-use/browser-navigation";
@@ -134,6 +135,7 @@ import {
 import { createQuitSequencer } from "./quit-sequence.mjs";
 import { createKeepAwake } from "./keep-awake.mjs";
 import {
+  SURFACE_POPOUT_NAME,
   attachComputerPopoutWindow,
   attachFloatingViewWindow,
   BROWSER_POPOUT_NAME,
@@ -197,10 +199,17 @@ const desktopDocument = URL.parse(desktopStartUrl || pathToFileURL(desktopIndexP
 const startNativeDictation = createNativeDictation({
   platform: process.platform, menu: Menu, processId: process.pid, systemRoot: process.env.SystemRoot,
 });
+const audioHelper = path.join(app.isPackaged ? path.join(process.resourcesPath, "helpers") : path.resolve(__dirname, "..", "resources", "helpers"),
+  process.platform === "win32" ? "openwork-dictation.exe" : "openwork-dictation");
+const [macMajor, macMinor] = process.platform === "darwin" ? process.getSystemVersion().split(".").map(Number) : [0, 0];
+const canPickAppAudio = (macMajor > 15 || (macMajor === 15 && macMinor >= 2)) && existsSync(audioHelper);
+ipcMain.on("openwork:media:application-available", event => {
+  event.returnValue = canPickAppAudio && event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame;
+});
+ipcMain.on("openwork:media:application-audio", applicationAudio({ getWindow: () => mainWindow, document: desktopDocument, helper: audioHelper, supported: canPickAppAudio }));
 const speechDictation = createSpeechDictation({
   platform: process.platform,
-  helperPath: path.join(app.isPackaged ? path.join(process.resourcesPath, "helpers") : path.resolve(__dirname, "..", "resources", "helpers"),
-    process.platform === "win32" ? "openwork-dictation.exe" : "openwork-dictation"),
+  helperPath: audioHelper,
   infoPlist: path.resolve(path.dirname(process.execPath), "..", "Info.plist"),
   exists: existsSync,
   readText: (file) => readFileSync(file, "utf8"),
@@ -2486,9 +2495,9 @@ const desktopCommandHandlers = {
         ...(input?.windowId !== undefined ? { windowId: input.windowId } : {}),
       });
   },
-  "computerSetup": async (event, permission) => {
+  "computerSetup": async (event, permission, mode) => {
       assertComputerSender(event);
-      return computerControl.setup({ permission });
+      return computerControl.setup({ permission, single: mode === "single" });
   },
   "computerDismissSetup": async (event, setupId) => {
       assertComputerSender(event);
@@ -3293,12 +3302,14 @@ async function createMainWindowInner() {
     recoverRendererCrash(details);
   });
 
-  mainWindow.webContents.setWindowOpenHandler(({ url, frameName }) => {
+  const surfaces = new Set();
+  mainWindow.webContents.setWindowOpenHandler(({ url, frameName, features }) => {
+    if (SURFACE_POPOUT_NAME.test(frameName) && (url !== "about:blank" || surfaces.size >= 3)) return { action: "deny" };
     // The computer use watch view, popped out of the chat (see computer-popout.ts).
     // The chat renders into it, so it never loads anything else.
     const computerPopout = computerPopoutWindowOptions({ url, frameName });
     if (computerPopout) return { action: "allow", overrideBrowserWindowOptions: computerPopout };
-    const floatingView = floatingViewWindowOptions({ url, frameName, dark: nativeTheme.shouldUseDarkColors });
+    const floatingView = floatingViewWindowOptions({ url, frameName, features, dark: nativeTheme.shouldUseDarkColors });
     if (floatingView) return { action: "allow", overrideBrowserWindowOptions: floatingView };
 
     if (url.startsWith("file://")) {
@@ -3324,7 +3335,11 @@ async function createMainWindowInner() {
 
   mainWindow.webContents.on("did-create-window", (child, { frameName }) => {
     if (!floatingViewWindowOptions({ url: "about:blank", frameName })) return;
-    const kind = frameName === BROWSER_POPOUT_NAME ? "browser" : "artifact";
+    const kind = frameName === BROWSER_POPOUT_NAME ? "browser" : SURFACE_POPOUT_NAME.test(frameName) ? "surface" : "artifact";
+    if (kind === "surface") {
+      surfaces.add(child);
+      child.once("closed", () => surfaces.delete(child));
+    }
     attachFloatingViewWindow(child, kind);
     applicationMenu.applyVisibility(child);
     if (kind === "browser") browserPanel.adoptPopOutWindow(child);

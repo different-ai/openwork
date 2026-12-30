@@ -6,6 +6,14 @@ type Preview = "browser" | "markdown" | "code" | "sheet" | "slides" | "document"
 
 export type Parts = {
   /** @preserve */
+  "artifacts.window.frame": { }
+  /** @preserve */
+  "artifacts.window.return": { Icon: Glyph; label: string }
+  /** @preserve */
+  "artifacts.window.focus": { label: string }
+  /** @preserve */
+  "artifacts.window.open": { Icon: Glyph; label: string; disabled: boolean }
+  /** @preserve */
   "artifacts.gallery": { active: boolean; grid: boolean; selected: Kind | null }
   /** @preserve */
   "artifacts.gallery.create": { Icon: Glyph; label: string; disabled: boolean }

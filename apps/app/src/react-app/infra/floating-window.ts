@@ -63,7 +63,8 @@ function mirrorDocument(source: Document, target: Document) {
   };
 }
 
-export function openFloatingWindow({ name, title, width, height, placementKey = name, prepare, onReady, onClosed }: {
+export function openFloatingWindow({ name, title, width, height, placementKey = name, remember = true, prepare, onReady, onClosed }: {
+  remember?: boolean;
   name: string;
   title: string;
   width: number;
@@ -74,12 +75,12 @@ export function openFloatingWindow({ name, title, width, height, placementKey = 
   onClosed: () => void;
 }): (() => void) | null {
   if (!canFloat()) return null;
-  const { left, top, width: w, height: h } = placements.get(placementKey) ?? firstPlacement(width, height);
+  const { left, top, width: w, height: h } = (remember ? placements.get(placementKey) : undefined) ?? firstPlacement(width, height);
   const popup = window.open("about:blank", `${FLOATING_VIEW_PREFIX}${name}`, `popup,width=${w},height=${h},left=${left},top=${top}`);
   if (!popup) return null;
   let stopMirror: (() => void) | undefined;
   let disposed = false;
-  const savePlacement = () => placements.set(placementKey, { left: popup.screenX, top: popup.screenY, width: popup.outerWidth, height: popup.outerHeight });
+  const savePlacement = () => remember && placements.set(placementKey, { left: popup.screenX, top: popup.screenY, width: popup.outerWidth, height: popup.outerHeight });
   const dispose = () => {
     if (disposed) return;
     disposed = true;

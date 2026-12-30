@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "revision": 1,
+  "release": {
+    "id": "quiet",
+    "version": "1.0.0",
+    "settings": { "tools.group.results": "hideSuccessfulReads" }
+  }
+}

@@ -2669,4 +2669,9 @@ export default {
   "claude_import.cowork_title": "Tâches Cowork",
   "claude_import.cowork_state": "Non incluses dans l'export de Claude. Enregistrez les fichiers dont vous avez besoin depuis chaque tâche.",
   "claude_import.learn_more": "En savoir plus",
+  "intro.work": "OpenWork, c’est là où vous travaillez",
+  "intro.chat": "OpenWork, c’est là où vous discutez",
+  "intro.play": "OpenWork, c’est là où vous jouez",
+  "intro.share": "OpenWork, c’est là où vous partagez",
+  "intro.skip": "Passer",
 } as const;

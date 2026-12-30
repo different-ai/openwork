@@ -40,6 +40,7 @@ import { AutomationFailureNotifier } from "@/react-app/domains/automations/autom
 import { NotifyDesktopWatcher } from "./notify-desktop-watcher";
 import { useDesktopFontZoomBehavior } from "./font-zoom";
 import { LoadingOverlay } from "./loading-overlay";
+import { FirstLaunchIntro } from "./first-launch-intro";
 import { useVisualViewportInset } from "../../hooks/use-visual-viewport-inset";
 import { DevProfiler, DevProfilerOverlay } from "./dev-profiler";
 import { ReactRenderWatchdogOverlay } from "./react-render-watchdog-overlay";
@@ -665,6 +666,7 @@ function WorkspaceAppRoot() {
                   </Routes>
                   </WorkspaceModules>
                   <LoadingOverlay />
+                  <FirstLaunchIntro />
                   <CloudWorkspaceOverlay />
                   <EngineSwitchOverlay />
                   <MemberApiKeyDialog />

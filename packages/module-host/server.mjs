@@ -20,3 +20,7 @@ export const models = Object.freeze({
     return task
   },
 })
+
+export const workspace = Object.freeze({
+  open: id => scope().workspace.open(id),
+})

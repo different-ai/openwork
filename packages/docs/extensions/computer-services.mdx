@@ -1,0 +1,111 @@
+---
+title: "Connect an outbound computer service"
+sidebarTitle: "Outbound computer services"
+description: "Run a private extension backend that polls Den for approved workspace-scoped control calls."
+---
+
+<Warning>
+  **Alpha.** Use a test organization and trusted code. You need a Den build that supports computer services and both the `openworkModules` and `computers` grants. Den checks the effective grants for each caller. Read [Security](/extensions/security) before approving a release.
+</Warning>
+
+Use a computer service when an installed extension needs a small control call to a backend you run, without exposing an inbound control endpoint. The service opens outbound HTTPS requests to Den. Den does not call a provider URL, and you do not add a `DEN_EXTENSION_BINDINGS_FILE` entry. Other backend bindings keep their existing behavior. In production, configure Den's shared Redis service so a poll and a member call can reach different API replicas.
+
+This is a service-only identity, not a chat computer. It provides no shell, port forwarding, agent tools, published functions or channels, or model, blob or storage permissions. It does not carry audio, other media, workspace records or OpenWork session credentials.
+
+## Declare a workspace-scoped function
+
+Provide a member `client` entry in `openwork.json` and declare `workspace.read` and `workspace.write` in the manifest's `permissions`. Use a [portable backend descriptor](https://github.com/different-ai/openwork/blob/dev/packages/module-host/backend/CONTRACT.md) in `backend.json`. For example, a service can check whether a separate connection is ready for a workspace:
+
+```json
+{
+  "binding": "REPLACE_WITH_COMPUTER_BINDING",
+  "descriptor": {
+    "protocol": "openwork.backend.v1",
+    "id": "connection-check",
+    "revision": "1",
+    "functions": [
+      {
+        "name": "checkConnection",
+        "description": "Check whether the connection is ready for this workspace.",
+        "input": {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string" },
+            "collection": { "const": "notes" }
+          },
+          "required": ["workspaceId", "collection"],
+          "additionalProperties": false
+        },
+        "output": {
+          "type": "object",
+          "properties": { "ready": { "type": "boolean" } },
+          "required": ["ready"],
+          "additionalProperties": false
+        },
+        "permissions": [],
+        "tool": false
+      }
+    ]
+  }
+}
+```
+
+Set the descriptor `id` to the extension ID and omit `provides`. Choose a collection your extension uses in its [shared workspace](/extensions/workspaces). Each function requires a strict object input with `workspaceId` and one fixed collection. Other typed arguments are allowed. Generate types with `extensions client`, then call the function from `openwork:backend` as the signed-in member:
+
+```ts
+import { checkConnection } from "openwork:backend"
+
+export function connectionReady(workspaceId: string, signal: AbortSignal) {
+  return checkConnection({ workspaceId, collection: "notes" }, { signal })
+}
+```
+
+Den validates the workspace UUID and the input against the installed descriptor. It verifies the member can `create` in the declared collection before dispatch, then rechecks the caller, installed release and workspace access before returning a schema-validated result. This is a permission check, not a write grant to the service. The workspace view has `write: false` and no rows. Keep handlers side-effect-free; a call does not reserve or commit a workspace write.
+
+## Approve and configure a host
+
+1. Generate a dedicated 32-byte token using a cryptographically secure random source. Store its 64-character lowercase hexadecimal encoding in the host's secret store. Do not reuse an administrator, computer enrollment or local service credential.
+2. Compute the public `backend.binding`: hash the UTF-8 string `openwork.computer.v1\n${organizationId}\n${extensionId}\n${token}` with SHA-256, where each `\n` represents a newline and there is no trailing newline. Use `computer-` followed by the first 48 lowercase hexadecimal characters of the digest. Put only this verifier in `backend.json`, never the token.
+3. [Build, review and install](/extensions/install) the release for a pilot audience. Check the verifier, descriptor, function scopes, client and full release digest. The existing fresh administrator approval pins the release; there is no separate enrollment or administrator credential on the service host.
+4. Configure the host with the pinned Den HTTPS origin, organization ID, extension ID, **release digest** (not the descriptor digest) and the dedicated token from its secret store. Start polling only after installation. Verify the extension as an assigned test member with `extensions why <extension-id> --org <organization-id>` and a test call. Check the host's exchange status separately: a loaded extension does not mean a service is polling.
+
+## Exchange control messages
+
+Send `POST /v1/computer-services/exchange` to the configured Den origin. Authenticate each poll and reply with the dedicated bearer, not a member session or cookie. The angle-bracket values below are placeholders; load the bearer directly from the secret store at runtime.
+
+```http
+POST /v1/computer-services/exchange HTTP/1.1
+Host: den.example.org
+Authorization: Bearer <dedicated host token>
+Content-Type: application/json
+
+{"organizationId":"<organization ID>","extensionId":"connection-check","digest":"<approved release digest>"}
+```
+
+Den authenticates the host against the installed binding and scope. A successful poll returns `{"job":null}` or a `job` with a UUID v4 `id` and a `call`. The call contains the backend v1 function name, revision, inputs and actor context plus a top-level `workspace` view. Treat that view as Den's checked scope, not as part of the caller's input. Validate the job, accept only reviewed handlers and reject anything outside the expected organization, descriptor or workspace scope.
+
+To reply, send the same authenticated scope and add `reply` to the body. Correlate by the **job ID**, not the backend call's `requestId`:
+
+```json
+{
+  "organizationId": "<organization ID>",
+  "extensionId": "connection-check",
+  "digest": "<approved release digest>",
+  "reply": {
+    "id": "<job UUID v4>",
+    "result": { "ready": true }
+  }
+}
+```
+
+On handler failure send `reply` with `id` and `"error":"unavailable"` instead of `result`. Do not return private diagnostics. Den may return `job: null` immediately for a reply. Poll again immediately after a successful exchange. Den waits about 10 seconds on an idle poll and bounds a member call to 15 seconds. Use a bounded timeout that covers the long poll and response body. Keep control calls and results within 16 KiB of UTF-8 JSON each, and bound the full envelope when reading it.
+
+Use normal TLS verification and reject redirects so the bearer stays on the configured origin. Do not add a query string. Back off with jitter on transient exchange failures. On `401`, check the installed release, organization eligibility, digest and secret configuration instead of polling in a tight loop. Do not log headers, job payloads or results. Never rerun an uncertain job.
+
+## Rotate or revoke access
+
+- **Rotate a credential:** Generate a fresh token, compute a new verifier for the same organization and extension, then build, review and approve a new release. Keep the current audience by upgrading without assignment flags. Once the new release is installed, the old token and digest no longer authorize the old host. Start the host with the new token and digest. Retire the old credential and plan for control calls to be unavailable during the cutover.
+- **Revoke a host:** [Withdraw the installed release](/extensions/install#upgrade-or-withdraw) or replace it with an approved release that uses a new verifier. Stop the old poller and retire its credential. Removing a member from the audience denies their calls but does not rotate the host credential. Do not roll back to a release bound to a compromised token; rebuild the known-good source with a fresh verifier.
+- **Handle an outage:** Control calls fail closed if the service cannot answer. The installed descriptor still lets the extension load and members use their existing authorized workspace data. Keep those paths independent of the control call.
+
+If a browser opens a separate data connection, use a direct `wss:` endpoint and independently pin its exact reviewed origin in the frontend. Reject an unexpected origin even when the control response passes schema validation. Do not put credentials in URLs, and do not rely on Den to proxy or revoke sessions on that separate service; enforce authorization and expiry there too.
