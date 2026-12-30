@@ -214,7 +214,7 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
       state: { status: "running", input: { path: "example.txt" }, time: { start: 1500 } },
     }
     db.prepare("INSERT INTO part VALUES (?,?,?,?)").run("prt_5", "msg_oldResponse", root, JSON.stringify(partialTool))
-    const file = { type: "file", filename: "another.txt", mime: "text/plain", url: "data:text/plain;base64," + large.toString("base64") }
+    const file = { type: "file", filename: "../another.txt", mime: "text/plain", url: "data:text/plain;base64," + large.toString("base64") }
     db.prepare("INSERT INTO part VALUES (?,?,?,?)").run("prt_4", "msg_oldPrompt", root, JSON.stringify(file))
   })
   const input = { ...owner, databases: [database, fixture(t, v2)], stoppedAtMs: 1_700_000_000_000 }
@@ -234,6 +234,11 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
   const snapshots = () => readdirSync(disk, { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.endsWith(".sqlite"))
     .map(entry => join(entry.parentPath, entry.name))
+    .filter(path => {
+      const db = new DatabaseSync(path, { readOnly: true })
+      try { return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_v2'").get() }
+      finally { db.close() }
+    })
   assert.deepEqual((await get("/api/session", nativeSource)).data, [])
   await host.restart()
   const sourceFiles = snapshots()
@@ -276,7 +281,9 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
   assert.equal(info.title, sensitive)
   assert.equal(info.time.updated, 2100)
   assert.equal(info.outcome, "interrupted")
-  const historical = (await get(path + "/message?order=asc")).data[1]
+  const [promptMessage, historical] = (await get(path + "/message?order=asc")).data
+  assert.equal(promptMessage.files[1].name, "another.txt")
+  assert.equal(promptMessage.metadata?.openworkHistoryFileNames, undefined)
   assert.equal(historical.error.type, "aborted")
   assert.equal(historical.content[0].text, "I read this.")
   assert.equal(historical.content[1].state.error.type, "tool.interrupted")

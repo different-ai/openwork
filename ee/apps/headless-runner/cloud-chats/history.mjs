@@ -106,9 +106,9 @@ export async function transferHistory({ owner, host, conversations }, storage, {
     stored.time.updated = chat.time.updated
     if (await webHistoryDigest(owner, stored) !== digest) return conflict()
     if (importedAt !== chat.time.updated || missingRevert) {
-      const change = storage.sql.exec("UPDATE session_v2 SET time_updated = ?, revert = ? WHERE id = ? AND time_updated = ?",
-        chat.time.updated, chat.revert ? JSON.stringify(chat.revert) : null, sessionId, importedAt)
-      if (change.rowsWritten !== 1) return conflict()
+      const change = storage.sql.exec("UPDATE session_v2 SET time_updated = ?, revert = ? WHERE id = ? AND time_updated = ? RETURNING id",
+        chat.time.updated, chat.revert ? JSON.stringify(chat.revert) : null, sessionId, importedAt).toArray()
+      if (change.length !== 1 || change[0].id !== sessionId) return conflict()
       stored = await readBack(host, storage, sessionId)
     }
     await conversations.ensure(sessionId)
