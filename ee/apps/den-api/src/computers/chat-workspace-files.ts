@@ -1,3 +1,4 @@
+import { posix } from "node:path"
 import { z } from "zod"
 import { COMPUTER_FILE_MAX_BYTES } from "@openwork/types/den/computers"
 import { chatWorkspaceCatalogSchema, chatWorkspaceSavedSchema, type ChatWorkspaceFileRequest, type ChatWorkspaceFileResponse } from "@openwork/types/den/remote-sessions"
@@ -9,7 +10,7 @@ type Access = { target: WorkspaceConnection; signal: AbortSignal; check: () => P
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/)
 const folders = z.object({ items: z.array(z.object({ id, path: z.string(), chatHome: z.boolean().optional() })) })
 const lease = z.object({ session: z.object({ id }) })
-const stat = z.object({ exists: z.literal(true), kind: z.literal("file"), updatedAt: z.number(), size: z.number() })
+const stat = z.object({ path: z.string(), exists: z.literal(true), kind: z.literal("file"), updatedAt: z.number(), size: z.number() })
 
 export class WorkspaceFileError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -50,9 +51,11 @@ export async function webComputerFiles({ target, check, signal, send = previewFe
   }
 
   const path = input.action === "list" ? null : relative(input.path)
+  if (!posix.isAbsolute(target.root)) changed()
+  const root = posix.resolve(target.root)
   const registry = folders.parse(await json("/workspaces"))
-  const matches = registry.items.filter(item => !item.chatHome && item.path === target.root)
-  if (matches.length !== 1) changed()
+  const matches = registry.items.filter(item => !item.chatHome && item.path === root)
+  if (matches.length !== 1 || !matches[0]) changed()
   const files = "/workspace/" + matches[0].id + "/files"
   if (input.action === "list") {
     const opened = lease.parse(await json(files + "/sessions", "POST", { write: false }))
@@ -66,15 +69,23 @@ export async function webComputerFiles({ target, check, signal, send = previewFe
     }
   }
   if (!path) changed()
-  const query = "?fileScope=workspace&path=" + encodeURIComponent(path)
-  const inspect = async () => stat.parse(await json(files + "/stat" + query))
+  const query = "?fileScope=workspace&literal=true&path=" + encodeURIComponent(path)
+  const inspect = async () => {
+    const result = stat.safeParse(await json(files + "/stat" + query))
+    if (!result.success || result.data.path !== path) changed()
+    return result.data
+  }
   const before = await inspect()
   if (input.action === "save") {
     if (before.updatedAt !== input.baseUpdatedAt) changed()
     await check()
     const result = chatWorkspaceSavedSchema.parse(await json(files + "/raw", "POST", {
-      path, dataBase64: input.dataBase64, baseUpdatedAt: before.updatedAt, fileScope: "workspace",
+      path, literal: true, dataBase64: input.dataBase64, baseUpdatedAt: before.updatedAt, fileScope: "workspace",
     }))
+    await check().catch(() => {
+      throw new WorkspaceFileError(409, "The computer changed while saving. Check the original file before retrying.")
+    })
+    if (result.path !== path) changed()
     return { action: "save", ...result }
   }
   if (before.size > COMPUTER_FILE_MAX_BYTES) throw new WorkspaceFileError(413, "This file is too large to preview.")

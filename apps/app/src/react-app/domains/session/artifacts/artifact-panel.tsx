@@ -167,15 +167,14 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
   const workspaceName = workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? "Workspace";
 
   const openWorkspaceFile = (entry: { path: string; size: number; mtimeMs: number }) => {
-    const nextTarget = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs });
+    const nextTarget = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs, computerRevision: client.revision ?? undefined });
     if (!nextTarget) return;
     usePanelTabStore.getState().openTab(sessionId, {
       id: nextTarget.id,
       type: "artifact",
       label: nextTarget.name,
       preview: nextTarget.preview,
-      target: client.revision ? { ...nextTarget, fileScope: "workspace", computerRevision: client.revision }
-        : controller ? { ...nextTarget, fileScope: "workspace" } : nextTarget,
+      target: controller ? { ...nextTarget, fileScope: "workspace" } : nextTarget,
     });
   };
 

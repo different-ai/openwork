@@ -41,10 +41,16 @@ function explain(error: unknown): never {
 }
 
 export function useCloudFileService(sessionId: string | null, organizationId: string) {
-  const { target, binding, refreshBinding } = useCloudChatComputerSelection(sessionId, organizationId)
+  return useSelectedComputerFiles(useCloudChatComputerSelection(sessionId, organizationId))
+}
+
+export function useSelectedComputerFiles({ target, binding, refreshBinding }: CloudFileSource) {
+  const { client, org, sessionId } = target ?? {}
   const computerId = binding.data?.computerId ?? null
   const revision = binding.data?.revision ?? null
-  return useMemo(() => target ? cloudFileService({ target, binding: { data: { computerId, revision } }, refreshBinding }) : null, [target, computerId, revision, refreshBinding])
+  return useMemo(() => client && org && sessionId ? cloudFileService({
+    target: { client, org, sessionId }, binding: { data: { computerId, revision } }, refreshBinding,
+  }) : null, [client, org, sessionId, computerId, revision, refreshBinding])
 }
 
 export function cloudFileService({ target, binding, refreshBinding }: CloudFileSource): ArtifactFileService {
@@ -72,7 +78,8 @@ export function cloudFileService({ target, binding, refreshBinding }: CloudFileS
     const data = Uint8Array.from(atob(result.dataBase64), char => char.charCodeAt(0))
     return { data, updatedAt: result.updatedAt }
   }
-  async function save(path: string, data: ArrayBuffer, baseUpdatedAt?: number | null) {
+  async function save(path: string, data: ArrayBuffer, baseUpdatedAt?: number | null, scope?: string) {
+    if (scope === "conversation") throw new Error(viewOnly)
     if (!editable || !workspace || !target || !revision) throw new Error(viewOnly)
     if (baseUpdatedAt == null) throw new Error("Reopen this file before saving changes.")
     if (data.byteLength > 5_000_000) throw new Error("This file is too large to save.")
@@ -112,7 +119,7 @@ export function cloudFileService({ target, binding, refreshBinding }: CloudFileS
       return { path, content, bytes: data.byteLength, updatedAt: Date.now() }
     },
     downloadWorkspaceFile: async (_workspaceId, path) => {
-      if (editable && /\.(xlsx|xls|ods)$/i.test(path)) {
+      if (editable) {
         const { data, updatedAt } = await read(path)
         return { data: data.buffer, contentType: "application/octet-stream", filename: filename(path), updatedAt }
       }
@@ -121,7 +128,7 @@ export function cloudFileService({ target, binding, refreshBinding }: CloudFileS
       const file = await text(chat, path)
       return { data: file.data.buffer, contentType: "text/plain;charset=utf-8", filename: filename(file.path) }
     },
-    writeWorkspaceFile: async (_id, input) => save(input.path, new TextEncoder().encode(input.content).buffer, input.baseUpdatedAt),
-    writeWorkspaceBinaryFile: async (_id, input) => save(input.path, input.data, input.baseUpdatedAt),
+    writeWorkspaceFile: async (_id, input) => save(input.path, new TextEncoder().encode(input.content).buffer, input.baseUpdatedAt, input.fileScope),
+    writeWorkspaceBinaryFile: async (_id, input) => save(input.path, input.data, input.baseUpdatedAt, input.fileScope),
   }
 }

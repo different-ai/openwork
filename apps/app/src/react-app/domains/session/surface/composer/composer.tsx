@@ -180,6 +180,7 @@ type ComposerProps = CloudCatalogControls & {
   importedPlugins?: CloudImportedPlugin[];
   onOpenSettingsSection?: (section: ComposerSettingsSection) => void;
   recentFiles: string[];
+  computerFileSearch?: boolean;
   searchFiles: (query: string) => Promise<string[]>;
   onInsertMention: (kind: ComposerMentionKind, value: string, draft?: string) => void;
   inputHistory?: string[];
@@ -1966,7 +1967,9 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
             {engineCatalog && (mentionSearchActive || props.attachments.length > 0) ? (
               <div role="status" className="mb-1 text-xs text-muted-foreground">
                 {mentionSearchActive
-                  ? "Search this chat for earlier attachments. Attach other files from your device."
+                  ? props.computerFileSearch
+                    ? "Search earlier attachments and the selected computer. Computer files start with /shared/."
+                    : "Search this chat for earlier attachments. Attach other files from your device."
                   : "Files are attached to this chat. The selected computer does not receive a copy."}
               </div>
             ) : null}

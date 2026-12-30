@@ -360,7 +360,8 @@ test("an existing Web computer lists files and saves the exact revision and byte
     binding: { data: { computerId: "sandbox_" + "b".repeat(64), revision: "selected" } },
   })
   expect(service.editable).toBe(true)
-  await service.listWorkspaceFiles!("member")
+  expect(service.listWorkspaceFiles).toBeFunction()
+  await service.listWorkspaceFiles?.("member")
   const file = await service.readWorkspaceFile("member", "notes.md")
   expect(file.content).toBe("Hello")
   await service.writeWorkspaceFile("member", { path: "notes.md", content: "Café", baseUpdatedAt: file.updatedAt })
@@ -372,4 +373,13 @@ test("an existing Web computer lists files and saves the exact revision and byte
     { action: "save", revision: "selected", path: "notes.md", dataBase64: "Q2Fmw6k=", baseUpdatedAt: 40 },
     { action: "save", revision: "selected", path: "book.xlsx", dataBase64: "AP8=", baseUpdatedAt: 50 },
   ])
+})
+
+test("catalog file names and tab identities are literal and selection-specific", async () => {
+  const { openTargetFromWorkspaceFile } = await import("../src/react-app/domains/session/artifacts/open-target")
+  const paths = ["a.md", "workspaces/alpha/a.md", "workspace/ws_demo/a.md", "reports/A.md", "reports/a.md", "README"]
+  const tabs = paths.map(path => openTargetFromWorkspaceFile(path, { computerRevision: "first" }))
+  expect(tabs.map(tab => tab?.value)).toEqual(paths)
+  expect(new Set(tabs.map(tab => tab?.id)).size).toBe(paths.length)
+  expect(openTargetFromWorkspaceFile("a.md", { computerRevision: "next" })?.id).not.toBe(tabs[0]?.id)
 })

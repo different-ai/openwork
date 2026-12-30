@@ -212,12 +212,17 @@ The files belong to the private chat. They are not written to a Computer or a sa
 
 ### Open a file from the chat
 
-Click a file name in a reply to open it beside the chat, in the same file panel local chats use. The file is read live from the selected Computer, so **Reload file** shows what is on disk now. Choosing a different Computer reloads the open file from that Computer. A web page opens running: its own stylesheets and scripts from the shared folder are inlined and the page runs in a sandboxed frame. Markdown renders as a document. Pages and Markdown have **Preview** and **Code** views, and **Code** shows the file as written. A CSV opens as a table and other text opens as code.
+Click a file name in a reply to open it beside the chat, in the same file panel local chats use. The file is read live from the selected Computer, so **Reload file** shows what is on disk now. After changing Computers, reopen the file from the new working folder. A web page opens running: its own stylesheets and scripts from the shared folder are inlined and the page runs in a sandboxed frame. Markdown renders as a document. Pages and Markdown have **Preview** and **Code** views, and **Code** shows the file as written. A CSV opens as a table and other text opens as code.
 
-Files open view-only: there is no **Edit** button, no file list and nothing is saved back to the Computer. Only the member who owns the chat can open files, and only from the folder shared with that chat. A path outside the shared folder, a stale Computer selection and a missing file are refused with a plain message. What opens depends on the Computer:
+With an existing Web computer selected, open **Working folder** to browse and search its shared files. You can also type `@` and part of a name. Computer matches start with `/shared/`. Earlier attachments still refer to the chat copy. Searching the computer or opening its folder can wake it.
+
+You can edit supported files on that Web computer. If another edit or a selection change interrupts a save, check the original file and reopen it before trying again. On older computers, a folder name that the server interprets as a workspace alias can prevent the file from opening. Other computer types keep their existing view-only access.
+
+Only the member who owns the chat can open files, and only from the folder shared with that chat. A path outside the shared folder, a stale Computer selection and a missing file are refused with a plain message. What opens depends on the Computer:
 
 | Computer | Opens | Limit | Download |
 | --- | --- | --- | --- |
+| Existing Web computer | Shared files, including editable text and spreadsheets | 12 MB to read, 5 MB to save | Original file up to 12 MB |
 | Cloud sandbox | PowerPoint, Word, Excel, images, PDF, pages, Markdown, CSV and other text | 12 MB per file. Text is shown up to 1 MB | Any file type up to 12 MB |
 | Registered Desktop sandbox | Office files, images, PDF and text | 12 MB per file. Text previews use the 128 KB read tool | Original file up to 12 MB |
 | Local test bridge | UTF-8 text only | 128 KB | A copy of the text |

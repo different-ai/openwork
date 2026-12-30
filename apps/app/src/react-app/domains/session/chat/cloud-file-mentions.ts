@@ -14,3 +14,19 @@ export function cloudAttachmentNames(sessionId: string, messages: readonly UIMes
   }
   return [...names];
 }
+
+export async function searchCloudFiles(query: string, attachments: readonly string[],
+  list?: () => Promise<readonly { kind: string; path: string }[]>) {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [];
+  const matches = attachments.filter(name => name.toLowerCase().includes(needle));
+  const entries = await list?.().catch(() => []);
+  for (const entry of entries ?? []) {
+    const path = "/shared/" + entry.path;
+    if (entry.kind === "file" && path.toLowerCase().includes(needle) && cloudChatFilePathSchema.safeParse(entry.path).success) {
+      matches.push(path);
+    }
+    if (matches.length >= 50) break;
+  }
+  return matches.slice(0, 50);
+}

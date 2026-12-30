@@ -957,11 +957,11 @@ export function SidePanel({
                       workspaceId={workspaceId}
                       workspaceName={workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? "Workspace"}
                       selectedPath=""
-                      fileMenu={fileActionController ? { controller: fileActionController, surface: "working-folder-tree" } : undefined}
+                      fileMenu={!fileService && fileActionController ? { controller: fileActionController, surface: "working-folder-tree" } : undefined}
                       className="h-80 w-full overflow-hidden rounded-xl border border-border bg-background"
                       onOpenFile={(entry) => {
-                        const target = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs });
-                        if (target) onOpenFile({ ...target, fileScope: "workspace", computerRevision: fileService?.revision ?? undefined });
+                        const target = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs, computerRevision: fileService?.revision ?? undefined });
+                        if (target) onOpenFile({ ...target, fileScope: "workspace" });
                       }}
                     />
                   </React.Suspense>
