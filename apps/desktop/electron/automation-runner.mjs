@@ -820,9 +820,15 @@ function assistantResult(snapshot) {
   }
 }
 
-function isTransientReadError(error) {
+function isTransientRequestError(error) {
   const status = error?.status
   return !Number.isInteger(status) || status >= 500 || status === 408 || status === 429
+}
+
+function deliveryFailureKind(error) {
+  if (error?.status === 409 && error.responseError === "terminal_result_conflict") return "conflict"
+  if (error?.status === 409 && error.responseError === "runner_lease_lost") return "lease_lost"
+  return Number.isInteger(error?.status) ? "rejected" : "unreachable"
 }
 
 /** Whether the chat's last turn ended in an answer, rather than being cut off before or during a tool call. */
@@ -958,7 +964,7 @@ export async function executeDesktopAutomation(assignment, options) {
         if (!options.signal.aborted && (timeoutSignal.aborted || Date.now() >= deadlineAt)) {
           throw await timedOut()
         }
-        if (options.signal.aborted || !isTransientReadError(error)) throw error
+        if (options.signal.aborted || !isTransientRequestError(error)) throw error
         readError = error
         failedReads += 1
         if (failedReads === 1) failingSince = Date.now()
@@ -1901,16 +1907,43 @@ export function createDesktopAutomationRunner(options) {
       try { options.onRunLifecycle?.(event) } catch {}
     }
     reportLifecycle({ phase: "started" })
+    // Only retry idempotent reports. Reconcile waits for this run, so a
+    // stalled request must release the runner even if the network stays down.
+    const deliver = async (label, send, signal) => {
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        try {
+          await send()
+          return null
+        } catch (error) {
+          const retry = attempt === 1 && isCurrent(state) && !signal?.aborted && isTransientRequestError(error)
+          options.log?.(`runner ${label} delivery failed${retry ? ", retrying" : ""}: ${deliveryFailureKind(error)}`)
+          if (!retry) throw error
+        }
+      }
+    }
     let sequence = 0
-    const event = (type, payload) => runnerRequest(
-      state,
-      `/v1/automation-runs/${encodeURIComponent(assignment.runId)}/events`,
-      {
-        method: "POST",
-        body: { attempt: assignment.attempt, sequence: ++sequence, type, payload, createdAt: Date.now() },
-        signal: AbortSignal.timeout(lifecycleRequestTimeoutMs),
-      },
-    )
+    let eventFailure
+    const event = async (type, payload) => {
+      // Den deduplicates by run, attempt and sequence, and rejects gaps.
+      // If an acknowledgement stays lost, only the independent completion
+      // can be sent safely. It still carries the result, session and usage.
+      if (eventFailure) return
+      const body = { attempt: assignment.attempt, sequence: ++sequence, type, payload, createdAt: Date.now() }
+      const signal = type === "terminal" ? undefined : AbortSignal.any([controller.signal, AbortSignal.timeout(lifecycleRequestTimeoutMs)])
+      try {
+        await deliver(`${type} event`, () => runnerRequest(state, `/v1/automation-runs/${encodeURIComponent(assignment.runId)}/events`, {
+          method: "POST", body, signal: signal ?? AbortSignal.timeout(lifecycleRequestTimeoutMs),
+        }), signal)
+      } catch (error) {
+        eventFailure = deliveryFailureKind(error)
+        // Do not start model work without an acknowledged assignment.
+        if (type === "user") {
+          if (eventFailure === "lease_lost") throw automationError("runner_lease_lost", "Automation run lease lost")
+          throw error
+        }
+      }
+      if (type !== "terminal") controller.signal.throwIfAborted()
+    }
     // Self-scheduling instead of setInterval: the next probe is armed only
     // after the current one settles, so a slow heartbeat can never overlap
     // the next tick. One transient failure must not kill a healthy run, so
@@ -2001,40 +2034,24 @@ export function createDesktopAutomationRunner(options) {
       clearTimeout(heartbeatTimer)
       noteTick()
     }
-    // Terminal delivery must terminate: reconcile (and with it the whole
-    // runner) waits on this step, so a hung or transiently failing request
-    // here would otherwise wedge the desktop until the app restarts. Each
-    // request gets its own deadline plus one retry, and a failed terminal
-    // event never skips the completion POST.
-    const deliver = async (label, send) => {
-      for (let attempt = 1; attempt <= 2; attempt += 1) {
-        try {
-          await send()
-          return null
-        } catch (error) {
-          const retry = attempt === 1 && isCurrent(state)
-          options.log?.(`runner ${label} delivery failed${retry ? ", retrying" : ""}: ${serializedError(error)}`)
-          if (!retry) return Number.isInteger(error?.status) ? "rejected" : "unreachable"
-        }
-      }
-    }
     try {
-      await deliver("terminal event", () => event("terminal", {
+      await event("terminal", {
         status: result.status,
         executionTarget: "desktop",
         sessionId: result.sessionId,
-      }))
+      })
       const deliveryFailure = await deliver("completion", () => runnerRequest(state, `/v1/automation-runs/${encodeURIComponent(assignment.runId)}/complete`, {
         method: "POST",
         body: { ...result, attempt: assignment.attempt },
         signal: AbortSignal.timeout(lifecycleRequestTimeoutMs),
-      }))
+      })).catch(deliveryFailureKind)
       reportLifecycle({
         phase: "finished",
         outcome: result.status,
         failureCategory,
         ...(result.status === "failed" ? { failureStage: stage, failureDetail } : {}),
         suspended,
+        ...(eventFailure ? { eventFailure } : {}),
         delivered: deliveryFailure === null,
         ...(deliveryFailure === null ? {} : { deliveryFailure }),
       })
