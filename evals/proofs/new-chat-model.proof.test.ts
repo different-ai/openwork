@@ -42,6 +42,7 @@ test("signed-out chats can send immediately and reuse the last model after a rel
   await step("before: a fresh signed-out workspace shows Alpha without opening the model picker", async () => {
     await user.navigate(world.home);
     await user.see("composer", { ...wait, editable: true });
+    await user.see({ text: "Sign in" }, wait);
     await user.see({ text: "Alpha" }, wait);
     await user.screenshot();
   });
@@ -57,9 +58,11 @@ test("signed-out chats can send immediately and reuse the last model after a rel
   });
   await step("after: a new chat still uses Beta after reloading", async () => {
     await user.click({ role: "button", label: /^New (chat|session)$/i });
+    await user.see({ text: "What do you need done?" }, wait);
     await user.notSee({ text: switched.reply }, wait);
     await user.see({ text: "Beta" }, wait);
     await user.reload();
+    await user.see({ text: "What do you need done?" }, wait);
     await user.see("composer", { ...wait, editable: true });
     await user.see({ text: "Beta" }, wait);
     await send(next);
