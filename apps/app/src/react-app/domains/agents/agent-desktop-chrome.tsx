@@ -14,6 +14,7 @@ import {
 import { useRef, useState, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { PanelTab, PanelTabClose, PanelTabItem, PanelTabList } from "@/components/panel-tabs";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
@@ -72,10 +73,14 @@ function IconButton({
 function ViewTab({ view, active, label, disabled, onSelect }: { view: RemoteDesktopView; active: boolean; label: string; disabled: boolean; onSelect: () => void }) {
   return (
     <PanelTabItem value={`view:${view}`}>
-      <PanelTab active={active} disabled={disabled} aria-current={active ? "page" : undefined} data-agent-desktop-view={view} onClick={onSelect}>
-        {view === "browser" ? <Globe /> : <Monitor />}
-        <span className="min-w-0 flex-1 truncate text-left">{label}</span>
-      </PanelTab>
+      <PublicPart path="agents.desktop.view" value={{ label, Icon: view === "browser" ? Globe : Monitor, view, disabled, selected: active }}>
+        {({ label, Icon }) => (
+          <PanelTab active={active} disabled={disabled} aria-current={active ? "page" : undefined} data-agent-desktop-view={view} onClick={onSelect}>
+            <Icon />
+            <span className="min-w-0 flex-1 truncate text-left">{label}</span>
+          </PanelTab>
+        )}
+      </PublicPart>
     </PanelTabItem>
   );
 }
@@ -89,16 +94,20 @@ function DesktopTabs({ chrome, browser }: { chrome: RemoteDesktopScreenChrome; b
       {pages.map((tab) => (
         <PanelTabItem key={tab.id} value={tab.id}>
           <div className="relative" data-agent-desktop-tab={tab.id}>
-            <PanelTab
-              active={tab.active}
-              title={tab.url ? `${tab.label}\n${tab.url}` : tab.label}
-              aria-label={t("agents.desktop_select_tab", { label: tab.label })}
-              aria-current={tab.active ? "page" : undefined}
-              onClick={() => browser?.activateTab(tab.id)}
-            >
-              {tab.loading ? <Loader2 className="animate-spin" /> : <Globe />}
-              <span className="min-w-0 flex-1 truncate text-left">{tab.label}</span>
-            </PanelTab>
+            <PublicPart path="agents.desktop.tab" value={{ selected: tab.active, loading: tab.loading, Icon: Globe }}>
+              {({ Icon }) => (
+                <PanelTab
+                  active={tab.active}
+                  title={tab.url ? `${tab.label}\n${tab.url}` : tab.label}
+                  aria-label={t("agents.desktop_select_tab", { label: tab.label })}
+                  aria-current={tab.active ? "page" : undefined}
+                  onClick={() => browser?.activateTab(tab.id)}
+                >
+                  {tab.loading ? <Loader2 className="animate-spin" /> : <Icon />}
+                  <span className="min-w-0 flex-1 truncate text-left">{tab.label}</span>
+                </PanelTab>
+              )}
+            </PublicPart>
             {browser?.canCloseTabs ? <PanelTabClose active={tab.active} label={tab.label} onClose={() => browser.closeTab(tab.id)} /> : null}
           </div>
         </PanelTabItem>
@@ -114,38 +123,42 @@ function AddressBar({ browser }: { browser: RemoteBrowserChrome }) {
   const input = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<string | null>(null);
   return (
-    <InputGroup className="mx-1 h-7 flex-1 rounded-md">
-      <InputGroupInput
-        ref={input}
-        type="text"
-        className="h-7"
-        aria-label={t("agents.desktop_address")}
-        placeholder={t("agents.desktop_address_placeholder")}
-        value={draft ?? browser.address}
-        spellCheck={false}
-        autoComplete="off"
-        autoCapitalize="off"
-        onChange={(event) => setDraft(event.target.value)}
-        onFocus={(event) => {
-          const field = event.currentTarget;
-          setDraft(browser.address ? browser.url : "");
-          requestAnimationFrame(() => field.select());
-        }}
-        onBlur={() => setDraft(null)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            if (browser.navigate(draft ?? "")) input.current?.blur();
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            input.current?.blur();
-          }
-        }}
-      />
-      <InputGroupAddon align="inline-start" className="ps-2">
-        <Globe />
-      </InputGroupAddon>
-    </InputGroup>
+    <PublicPart path="agents.desktop.address" value={{ label: t("agents.desktop_address"), placeholder: t("agents.desktop_address_placeholder"), Icon: Globe, disabled: false }}>
+      {({ label, placeholder, Icon }) => (
+        <InputGroup className="mx-1 h-7 flex-1 rounded-md">
+          <InputGroupInput
+            ref={input}
+            type="text"
+            className="h-7"
+            aria-label={label}
+            placeholder={placeholder}
+            value={draft ?? browser.address}
+            spellCheck={false}
+            autoComplete="off"
+            autoCapitalize="off"
+            onChange={(event) => setDraft(event.target.value)}
+            onFocus={(event) => {
+              const field = event.currentTarget;
+              setDraft(browser.address ? browser.url : "");
+              requestAnimationFrame(() => field.select());
+            }}
+            onBlur={() => setDraft(null)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                if (browser.navigate(draft ?? "")) input.current?.blur();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                input.current?.blur();
+              }
+            }}
+          />
+          <InputGroupAddon align="inline-start" className="ps-2">
+            <Icon />
+          </InputGroupAddon>
+        </InputGroup>
+      )}
+    </PublicPart>
   );
 }
 
@@ -165,33 +178,40 @@ export function AgentDesktopChrome({
   onClose: () => void;
 }) {
   const browser = chrome.view === "browser" ? chrome.browser : null;
-  const status = agentDesktopStatus(chrome.state, agentName);
+  const statusState = chrome.state === "control" || chrome.state === "waiting" || chrome.state === "stopped" ? chrome.state : null;
   const external = browser && /^https?:\/\//.test(browser.url) ? browser.url : null;
+  const closeButton = (
+    <PublicPart path="agents.desktop.close" value={{ label: t("agents.desktop_close"), Icon: X, invoke: onClose }}>
+      {({ label, Icon, invoke }) => <IconButton label={label} onClick={invoke}><Icon /></IconButton>}
+    </PublicPart>
+  );
   const tabs = (
     <>
       <SidePaneTabs titlebar={titlebar}>
         <DesktopTabs chrome={chrome} browser={browser} />
       </SidePaneTabs>
       {browser ? (
-        <IconButton label={t("agents.desktop_new_tab")} onClick={browser.newTab} disabled={!chrome.connected}>
-          <Plus />
-        </IconButton>
+        <PublicPart path="agents.desktop.newTab" value={{ label: t("agents.desktop_new_tab"), Icon: Plus, disabled: !chrome.connected }}>
+          {({ label, Icon, disabled }) => (
+            <IconButton label={label} onClick={browser.newTab} disabled={disabled}>
+              <Icon />
+            </IconButton>
+          )}
+        </PublicPart>
       ) : null}
       {chrome.stopping || (running && chrome.stop) ? (
-        <IconButton
-          label={chrome.stopping ? t("agents.desktop_stopping") : t("agents.desktop_stop")}
-          onClick={() => chrome.stop?.()}
-          disabled={chrome.stopping}
-          data-agent-desktop-stop=""
-        >
-          {chrome.stopping ? <Loader2 className="animate-spin" /> : <Square />}
-        </IconButton>
+        <PublicPart path="agents.desktop.stop" value={{ disabled: chrome.stopping }}>
+          <IconButton
+            label={chrome.stopping ? t("agents.desktop_stopping") : t("agents.desktop_stop")}
+            onClick={() => chrome.stop?.()}
+            disabled={chrome.stopping}
+            data-agent-desktop-stop=""
+          >
+            {chrome.stopping ? <Loader2 className="animate-spin" /> : <Square />}
+          </IconButton>
+        </PublicPart>
       ) : null}
-      {titlebar ? null : (
-        <IconButton label={t("agents.desktop_close")} onClick={onClose}>
-          <X />
-        </IconButton>
-      )}
+      {titlebar ? null : closeButton}
     </>
   );
   return (
@@ -201,48 +221,66 @@ export function AgentDesktopChrome({
       )}
       {chrome.view === "browser" ? (
         <SidePaneToolbar data-agent-desktop-toolbar="">
-          <IconButton label={t("agents.desktop_back")} onClick={() => browser?.history("back")} disabled={!browser?.canGoBack}>
-            <ArrowLeft />
-          </IconButton>
-          <IconButton label={t("agents.desktop_forward")} onClick={() => browser?.history("forward")} disabled={!browser?.canGoForward}>
-            <ArrowRight />
-          </IconButton>
-          <IconButton label={t("agents.desktop_reload")} onClick={() => browser?.history("reload")} disabled={!browser || !chrome.connected}>
-            {browser?.loading ? <Loader2 className="animate-spin" /> : <RotateCw />}
-          </IconButton>
+          <PublicPart path="agents.desktop.back" value={{ label: t("agents.desktop_back"), Icon: ArrowLeft, disabled: !browser?.canGoBack }}>
+            {({ label, Icon, disabled }) => (
+              <IconButton label={label} onClick={() => browser?.history("back")} disabled={disabled}>
+                <Icon />
+              </IconButton>
+            )}
+          </PublicPart>
+          <PublicPart path="agents.desktop.forward" value={{ label: t("agents.desktop_forward"), Icon: ArrowRight, disabled: !browser?.canGoForward }}>
+            {({ label, Icon, disabled }) => (
+              <IconButton label={label} onClick={() => browser?.history("forward")} disabled={disabled}>
+                <Icon />
+              </IconButton>
+            )}
+          </PublicPart>
+          <PublicPart path="agents.desktop.reload" value={{ label: t("agents.desktop_reload"), Icon: RotateCw, disabled: !browser || !chrome.connected, loading: Boolean(browser?.loading) }}>
+            {({ label, Icon, disabled }) => (
+              <IconButton label={label} onClick={() => browser?.history("reload")} disabled={disabled}>
+                {browser?.loading ? <Loader2 className="animate-spin" /> : <Icon />}
+              </IconButton>
+            )}
+          </PublicPart>
           {browser ? <AddressBar browser={browser} /> : (
-            <InputGroup className="mx-1 h-7 flex-1 rounded-md">
-              <InputGroupInput type="text" className="h-7" aria-label={t("agents.desktop_address")} placeholder={t("agents.desktop_address_placeholder")} value="" disabled readOnly />
-              <InputGroupAddon align="inline-start" className="ps-2">
-                <Globe />
-              </InputGroupAddon>
-            </InputGroup>
+            <PublicPart path="agents.desktop.address" value={{ label: t("agents.desktop_address"), placeholder: t("agents.desktop_address_placeholder"), Icon: Globe, disabled: true }}>
+              {({ label, placeholder, Icon }) => (
+                <InputGroup className="mx-1 h-7 flex-1 rounded-md">
+                  <InputGroupInput type="text" className="h-7" aria-label={label} placeholder={placeholder} value="" disabled readOnly />
+                  <InputGroupAddon align="inline-start" className="ps-2">
+                    <Icon />
+                  </InputGroupAddon>
+                </InputGroup>
+              )}
+            </PublicPart>
           )}
           {external ? (
-            <Hint label={t("agents.desktop_open_page")}>
-              <a
-                href={external}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label={t("agents.desktop_open_page")}
-                className={cn(buttonVariants({ variant: "ghost", size: "icon-sm" }), "shrink-0")}
-              >
-                <ExternalLink />
-              </a>
-            </Hint>
+            <PublicPart path="agents.desktop.openPage" value={{ label: t("agents.desktop_open_page"), Icon: ExternalLink }}>
+              {({ label, Icon }) => (
+                <Hint label={label}>
+                  <a
+                    href={external}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={label}
+                    className={cn(buttonVariants({ variant: "ghost", size: "icon-sm" }), "shrink-0")}
+                  >
+                    <Icon />
+                  </a>
+                </Hint>
+              )}
+            </PublicPart>
           ) : null}
-          {titlebar ? (
-            <IconButton label={t("agents.desktop_close")} onClick={onClose}>
-              <X />
-            </IconButton>
-          ) : null}
+          {titlebar ? closeButton : null}
         </SidePaneToolbar>
       ) : null}
-      {status ? (
-        <p role="status" data-agent-desktop-status={chrome.state} className="shrink-0 border-b border-border/60 px-3 py-1.5 text-xs text-muted-foreground">
-          {status}
-        </p>
-      ) : null}
+      {statusState && (
+        <PublicPart path="agents.desktop.status" value={{ state: statusState }}>
+          <p role="status" data-agent-desktop-status={statusState} className="shrink-0 border-b border-border/60 px-3 py-1.5 text-xs text-muted-foreground">
+            {agentDesktopStatus(statusState, agentName)}
+          </p>
+        </PublicPart>
+      )}
     </TooltipProvider>
   );
 }

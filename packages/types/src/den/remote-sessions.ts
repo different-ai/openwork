@@ -130,12 +130,24 @@ const cloudChatModelLabelSchema = z.string()
 
 export const cloudChatVariantIdSchema = z.string().regex(/^[a-z0-9_-]{1,40}$/)
 
+export const persistentVariantSchema = z.string().regex(/^ow_(?:persist|behavior)_[a-f0-9]{24}$/)
+export const persistentModelSchema = z.strictObject({
+  pin: z.string().regex(/^[a-z][a-z0-9-]{0,63}:[1-9][0-9]{0,9}:[a-f0-9]{64}$/),
+  variant: persistentVariantSchema,
+  behaviorId: z.string().min(1).max(64).optional(),
+  label: z.string().min(1).max(90).optional(),
+  description: z.string().max(512).optional(),
+})
+export type PersistentModel = z.infer<typeof persistentModelSchema>
+
 export const cloudChatModelSchema = z.object({
   id: cloudChatModelIdSchema,
   name: cloudChatModelLabelSchema,
   provider: cloudChatModelLabelSchema.optional(),
   protocol: z.enum(["openai", "openai-responses", "anthropic", "google"]),
   variants: z.array(z.object({ id: cloudChatVariantIdSchema })).max(40).optional(),
+  persistent: persistentModelSchema.refine(item => item.variant.startsWith("ow_persist_")).optional(),
+  behaviors: z.array(persistentModelSchema.refine(item => item.variant.startsWith("ow_behavior_") && !!item.behaviorId && !!item.label)).max(32).optional(),
 }).meta({ ref: "CloudChatModel" })
 export type CloudChatModel = z.infer<typeof cloudChatModelSchema>
 
@@ -163,6 +175,7 @@ export const cloudChatTurnSchema = z.object({
   model: z.strictObject({
     providerId: z.literal("openwork"),
     modelId: cloudChatModelIdSchema,
+    variant: persistentVariantSchema.optional(),
   }).optional(),
 }).meta({ ref: "CloudChatTurn" })
 export type CloudChatTurn = z.infer<typeof cloudChatTurnSchema>
@@ -193,7 +206,7 @@ export type CloudChatLiveReply = z.infer<typeof cloudChatLiveReplySchema>
 
 const cloudChatComputerIdSchema = z.string().min(1).max(160)
 export const CLOUD_CHAT_MANAGED_COMPUTER_ID = "managed"
-export const cloudChatSandboxIdSchema = z.string().regex(/^sandbox_[a-f0-9]{64}(?:_rdv_[0-9a-z]{26})?$/)
+export const cloudChatSandboxIdSchema = z.string().regex(/^sandbox_[a-f0-9]{64}(?:_rdv_[0-9a-z]{26}|_ext)?$/)
 const cloudChatBindingRevisionSchema = z.string().min(1).max(240)
 const cloudConversationIdSchema = z.string().startsWith("conv_").min(6)
 

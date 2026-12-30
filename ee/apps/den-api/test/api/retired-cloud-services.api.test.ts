@@ -14,7 +14,7 @@ test("old clients see Cloud-only services as unavailable on self-hosted", async 
     assert.equal(result.status, 200, summary(result))
     for (const key of [
       "adminComputerSetup", "agentSlackDm", "browserToolApprovals", "clientAccessControls",
-      "computerGrants", "durableDesktopAnalytics", "toolActivityHistory",
+      "computerGrants", "durableDesktopAnalytics", "gatewayIpNotifications", "toolActivityHistory",
     ]) assert.equal(field(result.body, "features", key), false, key)
   }
   const profile = await den.request(owner.token, "GET", `/v1/oauth/consent-profile?client_id=example&organization_id=${orgId}`, {
@@ -42,6 +42,10 @@ test("Cloud services still refuse self-hosted requests before looking up resourc
       await asOwner("DELETE", `${computer}/grants/${owner.memberId}`),
       await asOwner("POST", `${computer}/team-grants`, { teamId }),
       await asOwner("DELETE", `${computer}/team-grants/${teamId}`),
+    ],
+    gatewayIpNotifications: [
+      await asOwner("GET", "/v1/org/gateway-ip-notifications"),
+      await asOwner("PUT", "/v1/org/gateway-ip-notifications", { contacts: [], notifyAdmins: true }),
     ],
     toolActivityHistory: [await asOwner("GET", "/v1/tool-activity/me")],
   }

@@ -71,9 +71,10 @@ export function resolveAnonymousClientAddress(c: Context, config: AutoConfig) {
   return address ? quotaAddress(address) : null
 }
 export function anonymousIpHash(address: string, config: AutoConfig) { return hashIdentity(config, "ip", address) }
+function installationIdentity(proof: Pick<DesktopFreeBinding, "machineId">, config: AutoConfig) { return hashIdentity(config, "installation", `machine:${proof.machineId}`) }
+function globalIdentity(config: AutoConfig) { return hashIdentity(config, "global", "openwork-free-allowance") }
 export function createAnonymousIdentities(proof: Pick<DesktopFreeBinding, "machineId">, address: string, config: AutoConfig): AnonymousIdentities {
-  return { installationHash: hashIdentity(config, "installation", `machine:${proof.machineId}`),
-    ipHash: anonymousIpHash(address, config), globalHash: hashIdentity(config, "global", "openwork-free-allowance") }
+  return { installationHash: installationIdentity(proof, config), ipHash: anonymousIpHash(address, config), globalHash: globalIdentity(config) }
 }
 function tokenKey(config: AutoConfig) {
   if (config.tokenSecret.length < 32) throw new Error("Free token secret unavailable")
@@ -88,7 +89,7 @@ export function issueAnonymousToken(identities: AnonymousIdentities, binding: De
   const encrypted = [Uint8Array.from(cipher.update(payload, "utf8")), Uint8Array.from(cipher.final())]
   return { token: `ow_guest_v3.${Buffer.concat([iv, Uint8Array.from(cipher.getAuthTag()), ...encrypted]).toString("base64url")}`, expiresAt }
 }
-export function verifyAnonymousToken(token: string, address: string, config: AutoConfig, now = Date.now()) {
+export function verifyAnonymousToken(token: string, config: AutoConfig, now = Date.now()) {
   if (!token.startsWith("ow_guest_v3.") || token.length > 2048) return null
   try {
     const encoded = token.slice("ow_guest_v3.".length)
@@ -101,8 +102,8 @@ export function verifyAnonymousToken(token: string, address: string, config: Aut
     if (!parsed.success) return null
     const payload = parsed.data
     if (payload.expiresAt <= now || payload.issuedAt > now + 30000 || payload.expiresAt <= payload.issuedAt) return null
-    const expected = createAnonymousIdentities(payload, address, config)
-    for (const name of ["installationHash", "ipHash", "globalHash"] as const) {
+    const expected = { installationHash: installationIdentity(payload, config), globalHash: globalIdentity(config) }
+    for (const name of ["installationHash", "globalHash"] as const) {
       if (!timingSafeEqual(Uint8Array.from(Buffer.from(payload[name], "hex")), Uint8Array.from(Buffer.from(expected[name], "hex")))) return null
     }
     return payload

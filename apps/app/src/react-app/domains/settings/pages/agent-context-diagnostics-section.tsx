@@ -5,6 +5,7 @@ import type { AgentContextDiagnosticsReport } from "@openwork/types/agent-contex
 
 import { serializeAgentContextDiagnosticsReport } from "@/app/lib/agent-context-diagnostics";
 import { Button } from "@/components/ui/button";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { t } from "@/i18n";
 import {
   AgentContextDiagnosticsErrorNotice,
@@ -107,6 +108,7 @@ export function AgentContextDiagnosticsSection(props: AgentContextDiagnosticsSec
   }));
   const diagnosticsState = readDiagnosticsValueForScope(scopedDiagnosticsState, diagnosticsScope)
     ?? emptyAgentDiagnosticsViewState();
+  const runDisabled = diagnosticsState.busy || !props.available;
 
   useEffect(() => {
     setScopedDiagnosticsState((current) => readDiagnosticsValueForScope(current, diagnosticsScope) !== null
@@ -250,20 +252,34 @@ export function AgentContextDiagnosticsSection(props: AgentContextDiagnosticsSec
     <div className={cardClass}>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className={sectionHeaderClass}>
-          <div className={sectionTitleClass}>{t("settings.agent_diagnostics_title")}</div>
+          <PublicPart path="settings.diagnostics.agent.heading" value={{ label: t("settings.agent_diagnostics_title") }}>
+            {({ label }) => <div className={sectionTitleClass}>{label}</div>}
+          </PublicPart>
           <div className={sectionDescClass}>{t("settings.agent_diagnostics_desc")}</div>
         </div>
-        <Button
-          data-testid="run-agent-diagnostics"
-          size="sm"
-          variant="outline"
-          className="shrink-0"
-          disabled={diagnosticsState.busy || !props.available}
-          onClick={() => void runAgentDiagnostics()}
+        <PublicPart
+          path="settings.diagnostics.agent.run"
+          value={{
+            label: diagnosticsState.busy ? t("connect.diagnostics_running") : t("connect.diagnostics_run"),
+            Icon: Activity,
+            disabled: runDisabled,
+            busy: diagnosticsState.busy,
+          }}
         >
-          <Activity size={14} />
-          {diagnosticsState.busy ? t("connect.diagnostics_running") : t("connect.diagnostics_run")}
-        </Button>
+          {({ label, Icon }) => (
+            <Button
+              data-testid="run-agent-diagnostics"
+              size="sm"
+              variant="outline"
+              className="shrink-0"
+              disabled={runDisabled}
+              onClick={() => void runAgentDiagnostics()}
+            >
+              <Icon size={14} />
+              {label}
+            </Button>
+          )}
+        </PublicPart>
       </div>
       {diagnosticsState.error ? <AgentContextDiagnosticsErrorNotice message={diagnosticsState.error} /> : null}
       {diagnosticsState.report ? (

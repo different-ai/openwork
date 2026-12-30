@@ -2,6 +2,7 @@ const failures = {
   needs_reauthorization: "user_account",
   policy_block: "openwork",
   provider_error: "provider",
+  catalog_error: "provider",
   timeout: "provider",
   tool_error: "provider",
   invalid_request: "user_action",
@@ -39,8 +40,10 @@ export function connectorFailureCode(code: unknown): ConnectorFailure | null {
 export function connectorExceptionFailure(error: unknown): ConnectorFailure {
   const value = record(error)
   const diagnostic = record(value?.diagnostic)
-  return connectorFailureCode(diagnostic?.code) ?? connectorFailureCode(value?.name) ?? connectorFailureCode(value?.code)
-    ?? (diagnostic ? "provider_error" : "unknown")
+  const reason = connectorFailureCode(diagnostic?.code) ?? connectorFailureCode(value?.name) ?? connectorFailureCode(value?.code)
+  if (reason) return reason
+  if (diagnostic?.phase === "MCP_TOOL_DISCOVERY") return "catalog_error"
+  return diagnostic ? "provider_error" : "unknown"
 }
 
 const resultFailures = new WeakMap<object, ConnectorFailure>()

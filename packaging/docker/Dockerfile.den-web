@@ -25,6 +25,7 @@ RUN pnpm install --frozen-lockfile --trust-lockfile --filter @openwork-ee/den-we
 
 COPY packages/types /app/packages/types
 COPY packages/managed-deployments /app/packages/managed-deployments
+COPY packages/module-host/source/release.mjs /app/packages/module-host/source/release.mjs
 COPY packages/features /app/packages/features
 COPY packages/mcp-enterprise-client /app/packages/mcp-enterprise-client
 COPY packages/ui /app/packages/ui

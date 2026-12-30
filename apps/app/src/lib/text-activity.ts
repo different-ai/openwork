@@ -8,7 +8,7 @@ import {
   isReadToolPart,
   isWriteToolPart,
 } from "./build-in-tools"
-import { fileName, getToolFamily, type AnyToolPart } from "./tool-aggregate"
+import { fileName, getToolFamily, readImagesOf, type AnyToolPart } from "./tool-aggregate"
 import { formatToolCallDuration } from "./tool-call-duration"
 
 export type TextStepStatus = "running" | "waiting" | "unknown" | "failed" | "done"
@@ -169,8 +169,10 @@ export function textGroupSummary(parts: AnyToolPart[], tense: "present" | "past"
   const past = tense === "past"
   const segments: TextSentence[] = []
   const files = readPaths.size || readCalls
+  const repeatedImages = readCalls > files && parts.some((part) => readImagesOf(part).length > 0)
   if (files > 0 || searches > 0) {
     const counts: string[] = []
+    if (repeatedImages) counts.push(plural(readCalls, "text_activity.count_reads"))
     if (files > 0) counts.push(plural(files, "text_activity.count_files"))
     if (searches > 0) counts.push(plural(searches, "text_activity.count_searches"))
     segments.push({ verb: t(past ? "text_activity.verb_explored" : "text_activity.verb_exploring"), object: counts.join(", ") })

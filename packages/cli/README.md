@@ -273,6 +273,133 @@ stops, so a change never reaches more people than you asked for.
   granting and revoking need the **Set up cloud computers** permission, and
   listing needs **View team computers**.
 
+## Use this computer from an existing chat
+
+On the computer where the project lives, extract the **chat target** archive, sign in to your Den and name the desktop that can use it. An interactive SSH session works on a machine without a display.
+
+```sh
+node bin/openwork.mjs auth login --base-url https://den.example.org
+node bin/openwork.mjs computers target ./website --name "Build box" --from "MacBook"
+```
+
+Check the source name, ID and folder before confirming. Use a computer ID instead of a name when two desktops have the same name. The project mounts at `/workspace` in a Linux microVM, read-only by default. Add `--write` to let that desktop edit the project. The sandbox has no network access. This grants no native terminal access.
+
+On MacBook, click the computer in the chat header → **Run this chat on** → **Build box**. Ask the chat to run a check and review its approval. Choose **This computer** to go back. The chat history stays in place; files do not sync between machines. Press Ctrl+C on Build box to stop.
+
+The preview needs `computers`, `computerTerminals`, `runCode` and a sandbox allowed by organization policy. Native terminals may stay disabled. Hosts need Apple silicon, Linux with KVM (x64 or arm64), or Windows x64 with Windows Hypervisor Platform and `windowsLocalSandbox` enabled. The first run needs the pinned Linux image in the local cache or access to its registry.
+
+Build the target archive on its intended OS and CPU with the repo's Node, pnpm and Bun versions, after `pnpm install --frozen-lockfile`:
+
+```sh
+pnpm --dir apps/server build
+node packages/cli/scripts/pack-target.mjs
+```
+
+## Pair a computer without signing in on it
+
+On a trusted computer, sign in and run `openwork computers pair`. Name the other
+computer and choose which desktop can send chat commands, or choose **Interactive
+terminal only**. To specify both names up front:
+
+```sh
+openwork computers pair --name "Windows PC" --from "MacBook"
+```
+
+`--name` without `--from` shares only the interactive terminal. `--from` accepts
+an exact desktop name or ID. If names repeat, the CLI prefers a single online
+match. If several still match, choose the ID from the list.
+
+On the PC, use the [standard CLI installer](../docs/cloud/cli.mdx#install) and run
+`openwork computers enroll` (for self-hosted Den, add `--base-url https://den.example.org`).
+Enter the one-use code at the hidden prompt within five minutes. Check the owner and any
+chat source before confirming. Only use a code you requested, and keep it out of chat. On current servers,
+`pair` waits for the new computer ID and checks the requested chat grant. Ctrl+C
+on the source stops the check. To give an owned desktop a distinctive name,
+run `openwork computers rename "Windows PC" --name "Workshop"` and confirm.
+This changes its name in OpenWork only.
+
+Only the pairing owner can attach using `openwork computers terminal <id>` and the
+separate terminal access code printed on the PC. The PC receives an in-memory host
+credential, not your OpenWork sign-in. It cannot use that credential to access your
+account or other computers. **The shell still has the local Windows user's permissions.**
+Use a separate standard Windows account without personal files or saved sign-ins.
+
+Sharing renews automatically while the command is connected. Press Ctrl+C on the PC
+or disconnect it from Devices to stop. Pair again after exiting or restarting the PC.
+The same organization features and policies as `join` apply.
+
+## Sharing a terminal on your computer
+
+Computer terminals require the `computers` and `computerTerminals` features
+and organization policies that allow native terminals (`nativeTerminals`) and
+running code from other computers (`runCode`). Use a member sign-in
+to the same organization on both devices and a real, interactive terminal.
+Organization API keys and `--json` output aren't supported.
+
+On the target, use the [standard CLI installer](../docs/cloud/cli.mdx#install),
+then sign in and start sharing:
+
+```bash
+openwork auth login --profile self-hosted --base-url https://openwork.example.com
+openwork computers join --profile self-hosted --name "Build box"
+```
+
+Confirm on that computer. The foreground command displays the computer ID and
+private access code. A connected shell runs with the permissions of the OS
+account that started sharing. On the viewing device, sign in to the same Den
+and organization as the same member, then use the target's ID:
+
+```bash
+openwork computers terminal COMPUTER_ID --profile self-hosted
+```
+
+Enter the code at the private prompt. `Ctrl+]` detaches and leaves the shell
+running; run the same viewer command to reattach while the target is still
+sharing. `Ctrl+C` on the target ends the shell and revokes the code.
+
+### Run native commands from an existing chat
+
+To use a Mac Studio's installed programs from a MacBook, sign in to Desktop
+on the MacBook and run this on the Studio in the desired starting directory:
+
+```sh
+openwork computers join --profile self-hosted --name "Studio Mac" --from "MacBook"
+```
+
+Confirm terminal sharing, then check the source desktop's name and ID before
+allowing chat commands. Use its exact ID with `--from` if two computers have
+the same name. In the MacBook chat, ask "Check the build on Studio Mac once"
+to leave MacBook selected. To move the chat, choose **Studio Mac · Native shell**
+under **Run this chat on** or confirm a switch in chat. `Ctrl+C` on the Studio ends sharing.
+
+Each command runs outside the sandbox as the host user, with access to their
+files, programs and network. Commands start in fresh shells by default. To change
+which commands prompt you, open **Command approvals in this chat** in the computer menu.
+Use `computers target` instead to share just a folder inside a Linux sandbox.
+
+See the [Computer terminals guide](../../docs/features/computer-terminals/README.md)
+for Den setup, access rules and recovery.
+
+### Build the native runner archive
+
+The standard installer includes native terminal support for Linux, macOS and
+Windows on x64 and arm64. To make a smaller archive for a single platform,
+build it on a matching machine.
+
+On a machine with the target operating system and CPU architecture, use
+Node.js 24.24.0 or newer in the 24.x series, pnpm, and `tar`. From the repository
+root:
+
+```bash
+pnpm install
+node packages/cli/scripts/pack-runner.mjs openwork-runner.tar.gz
+```
+
+Extract the archive into its own directory and use `node bin/openwork.mjs`
+from that directory in place of `openwork` in the commands above. To install
+the `openwork` command instead, set `OPENWORK_CLI_TARBALL_URL` to the URL of the
+matching archive when running the CLI installer.
+
 ## Workbot access and model defaults
 
 Set up your organization's Gateway providers and credentials in OpenWork first.
@@ -655,6 +782,88 @@ with the other commands. Never give the token to a job a pull request can change
 
 The file format, areas and rules are described in
 [Export and import organization configuration](../docs/self-host/export-import-configuration.mdx).
+
+## OpenWork modules
+
+**ALPHA · Experimental.** Extensions are off by default on Cloud and self-hosted deployments. A connected preview requires the hosted profile's effective `openworkModules` grant. See [setup and offline review](../docs/extensions/overview.mdx).
+
+### Install a reviewed release for a pilot
+
+An organization owner or administrator with Manage Agent Permissions can assign a release. Use a direct member session and the immutable organization ID. Inspect the entire release, including any backend descriptor and generated client code. The client runs with full page privileges. Set `DIGEST` to the exact reviewed release digest. Do not use an unreviewed digest printed by a mutable source.
+
+```sh
+openwork extensions review ./notes --out notes-release.json
+openwork members list --org "$ORG"
+openwork extensions install notes-release.json --org "$ORG" --approve "$DIGEST" --members "$PILOT" --dry-run
+openwork extensions install notes-release.json --org "$ORG" --approve "$DIGEST" --members "$PILOT"
+openwork extensions list --org "$ORG"
+openwork extensions audience field-notes --org "$ORG"
+```
+
+Replace `field-notes` with the reviewed extension ID. For `PILOT`, use comma-separated membership IDs, email addresses or exact, unambiguous names. Prefix matches only suggest candidates. These commands never invite people. A first installation requires one of `--members`, `--none` or `--everyone`. Everyone includes future members. Assignment does not grant permissions or enable feature flags.
+
+```sh
+openwork extensions audience field-notes --org "$ORG" --add "$MEMBER" --dry-run
+openwork extensions audience field-notes --org "$ORG" --add "$MEMBER"
+openwork extensions audience field-notes --org "$ORG" --remove "$MEMBER"
+openwork extensions why field-notes --org "$ORG" --json
+```
+
+Use `--members` to replace a selection and `--none` to withdraw access without removing the release. Use `--add` or `--remove` for a named audience. If everyone is assigned, replace the audience before making individual changes. The CLI checks both the audience and release revisions. If another admin changes either during an edit, review the new audience before trying again.
+
+Members can run `extensions why` to check their own access. Restart Desktop or refresh Web to load a newly assigned release. To update or roll back, review the chosen release and repeat `extensions install` with its approved digest, omitting the audience flags. Assignments stay in place. Installing the same digest leaves the release revision intact. To uninstall, run `openwork extensions remove field-notes --org "$ORG" --approve "$INSTALLED_DIGEST"`. You can preview these changes with `--dry-run` and get structured output with `--json`.
+
+### Author a model behavior
+
+Use `openwork extensions client ./provider --shared --out ./client/provider.d.ts` to generate types for functions published by a second extension. The [browser walkthrough](../docs/extensions/live-services.mdx) connects a live view and a read-only Cloud chat computer. It requires a reviewed private operator binding.
+
+The alpha CLI can [build typed model behaviors](../docs/extensions/model-behaviors.mdx) outside the OpenWork repository. Generate type declarations in your extension directory with `openwork extensions sdk --out openwork.d.ts`. Build and inspect a portable release before choosing an audience.
+
+```sh
+openwork extensions build . --out release.json
+openwork extensions review release.json --json
+```
+
+For [Persistent reasoning](../docs/extensions/persistent.mdx) with the organization's own OpenAI key, use `openwork extensions review release.json --org "$ORG" --provider openai --out approved.json`. Review the 24-hour cost warning and the exact account connection. Install the approved file using its new digest. An administrator can specify a grant ID in place of `openai` if multiple grants match. No key belongs in the release. This flow requires matching alpha builds and current access.
+
+### Develop locally
+
+From a workspace checkout, run `node packages/cli/bin/openwork.mjs dev ./my-app --account current --once` for an offline review of a typed deployment. Omit `--once` to approve the digest and start the local app. Extension inference and the native chat picker use the current CLI member's granted Gateway models. Real requests can incur charges. Use `--grant-tools notes.search,notes.get` to give native chat read-only access through specifically approved `@tool` exports. The default grants none. Read the [account preview guide](../../docs/features/openwork-modules/DEV.md) for storage, model selection, permissions, optional dictation and reload behavior.
+
+For the separate declarative format, start with an `openwork.json` module directory. `dev` watches for changes. `--once` validates a single revision. A client-only preview asks for review in the local OpenWork window. A sync writes to the selected organization. Choose one of `--preview` and `--sync`.
+
+```sh
+openwork dev ./my-module --once --json
+openwork dev ./my-module --preview
+openwork dev ./my-module --sync --org my-test-org
+openwork publish ./my-module --dry-run
+openwork publish ./my-module --org my-test-org
+openwork modules list
+openwork modules show my-module
+openwork modules source my-module --json
+openwork modules run my-module my-action "Text for the action"
+openwork modules remove my-module
+```
+
+Publishing, reading full source and removing a module require an owner or administrator with Manage Agent Permissions. Hosted actions run with the calling member's own access. See the [module guide](../../docs/features/openwork-modules/README.md) for the preview environment, permissions and hosting options.
+
+### Inspect a window and propose a UI change
+
+Use the local app's loopback `OPENWORK_SERVER_URL` and `OPENWORK_SERVER_TOKEN` with Modules enabled. With one window, run `openwork inspect ui --json`. For multiple windows, run `openwork inspect surfaces --json` and copy one row's `surfaceId` and `epoch` into `SURFACE` and `EPOCH`. Keep the pair together, even when two windows share a workspace.
+
+```sh
+openwork inspect ui --surface "$SURFACE" --epoch "$EPOCH" --json
+openwork inspect ui --surface "$SURFACE" --epoch "$EPOCH" --path settings.providers.row.usage --json
+```
+
+For a reviewed UI release, copy the selected window's `revision` into `REVISION` and choose a target from its `choices`. This example restores only the microphone icon when that target has an override.
+
+```sh
+openwork preview ui --surface "$SURFACE" --epoch "$EPOCH" --revision "$REVISION" \
+  --edit '{"target":"composer.button.voice.icon","owner":"openwork"}' --json
+```
+
+Pass one [edit](../../docs/features/openwork-modules/SOURCE.md) per preview. Use `owner: null` for automatic selection, a feature or item ID with `enabled` to toggle it, or `{"restore":true}` to propose restoring the native UI. `--dry-run` prints the request offline. Only a person can apply or cancel in the app. If the window or revision changed, check for pending review and inspect again. The CLI never retries a preview. `openwork dev ./my-module --preview` also accepts the selector pair for client manifest previews.
 
 ## Development
 

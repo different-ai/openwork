@@ -17,14 +17,17 @@ export type MenuAction = { type: "separator" } | {
   onSelect?: () => void | Promise<void>;
 };
 
+export function menuActionLabel({ label, disabledReason }: Pick<Extract<MenuAction, { type: "item" }>, "label" | "disabledReason">) {
+  return disabledReason ? `${label} (${disabledReason})` : label;
+}
+
 export function serializeMenuActions(actions: readonly MenuAction[]): NativeContextMenuItem[] {
   return actions.map((action) => {
     if (action.type === "separator") return { type: "separator" };
     return {
       type: "item",
       id: action.id,
-      label: action.disabledReason ? `${action.label} (${action.disabledReason})`
-        : action.shortcutHint ? `${action.label} (${action.shortcutHint})` : action.label,
+      label: !action.disabledReason && action.shortcutHint ? `${action.label} (${action.shortcutHint})` : menuActionLabel(action),
       enabled: !action.disabled,
       ...(action.submenu ? { submenu: serializeMenuActions(action.submenu) } : {}),
     };

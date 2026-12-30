@@ -116,6 +116,7 @@ mock.module("@/app/lib/app-inspector", () => ({
 }));
 
 const { useWorkspaceRouteState } = await import("../src/react-app/shell/use-workspace-route-state");
+const { chatHistoryStatus } = await import("../src/react-app/domains/session/sidebar/session-feed");
 const handle: { current: ReturnType<typeof useWorkspaceRouteState> | null } = { current: null };
 const router: { navigate: ReturnType<typeof useNavigate> | null; pathname: string; search: string } = { navigate: null, pathname: "", search: "" };
 let probeMounts = 0;
@@ -300,6 +301,7 @@ test("desktop startup exposes the selected local workspace for drafting before t
     expect(route().workspaces.map((workspace) => workspace.id)).toEqual(["ws_1", "ws_2"]);
     expect(route().startupSessionPending).toBe(false);
     expect(route().opencodeClient).toBeNull();
+    expect(historyStatus()).toBe("loading");
   } finally {
     connectionGate = undefined;
     await act(async () => gate.resolve());
@@ -589,6 +591,42 @@ test("a workspace whose OpenCode config is invalid shows that error instead of a
   expect(retried).not.toBe(selected);
   await act(async () => { retried?.response.resolve([session("ws_1", "kept")]); await reload; });
   expect(route().selectedWorkspaceError).toBeNull();
+  expect(route().sessionsByWorkspaceId.ws_1.map((item) => item.id)).toEqual(["kept"]);
+});
+
+function historyStatus() {
+  const { workspaces: listed, sessionsByWorkspaceId, errorsByWorkspaceId, retryingWorkspaceIds, failedWorkspaceIds, selectedWorkspaceId, loading } = route();
+  const groups = routeWorkspaces.toSessionGroups(listed, sessionsByWorkspaceId, errorsByWorkspaceId,
+    new Set(retryingWorkspaceIds), new Set(failedWorkspaceIds));
+  return chatHistoryStatus(groups, { selectedWorkspaceId, workspacesLoading: loading });
+}
+
+test("chat history stays loading until every local list answers, then is confirmed empty", async () => {
+  await mount();
+  expect(historyStatus()).toBe("loading");
+  await publishRouting(false);
+  expect(historyStatus()).toBe("loading");
+  await act(async () => requests.find((request) => request.workspaceId === "ws_1")?.response.resolve([]));
+  expect(historyStatus()).toBe("loading");
+  await act(async () => requests.find((request) => request.workspaceId === "ws_2")?.response.resolve([]));
+  expect(historyStatus()).toBe("ready");
+});
+
+test("a chat history that cannot load is reported as failed and Retry loads it", async () => {
+  await mount();
+  await publishRouting(false);
+  await act(async () => {
+    requests.find((request) => request.workspaceId === "ws_2")?.response.resolve([]);
+    requests.find((request) => request.workspaceId === "ws_1")?.response.reject(Object.assign(new Error("Forbidden"), { status: 403 }));
+  });
+  expect(historyStatus()).toBe("failed");
+  const before = requests.length;
+  let retry: Promise<void> = Promise.resolve();
+  await act(async () => { retry = route().retryWorkspaceHistory(["ws_1"]); });
+  expect(historyStatus()).toBe("loading");
+  expect(requests.slice(before).map((request) => request.workspaceId)).toEqual(["ws_1"]);
+  await act(async () => { requests.at(-1)?.response.resolve([session("ws_1", "kept")]); await retry; });
+  expect(historyStatus()).toBe("ready");
   expect(route().sessionsByWorkspaceId.ws_1.map((item) => item.id)).toEqual(["kept"]);
 });
 

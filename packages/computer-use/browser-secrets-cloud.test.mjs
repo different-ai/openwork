@@ -559,6 +559,25 @@ describe("secret handles on the cloud browser, on a real Chromium", { skip: foun
     assert.equal(new URLSearchParams((await allowed.received("/session")).body.toString("utf8")).get("password"), VALUE);
   });
 
+  test("private browser handoff also stops the computer until the person explicitly continues", async () => {
+    reset();
+    const { computer, browse, tabId } = await signInOnCloudComputer();
+    const before = await browse("observe", { tabId });
+    assert.equal(before.ok, true);
+    const handoff = await browse("handoff", { tabId });
+    assert.equal(handoff.status, "paused");
+    const blocked = error => error.code === "paused";
+    await assert.rejects(browse("observe", { tabId, includeImage: true }), blocked);
+    await assert.rejects(browse("tabs", {}, "other-conversation"), blocked);
+    await assert.rejects(computer.task("/computer/task", { sessionId: SESSION, name: "computer_screenshot" }), blocked);
+    await assert.rejects(browse("act", { tabId, observationId: before.observationId, action: { type: "key", key: "Enter" } }), blocked);
+    assert.equal(await passwordField(tabId), "");
+    assert.deepEqual(await computer.interact({ action: "resume" }), { ok: true, paused: false });
+    const stale = await browse("act", { tabId, observationId: before.observationId, action: { type: "key", key: "Enter" } });
+    assert.equal(stale.code, "stale_observation");
+    assert.equal((await browse("observe", { tabId })).ok, true);
+  });
+
   test("taking over dismisses the approval and nothing is entered", async () => {
     reset();
     const { computer, signIn, tabId } = await signInOnCloudComputer();

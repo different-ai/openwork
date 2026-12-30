@@ -12,7 +12,9 @@ import { DRIVE_FILE_TOOLS } from "./drive-file-tools.js";
 import { addProviderSafeTool } from "./provider-safe-tool-schema.js";
 import { singleActionAsList } from "./browser-tool-args.js";
 import { cloudConnected, groupsUsedIn, scopeRequestTools, sessionGroups } from "./request-tool-scope.js";
+import modelToolResults, { type ToolResultsSession } from "@openwork/agent-rules/plugins/model-tool-results";
 import { nameOpenWork } from "./engine-base-prompt.js";
+import { projectInstructionsSection } from "./project-instructions.js";
 
 const browserResult = z.object({
   content: z.array(z.union([z.object({ type: z.literal("text"), text: z.string() }),
@@ -39,7 +41,7 @@ const mediaInput = z.object({
 
 type ModelRequest = { sessionID: string; system?: unknown; messages: unknown; tools: Record<string, unknown> };
 type Context = Omit<CloudSkillContext, "session"> & {
-  session?: CloudSkillContext["session"] & {
+  session?: CloudSkillContext["session"] & ToolResultsSession & {
     get?(input: { sessionID: string }): Promise<{ readonly parentID?: string; readonly title?: string; readonly location?: { readonly directory?: string } } | undefined>;
     hook?(name: "context", callback: (event: ModelRequest) => Promise<void>): Promise<{ dispose(): Promise<void> }>;
   };
@@ -55,6 +57,7 @@ type Context = Omit<CloudSkillContext, "session"> & {
 const CLOUD_CHECK_MS = 5_000;
 const GUI_BINDING_TIMEOUT_MS = 5_000;
 const MEDIA_STATUS_TIMEOUT_MS = 500;
+const PROJECT_LOOKUP_TIMEOUT_MS = 5_000;
 
 async function refusalReason(response: { json(): Promise<unknown> }): Promise<string> {
   const body: unknown = await response.json().catch(() => null);
@@ -75,6 +78,16 @@ export default {
         return response.ok && z.object({ enabled: z.literal(true) }).safeParse(await response.json()).success;
       } catch { return false; }
     };
+    const projectInstructions = (sessionID: string) => projectInstructionsSection(sessionID,
+      async id => context.session?.get?.({ sessionID: id }),
+      async sessionIds => {
+        const response = await fetch(context.options.url, {
+          method: "POST", redirect: "error", signal: AbortSignal.timeout(PROJECT_LOOKUP_TIMEOUT_MS),
+          headers: { Authorization: `Bearer ${context.options.token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "openwork_project_instructions", input: { sessionIds } }),
+        });
+        return response.ok ? response.json() : null;
+      });
     const driveCall = async (name: string, input: unknown, call: ToolCall, failure: string) => {
       const response = await fetch(context.options.url, {
         method: "POST", redirect: "error", signal: call.signal,
@@ -278,17 +291,29 @@ export default {
       if (!cloudCheck || Date.now() - cloudCheck.at > CLOUD_CHECK_MS) cloudCheck = { at: Date.now(), connected: mcp.list().then(cloudConnected, () => true) };
       return cloudCheck.connected;
     };
-    const scope = await context.session?.hook?.("context", async event => {
+    const stopToolResults = context.session?.hook ? await modelToolResults.setup({ session: context.session }) : undefined;
+    const scope = await context.session?.hook?.("context", async (event: ModelRequest) => {
       nameOpenWork(event.system);
       const open = new Set([...groupsUsedIn(event.messages, scoped), ...opened.get(event.sessionID)]);
       const hasMedia = MEDIA_READ_TOOLS.some(name => Object.hasOwn(event.tools, name));
-      const [cloud, media] = await Promise.all([open.has("cloud") || cloudReady(), hasMedia && mediaEnabled()]);
+      const [cloud, media, instructions] = await Promise.all([
+        open.has("cloud") || cloudReady(), hasMedia && mediaEnabled(), projectInstructions(event.sessionID),
+      ]);
+      if (instructions && Array.isArray(event.system)) event.system.push({ type: "text", text: instructions });
       scopeRequestTools(event.tools, scoped, open, cloud);
       if (!media) for (const name of MEDIA_READ_TOOLS) delete event.tools[name];
     });
     const stopSkills = await registerCloudSkillDiscovery(context);
     const stopMcpServerSkills = await registerMcpServerSkills(context);
     const stopMcpEvents = await registerMcpEventTool(context, driveCall);
-    return async () => { await scope?.dispose(); await stopMcpEvents(); await stopMcpServerSkills(); await stopSkills(); await singleAction?.dispose(); await registration.dispose(); };
+    return async () => {
+      await scope?.dispose();
+      await stopToolResults?.();
+      await stopMcpEvents();
+      await stopMcpServerSkills();
+      await stopSkills();
+      await singleAction?.dispose();
+      await registration.dispose();
+    };
   },
 };

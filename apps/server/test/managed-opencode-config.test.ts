@@ -65,3 +65,40 @@ test("a provider OpenWork manages keeps OpenWork's definition when the file name
   assert.ok(providers.includes("https://other.acme.test"));
   assert.equal(providers.includes("https://models.acme.test"), false, providers);
 });
+
+test("the engine honors the compaction default and preserves managed settings", () => {
+  const input = { providers: [], skills: [], autoCompact: false };
+  assert.deepEqual(renderOpencodeV2Config(input).compaction, { auto: false });
+  const keep = { tokens: 32000 };
+  assert.deepEqual(renderOpencodeV2Config({ ...input, managedConfig: { compaction: { keep } } }).compaction, { auto: false, keep });
+  assert.deepEqual(renderOpencodeV2Config({ ...input, managedConfig: { compaction: { auto: true, keep } } }).compaction, { auto: true, keep });
+});
+
+test("Qwen4 on compatible endpoints only offers supported inferred reasoning levels", () => {
+  const rendered = renderOpencodeV2Config({
+    skills: [],
+    providers: [
+      {
+        id: "compatible", name: "Compatible", apiKey: "fixture",
+        models: [
+          { id: "Qwen/Qwen4-35B-A3B", name: "Qwen" },
+          { id: "local", name: "Alias", config: { id: "qwen4:latest" } },
+          { id: "qwen4-deployment", name: "Explicit", config: { variants: { off: { reasoningEffort: "off" } } } },
+          { id: "qwen4-plain", name: "Plain", config: { reasoning: false } },
+          { id: "qwen4", name: "Different model", config: { id: "qwen3-coder" } },
+          { id: "qwen40", name: "Different version" },
+        ],
+      },
+      { id: "native", name: "Native", apiKey: "fixture", package: "@opencode/ai/providers/openai", models: [{ id: "qwen4", name: "Qwen" }] },
+    ],
+  });
+  const { compatible, native } = JSON.parse(JSON.stringify(rendered.providers));
+  const supported = [{ id: "low", settings: { reasoningEffort: "low" } }, { id: "high", settings: { reasoningEffort: "high" } }];
+  assert.deepEqual(compatible.models["Qwen/Qwen4-35B-A3B"].variants, supported);
+  assert.deepEqual(compatible.models.local.variants, supported);
+  assert.deepEqual(compatible.models["qwen4-deployment"].variants, [{ id: "off", settings: { reasoningEffort: "off" } }]);
+  assert.deepEqual(compatible.models["qwen4-plain"].variants, []);
+  assert.equal(compatible.models.qwen4.variants, undefined);
+  assert.equal(compatible.models.qwen40.variants, undefined);
+  assert.equal(native.models.qwen4.variants, undefined);
+});

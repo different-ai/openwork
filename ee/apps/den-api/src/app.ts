@@ -52,6 +52,7 @@ import { registerPersonalAgentRoutes } from "./routes/personal-agents/index.js"
 import { registerRecordPermissionRoutes } from "./routes/record-permissions/index.js"
 import { registerComputerRunnerRoutes } from "./routes/computer-runners/index.js"
 import { registerDesktopComputerSourceRoutes } from "./routes/computer-sources/index.js"
+import { computerTerminalResponses, registerComputerTerminalRoutes } from "./routes/computer-terminals.js"
 import { registerSessionRunnerRoutes } from "./routes/session-runners/index.js"
 import { registerRemoteSessionRoutes } from "./routes/remote-sessions/index.js"
 import { automationService, configureCloudAgentExecutor, configureCloudWorkflowExecutor, configureHeadlessAgentExecutor } from "./automations/service.js"
@@ -149,6 +150,7 @@ app.use("*", async (c, next) => {
   c.header("Strict-Transport-Security", strictTransportSecurityHeader)
 })
 app.use("*", noIndex)
+app.use("*", computerTerminalResponses)
 app.use("*", createTelemetryErrorSanitizerMiddleware())
 app.use("*", async (c, next) => {
   await next()
@@ -306,6 +308,7 @@ registerMeRoutes(app)
 registerSessionRunnerRoutes(app, { automationService: env.automations.runtimeEnabled ? automationService : undefined })
 registerComputerRunnerRoutes(app)
 registerDesktopComputerSourceRoutes(app)
+registerComputerTerminalRoutes(app)
 registerAutomationRoutes(app, { enabled: env.automations.runtimeEnabled, sessionRunners: false })
 if (env.automations.runtimeEnabled) {
   registerPersonalAgentRoutes(app)

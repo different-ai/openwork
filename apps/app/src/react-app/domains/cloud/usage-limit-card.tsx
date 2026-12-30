@@ -8,6 +8,7 @@ import { useOpenOrganizationPage } from "@/react-app/infra/organization-navigati
 import { denSettingsChangedEvent } from "@/app/lib/den-session-events";
 import { openAlternativeModelPicker } from "@/app/lib/inference-access";
 import { usePlatform } from "@/react-app/kernel/platform";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { useDenAuth } from "./den-auth-provider";
 import { getOpenWorkModelsActionUrl, useOpenWorkModelsPromoEligibility } from "./openwork-models-promo";
 import { openWorkModelsLimitCopy, usageLimitActions, type OpenWorkModelsLimit, type UsageLimitAction, type UsageLimitActionId, type UsageLimitViewer } from "./usage-limit-state";
@@ -63,7 +64,11 @@ export function UsageLimitCard({ testId, kind, title, reset, saved = true, actio
         <h2 className="text-[13px] font-medium leading-5 text-foreground">{title}</h2>
         <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-4 text-muted-foreground">
           {reset ? <span className="inline-flex items-center gap-1"><Clock aria-hidden="true" className="size-3.5" />{reset}</span> : null}
-          {saved ? <span className="inline-flex items-center gap-1"><FileCheck aria-hidden="true" className="size-3.5" />Your message is saved</span> : null}
+          {saved ? (
+            <PublicPart path="composer.usage.saved" value={{ Icon: FileCheck }}>
+              {({ Icon }) => <span className="inline-flex items-center gap-1"><Icon aria-hidden="true" className="size-3.5" />Your message is saved</span>}
+            </PublicPart>
+          ) : null}
         </p>
       </div>
       {children}
@@ -73,29 +78,38 @@ export function UsageLimitCard({ testId, kind, title, reset, saved = true, actio
 }
 
 export function UsageLimitRetry({ onRetry }: { onRetry: () => void }) {
-  const label = "Retry task";
-  return <Button size="sm" variant="ghost" aria-label={label} title={label} data-testid="session-error-resume" onClick={onRetry}>Retry</Button>;
+  return (
+    <PublicPart path="composer.usage.retry" value={{ label: "Retry", title: "Retry task" }}>
+      {({ label, title }) => <Button size="sm" variant="ghost" aria-label={title} title={title} data-testid="session-error-resume" onClick={onRetry}>{label}</Button>}
+    </PublicPart>
+  );
 }
 
 export function UsageLimitLocked({ label, reason }: { label: string; reason: string }) {
   return (
-    <Tooltip>
-      <TooltipTrigger render={
-        <Button size="sm" variant="outline" disabled focusableWhenDisabled data-testid="usage-limit-locked" className="text-muted-foreground">
-          <LockKeyhole aria-hidden="true" className="size-3.5" />{label}<span className="sr-only">. {reason}</span>
-        </Button>
-      } />
-      <TooltipContent>{reason}</TooltipContent>
-    </Tooltip>
+    <PublicPart path="composer.usage.locked" value={{}}>
+      <Tooltip>
+        <TooltipTrigger render={
+          <Button size="sm" variant="outline" disabled focusableWhenDisabled data-testid="usage-limit-locked" className="text-muted-foreground">
+            <LockKeyhole aria-hidden="true" className="size-3.5" />{label}<span className="sr-only">. {reason}</span>
+          </Button>
+        } />
+        <TooltipContent>{reason}</TooltipContent>
+      </Tooltip>
+    </PublicPart>
   );
 }
 
 export function UsageLimitActions({ actions, onAction }: { actions: UsageLimitAction[]; onAction: (id: UsageLimitActionId) => void }) {
-  return <>{actions.map((action) => action.lockedReason
-    ? <UsageLimitLocked key={action.id} label={action.label} reason={action.lockedReason} />
-    : <Button key={action.id} size="sm" data-action={action.id}
-      variant={action.emphasis === "primary" ? "default" : action.emphasis === "secondary" ? "outline" : "ghost"}
-      onClick={() => onAction(action.id)}>{action.label}</Button>)}</>;
+  return <>{actions.map((action) => (
+    <PublicPart key={action.id} path="composer.usage.offer" value={{ kind: action.id }}>
+      {action.lockedReason
+        ? <UsageLimitLocked label={action.label} reason={action.lockedReason} />
+        : <Button size="sm" data-action={action.id}
+          variant={action.emphasis === "primary" ? "default" : action.emphasis === "secondary" ? "outline" : "ghost"}
+          onClick={() => onAction(action.id)}>{action.label}</Button>}
+    </PublicPart>
+  ))}</>;
 }
 
 export function useUsageLimitNavigation(sessionId: string, viewer: { signedIn: boolean; denBaseUrl: string }) {
@@ -115,8 +129,10 @@ export function OpenWorkModelsLimitCard({ limit, sessionId, onRetry }: { limit: 
   const navigate = useUsageLimitNavigation(sessionId, viewer);
   const copy = openWorkModelsLimitCopy(limit, viewer.workspaceName);
   return (
-    <UsageLimitCard testId="usage-limit-card" kind="models_allowance" title={copy.title} onRetry={onRetry}
-      reset={copy.reset ? <time dateTime={limit.resetAt ?? undefined} title={limit.resetAt ? new Date(limit.resetAt).toLocaleString(currentLocale()) : undefined}>{copy.reset}</time> : null}
-      actions={<UsageLimitActions actions={usageLimitActions("models_allowance", viewer)} onAction={(id) => navigate(id)} />} />
+    <PublicPart path="composer.usage.models" value={{}}>
+      <UsageLimitCard testId="usage-limit-card" kind="models_allowance" title={copy.title} onRetry={onRetry}
+        reset={copy.reset ? <time dateTime={limit.resetAt ?? undefined} title={limit.resetAt ? new Date(limit.resetAt).toLocaleString(currentLocale()) : undefined}>{copy.reset}</time> : null}
+        actions={<UsageLimitActions actions={usageLimitActions("models_allowance", viewer)} onAction={(id) => navigate(id)} />} />
+    </PublicPart>
   );
 }

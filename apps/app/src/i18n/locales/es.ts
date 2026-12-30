@@ -412,7 +412,7 @@ export default {
   "settings.appearance_hint": "Sigue la configuración del sistema o fuerza el modo claro u oscuro.",
   "settings.audit_log_title": "Registro de auditoría",
   "settings.auto_compact": "Compactación automática de contexto",
-  "settings.auto_compact_desc": "Controla `compaction.auto` de OpenCode para este espacio de trabajo. Recarga el motor después de cambiarlo.",
+  "settings.auto_compact_desc": "Resume los mensajes antiguos al llenarse el contexto. Es el valor predeterminado para todos los espacios de trabajo. Recarga el motor después de cambiarlo.",
   "settings.auto_update_desc": "Descarga las actualizaciones automáticamente (solicita",
   "settings.auto_update_title": "Actualización automática",
   "settings.background_checks_desc": "OpenWork siempre comprueba el lanzamiento. También comprueba una vez",
@@ -752,4 +752,9 @@ export default {
   "settings.runtime_config_missing": "missing",
   "settings.runtime_config_redacted_content": "Redacted managed file",
   "settings.runtime_config_content_unavailable": "Managed runtime config content is unavailable.",
+  "intro.work": "OpenWork es donde trabajas",
+  "intro.chat": "OpenWork es donde conversas",
+  "intro.play": "OpenWork es donde juegas",
+  "intro.share": "OpenWork es donde compartes",
+  "intro.skip": "Omitir",
 } as const;

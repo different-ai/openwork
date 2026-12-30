@@ -2,6 +2,7 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
+import { PublicPart } from "@openwork/ui/modules";
 import { Plus } from "lucide-react";
 import { DenButton } from "../../../_components/ui/button";
 import { DenNotice } from "../../../_components/ui/notice";
@@ -115,8 +116,16 @@ export function LibraryUsageScreen() {
       ) : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2" data-testid="library-usage-toolbar">
-            {focus && "itemId" in focus ? <span /> : <DenSegmented aria-label="What to show" value={kind} onChange={(value) => setParam("view", value)} options={libraryUsageKinds.map((option) => ({ value: option, label: libraryUsageCopy[option].label }))} />}
-            <DenSegmented aria-label="Time range" value={String(days)} onChange={(value) => setParam("days", value)} options={libraryUsageWindows.map((window) => ({ value: String(window), label: `${window} days` }))} />
+            {focus && "itemId" in focus ? <span /> : (
+              <PublicPart path="dashboard.usage.library.kind" value={{ label: "What to show", kind }}>
+                {({ label }) => <DenSegmented aria-label={label} value={kind} onChange={(value) => setParam("view", value)}
+                  options={libraryUsageKinds.map((option) => ({ value: option, label: libraryUsageCopy[option].label }))} />}
+              </PublicPart>
+            )}
+            <PublicPart path="dashboard.usage.library.range" value={{ label: "Time range" }}>
+              {({ label }) => <DenSegmented aria-label={label} value={String(days)} onChange={(value) => setParam("days", value)}
+                options={libraryUsageWindows.map((window) => ({ value: String(window), label: `${window} days` }))} />}
+            </PublicPart>
           </div>
 
           {usage.isPending || (!report && usage.isFetching) ? <UsageLoading cards={focus && "memberId" in focus ? (kind === "skills" ? 2 : 3) : kind === "skills" ? 3 : 4} /> : usage.isError && !report ? (
@@ -148,9 +157,13 @@ export function LibraryUsageScreen() {
               )}
 
               {nothingRecorded ? null : <div className="flex flex-wrap items-center gap-2" data-testid="library-usage-filters">
-                <FilterInput value={name} onChange={setName} className="w-[240px] max-w-full" />
-                <DenSegmented aria-label={`Which ${copy.plural}`} value={filter} onChange={setFilter}
-                  options={[{ value: "all", label: "All" }, { value: "unused", label: "Not used" }, ...(tracksFailures ? [{ value: "failing" as const, label: "Failing" }] : [])]} />
+                <PublicPart path="dashboard.usage.library.search" value={{ placeholder: "Filter by name" }}>
+                  {({ placeholder }) => <FilterInput placeholder={placeholder} value={name} onChange={setName} className="w-[240px] max-w-full" />}
+                </PublicPart>
+                <PublicPart path="dashboard.usage.library.filter" value={{ label: `Which ${copy.plural}` }}>
+                  {({ label }) => <DenSegmented aria-label={label} value={filter} onChange={setFilter}
+                    options={[{ value: "all", label: "All" }, { value: "unused", label: "Not used" }, ...(tracksFailures ? [{ value: "failing" as const, label: "Failing" }] : [])]} />}
+                </PublicPart>
               </div>}
 
               <RowList label={`${copy.label} usage`} testId="library-usage-table"

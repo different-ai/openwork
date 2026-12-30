@@ -6,6 +6,10 @@
     "node": ">=24.24.0 <25"
   },
   "scripts": {
+    "ui:generate": "node scripts/generate-ui-parts.mjs --write",
+    "ui:check": "node scripts/check-ui-composition.mjs",
+    "ui:path": "node scripts/ui-path.mjs",
+    "ui:examples": "node scripts/check-ui-examples.mjs",
     "sdk:generate": "pnpm den:contract",
     "sdk:check": "pnpm den:contract && pnpm --filter @openwork/sdk typecheck",
     "sdk:build": "pnpm --filter @openwork/sdk build",

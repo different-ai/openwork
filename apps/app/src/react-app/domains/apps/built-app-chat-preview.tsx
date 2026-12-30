@@ -3,6 +3,7 @@ import type { DynamicToolUIPart, UIMessage } from "ai";
 import { PanelRightOpen } from "lucide-react";
 import { useMessageList } from "@/components/chat/message-list-provider";
 import { Button } from "@/components/ui/button";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { usePanelSessionFor } from "@/react-app/kernel/panel-session-context";
 import { useCloudArtifactHost } from "@/react-app/kernel/cloud-artifact-host";
 import { useHostedWebRuntime } from "@/react-app/kernel/hosted-web-runtime";
@@ -45,29 +46,33 @@ export function BuiltAppChatPreview({ part, compact = false }: { part: DynamicTo
       data-built-app-result={app.appId}
     >
       {!compact ? <span className="min-w-0 flex-1 truncate">{app.title}</span> : null}
-      <Button
-        variant="ghost"
-        size={compact ? "xs" : "sm"}
-        aria-label="Open preview"
-        disabled={!origin}
-        onClick={() => {
-          if (!origin) return;
-          usePanelTabStore
-            .getState()
-            .openTab(panelSessionId, {
-              type: "mcp-app",
-              id: `mcp-app:${app.appId}`,
-              appId: app.appId,
-              label: currentApp.title,
-              part: currentPart,
-              origin,
-            });
-          useUiStateStore.getState().setSidePanelState(panelSessionId, "panel");
-        }}
-      >
-        {!compact && <PanelRightOpen className="size-4" />}
-        {compact ? "Open" : "Open preview"}
-      </Button>
+      <PublicPart path="catalog.preview.open" value={{ Icon: PanelRightOpen, label: compact ? "Open" : "Open preview", inline: compact, disabled: !origin }}>
+        {({ Icon, label }) => (
+          <Button
+            variant="ghost"
+            size={compact ? "xs" : "sm"}
+            aria-label="Open preview"
+            disabled={!origin}
+            onClick={() => {
+              if (!origin) return;
+              usePanelTabStore
+                .getState()
+                .openTab(panelSessionId, {
+                  type: "mcp-app",
+                  id: `mcp-app:${app.appId}`,
+                  appId: app.appId,
+                  label: currentApp.title,
+                  part: currentPart,
+                  origin,
+                });
+              useUiStateStore.getState().setSidePanelState(panelSessionId, "panel");
+            }}
+          >
+            {!compact && <Icon className="size-4" />}
+            {label}
+          </Button>
+        )}
+      </PublicPart>
     </div>
   );
 }

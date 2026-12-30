@@ -1,7 +1,8 @@
 /** @jsxImportSource react */
 import { useEffect, useMemo, useState } from "react";
-import { ClockIcon, TypeIcon } from "lucide-react";
+import { ClockIcon, SearchIcon, TypeIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 
 import {
   Command,
@@ -86,7 +87,12 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
     [groups],
   );
 
-  const emptyText = trimmedQuery ? "No session titles match your search." : "No sessions yet.";
+  const searching = Boolean(trimmedQuery);
+  const emptyText = props.loading
+    ? "Loading sessions…"
+    : props.onLoadMore
+      ? "No matches in loaded sessions."
+      : searching ? "No session titles match your search." : "No sessions yet.";
   const statusText = trimmedQuery
     ? `${resultCount.toLocaleString(currentLocale())} ${resultCount === 1 ? "result" : "results"}`
     : "Recent sessions";
@@ -99,7 +105,11 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
       }}
     >
       <CommandDialogPopup>
-        <CommandDialogTitle>Search sessions</CommandDialogTitle>
+        <CommandDialogTitle>
+          <PublicPart path="search.heading" value={{ label: "Search sessions" }}>
+            {({ label }) => label}
+          </PublicPart>
+        </CommandDialogTitle>
         <Command
           items={groups}
           filter={null}
@@ -107,18 +117,30 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
           onValueChange={setQuery}
         >
           <CommandHeader>
-            <CommandInput className="w-full" placeholder="Search session titles…" />
+            <PublicPart path="search.input" value={{ placeholder: "Search session titles…", Icon: SearchIcon }}>
+              {({ placeholder, Icon }) => <CommandInput className="w-full" placeholder={placeholder} startAddon={<Icon />} />}
+            </PublicPart>
           </CommandHeader>
           <CommandPanel>
-            <CommandEmpty>{props.loading ? "Loading sessions…" : props.onLoadMore ? "No matches in loaded sessions." : emptyText}</CommandEmpty>
+            <CommandEmpty>
+              <PublicPart path="search.empty" value={{ label: emptyText, searching, loading: Boolean(props.loading), hasMore: Boolean(props.onLoadMore) }}>
+                {({ label }) => label}
+              </PublicPart>
+            </CommandEmpty>
             <CommandList>
               {(group: ResultGroup) => (
                 <CommandGroup key={group.value} items={group.items}>
                   <CommandGroupLabel className="flex items-center gap-1.5">
-                    {group.value}
-                    <span className="font-normal text-muted-foreground/72 tabular-nums">
-                      {group.items.length.toLocaleString(currentLocale())}
-                    </span>
+                    <PublicPart path="search.group.heading" value={{ label: group.value, searching }}>
+                      {({ label }) => label}
+                    </PublicPart>
+                    <PublicPart path="search.group.count" value={{ count: group.items.length, searching }}>
+                      {({ count }) => (
+                        <span className="font-normal text-muted-foreground/72 tabular-nums">
+                          {count.toLocaleString()}
+                        </span>
+                      )}
+                    </PublicPart>
                   </CommandGroupLabel>
                   <CommandCollection>
                     {(item: ResultItem) => (
@@ -130,20 +152,30 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
                           props.onOpenSession(item.session.workspaceId, item.session.sessionId);
                         }}
                       >
-                        <span className="mr-2 shrink-0">
-                          {item.kind === "title"
-                            ? <TypeIcon className="size-4 text-muted-foreground" />
-                            : <ClockIcon className="size-4 text-muted-foreground" />}
-                        </span>
+                        <PublicPart path="search.result.symbol" value={{ kind: item.kind, Icon: item.kind === "title" ? TypeIcon : ClockIcon }}>
+                          {({ Icon }) => (
+                            <span className="mr-2 shrink-0">
+                              <Icon className="size-4 text-muted-foreground" />
+                            </span>
+                          )}
+                        </PublicPart>
                         <div className="min-w-0 flex-1">
-                          <span className="block truncate font-medium">{item.session.title}</span>
-                          <div className="truncate text-muted-foreground text-xs">
-                            {item.session.workspaceTitle}
-                          </div>
+                          <PublicPart path="search.result.name" value={{ kind: item.kind }}>
+                            <span className="block truncate font-medium">{item.session.title}</span>
+                          </PublicPart>
+                          <PublicPart path="search.result.workspace" value={{ kind: item.kind }}>
+                            <div className="truncate text-muted-foreground text-xs">
+                              {item.session.workspaceTitle}
+                            </div>
+                          </PublicPart>
                         </div>
-                        {item.session.updatedAt > 0 ? <CommandShortcut className="ps-3">
-                          {formatRelativeTime(item.session.updatedAt)}
-                        </CommandShortcut> : null}
+                        {item.session.updatedAt > 0 ? (
+                          <PublicPart path="search.result.updated" value={{ kind: item.kind }}>
+                            <CommandShortcut className="ps-3">
+                              {formatRelativeTime(item.session.updatedAt)}
+                            </CommandShortcut>
+                          </PublicPart>
+                        ) : null}
                       </CommandItem>
                     )}
                   </CommandCollection>
@@ -152,8 +184,18 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
             </CommandList>
           </CommandPanel>
           <CommandFooter>
-            {props.onLoadMore ? <Button type="button" size="xs" variant="ghost" disabled={props.loading} onClick={props.onLoadMore}>Search older chats</Button> : <span>{statusText}</span>}
-            <span>↑↓ to navigate · ↵ to open</span>
+            {props.onLoadMore ? (
+              <PublicPart path="search.footer.more" value={{ label: "Search older chats", disabled: Boolean(props.loading) }}>
+                {({ label, disabled }) => <Button type="button" size="xs" variant="ghost" disabled={disabled} onClick={props.onLoadMore}>{label}</Button>}
+              </PublicPart>
+            ) : (
+              <PublicPart path="search.footer.status" value={{ label: statusText, searching, count: resultCount }}>
+                {({ label }) => <span>{label}</span>}
+              </PublicPart>
+            )}
+            <PublicPart path="search.footer.hint" value={{ label: "↑↓ to navigate · ↵ to open" }}>
+              {({ label }) => <span>{label}</span>}
+            </PublicPart>
           </CommandFooter>
         </Command>
       </CommandDialogPopup>

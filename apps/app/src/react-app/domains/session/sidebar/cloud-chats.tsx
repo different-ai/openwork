@@ -7,6 +7,7 @@ import { CloudChatRow, cloudRowKey } from "./cloud-chat-row"
 import { usePinnedSessionIds, useSessionManagementStore } from "./session-management-store"
 import { SessionDotMatrixLoader } from "./session-dot-matrix-loader"
 import type { CloudChat } from "@openwork/types/den/remote-sessions"
+import { PublicPart } from "@/react-app/kernel/modules/public-part"
 import { cloudEngineFetchFor } from "@/react-app/kernel/cloud-engine"
 import { DenApiError, isDenSessionSnapshotCurrent, readDenSettings, type DenClient } from "@/app/lib/den"
 import { isOpenworkGatewayRuntime } from "@/app/lib/gateway-runtime"
@@ -319,6 +320,7 @@ export function CloudChatSection({ client, org, scope, engine = null, activeId, 
     onArchive={native ? () => submitEdit({ kind: "archive", chat, archived: !isArchived }) : undefined}
     warm={warm} queueWarm={queueHoverWarm} cancelWarm={cancelHoverWarm} onOpen={open} />
   const renameTitle = rename?.title.trim() ?? ""
+  const refreshControl = { label: "Refresh Cloud chats", Icon: RefreshCw, disabled: list.isFetching, invoke: refresh }
 
   return (
     <SidebarGroup data-cloud-chats="" className="pb-0 pt-3">
@@ -335,21 +337,43 @@ export function CloudChatSection({ client, org, scope, engine = null, activeId, 
         }}
         onLoadMore={!locked && list.hasNextPage ? () => void list.fetchNextPage() : undefined} loading={list.isFetching} />}
       <div className="flex min-w-0 items-center gap-1">
-        <SidebarMenuButton
-          type="button"
-          aria-label="Cloud chats"
-          aria-expanded={expanded}
-          aria-controls={contentId}
-          className="h-8 min-w-0 flex-1 gap-2 pe-1 text-sidebar-foreground/70 pointer-coarse:min-h-11"
-          onClick={() => { cancelHoverWarm(); setExpanded(value => !value) }}
-        >
-          {expanded && loading ? <SessionDotMatrixLoader label="Loading chats" /> : <Cloud aria-hidden="true" strokeWidth={1.5} className="text-muted-foreground" />}
-          <span className="min-w-0 flex-1 truncate">Cloud chats</span>
-          <ChevronRight aria-hidden="true" strokeWidth={1.5} className={expanded ? "rotate-90 text-muted-foreground" : "rtl:rotate-180 text-muted-foreground"} />
-        </SidebarMenuButton>
+        <PublicPart path="sidebar.cloud.heading" value={{
+          label: "Cloud chats", Icon: Cloud, expanded, loading, invoke: () => { cancelHoverWarm(); setExpanded(value => !value) },
+        }}>
+          {({ label, Icon, invoke }) => (
+            <SidebarMenuButton
+              type="button"
+              aria-label={label}
+              aria-expanded={expanded}
+              aria-controls={contentId}
+              className="h-8 min-w-0 flex-1 gap-2 pe-1 text-sidebar-foreground/70 pointer-coarse:min-h-11"
+              onClick={invoke}
+            >
+              {expanded && loading ? <SessionDotMatrixLoader label="Loading chats" /> : <Icon aria-hidden="true" strokeWidth={1.5} className="text-muted-foreground" />}
+              <span className="min-w-0 flex-1 truncate">{label}</span>
+              <ChevronRight aria-hidden="true" strokeWidth={1.5} className={expanded ? "rotate-90 text-muted-foreground" : "rtl:rotate-180 text-muted-foreground"} />
+            </SidebarMenuButton>
+          )}
+        </PublicPart>
         {expanded && !locked ? <>
-          {!showSearch && <Button type="button" variant="ghost" size="icon-xs" className="rounded-md text-muted-foreground hover:bg-sidebar-accent pointer-coarse:size-10" aria-label="Refresh Cloud chats" title="Refresh Cloud chats" disabled={list.isFetching} onClick={refresh}><RefreshCw aria-hidden="true" strokeWidth={1.5} /></Button>}
-          <Button type="button" variant="ghost" size="icon-sm" className="rounded-md text-muted-foreground hover:bg-sidebar-accent pointer-coarse:size-10" aria-label="New Cloud chat" title="New Cloud chat" disabled={create.isPending} onClick={() => setTitle(value => value ?? "")}><SquarePen aria-hidden="true" strokeWidth={1.5} /></Button>
+          {!showSearch && <PublicPart path="sidebar.cloud.refresh" value={refreshControl}>
+            {({ label, Icon, disabled, invoke }) => (
+              <Button type="button" variant="ghost" size="icon-xs" className="rounded-md text-muted-foreground hover:bg-sidebar-accent pointer-coarse:size-10"
+                aria-label={label} title={label} disabled={disabled} onClick={invoke}>
+                <Icon aria-hidden="true" strokeWidth={1.5} />
+              </Button>
+            )}
+          </PublicPart>}
+          <PublicPart path="sidebar.cloud.create" value={{
+            label: "New Cloud chat", Icon: SquarePen, disabled: create.isPending, invoke: () => setTitle(value => value ?? ""),
+          }}>
+            {({ label, Icon, disabled, invoke }) => (
+              <Button type="button" variant="ghost" size="icon-sm" className="rounded-md text-muted-foreground hover:bg-sidebar-accent pointer-coarse:size-10"
+                aria-label={label} title={label} disabled={disabled} onClick={invoke}>
+                <Icon aria-hidden="true" strokeWidth={1.5} />
+              </Button>
+            )}
+          </PublicPart>
         </> : null}
       </div>
       <SidebarGroupContent id={contentId} hidden={!expanded}>
@@ -358,86 +382,140 @@ export function CloudChatSection({ client, org, scope, engine = null, activeId, 
             <Lock aria-hidden="true" strokeWidth={1.5} className="mt-0.5 size-4 shrink-0" />Ask an admin for OpenWork Web access.
           </p>
         ) : expanded ? <>
-          {title !== null ? <form aria-label="New Cloud chat" className="flex flex-col gap-2 px-1 py-2" onSubmit={event => {
-            event.preventDefault()
-            if (!title.trim() || queryClient.isMutating({ mutationKey, exact: true })) return
-            const previous = create.isError ? create.variables : undefined
-            const intent = previous?.title === title.trim() ? previous : { title: title.trim(), sessionId: `ses_${crypto.randomUUID().replaceAll("-", "")}` }
-            create.mutate(intent, { onSuccess: onCreated })
-          }}>
-            <Input autoFocus aria-label="Cloud chat name" placeholder="Chat name" value={title} maxLength={120} disabled={create.isPending} onChange={event => setTitle(event.target.value)} />
-            <div className="flex flex-wrap justify-end gap-1">
-              <Button type="button" variant="ghost" size="sm" disabled={create.isPending} onClick={() => { create.reset(); setTitle(null) }}>Cancel</Button>
-              <Button type="submit" size="sm" disabled={create.isPending || !title.trim()}>{create.isPending ? "Opening…" : create.isError ? "Retry" : "Create"}</Button>
-            </div>
-          </form> : null}
+          {title !== null ? (
+            <PublicPart path="sidebar.cloud.create.form" value={{ label: "New Cloud chat", disabled: create.isPending }}>
+              {({ label }) => (
+                <form aria-label={label} className="flex flex-col gap-2 px-1 py-2" onSubmit={event => {
+                  event.preventDefault()
+                  if (!title.trim() || queryClient.isMutating({ mutationKey, exact: true })) return
+                  const previous = create.isError ? create.variables : undefined
+                  const intent = previous?.title === title.trim() ? previous : { title: title.trim(), sessionId: `ses_${crypto.randomUUID().replaceAll("-", "")}` }
+                  create.mutate(intent, { onSuccess: onCreated })
+                }}>
+                  <PublicPart path="sidebar.cloud.create.name" value={{ label: "Cloud chat name", placeholder: "Chat name", disabled: create.isPending }}>
+                    {({ label, placeholder, disabled }) => (
+                      <Input autoFocus aria-label={label} placeholder={placeholder} value={title} maxLength={120} disabled={disabled} onChange={event => setTitle(event.target.value)} />
+                    )}
+                  </PublicPart>
+                  <div className="flex flex-wrap justify-end gap-1">
+                    <PublicPart path="sidebar.cloud.create.cancel" value={{ label: "Cancel", disabled: create.isPending }}>
+                      {({ label, disabled }) => (
+                        <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => { create.reset(); setTitle(null) }}>{label}</Button>
+                      )}
+                    </PublicPart>
+                    <PublicPart path="sidebar.cloud.create.submit" value={{
+                      label: create.isPending ? "Opening…" : create.isError ? "Retry" : "Create", disabled: create.isPending || !title.trim(),
+                    }}>
+                      {({ label, disabled }) => <Button type="submit" size="sm" disabled={disabled}>{label}</Button>}
+                    </PublicPart>
+                  </div>
+                </form>
+              )}
+            </PublicPart>
+          ) : null}
           {showSearch ? (
-            <div role="search" aria-label="Cloud chats" className="px-1 pb-2 pt-1">
-              <InputGroup className="h-10 rounded-md shadow-none">
-                <InputGroupAddon tabIndex={-1} aria-hidden="true" className="ps-2.5"><Search strokeWidth={1.5} /></InputGroupAddon>
-                <InputGroupInput
-                  ref={searchInput}
-                  type="search"
-                  aria-label="Search chats"
-                  aria-controls={searchId}
-                  placeholder="Search chats"
-                  value={search}
-                  onChange={event => setSearch(event.target.value)}
-                  className="min-w-0 before:shadow-none [&::-webkit-search-cancel-button]:hidden"
-                />
-                {search ? <InputGroupAddon align="inline-end" tabIndex={-1} className="pe-2">
-                  <InputGroupButton size="icon-xs" aria-label="Clear search" title="Clear search" onClick={() => { setSearch(""); searchInput.current?.focus() }}>
-                    <X aria-hidden="true" strokeWidth={1.5} />
-                  </InputGroupButton>
-                </InputGroupAddon> : <InputGroupAddon align="inline-end" tabIndex={-1} className="pe-2">
-                  <InputGroupButton size="icon-xs" aria-label="Refresh Cloud chats" title="Refresh Cloud chats" disabled={list.isFetching} onClick={refresh}>
-                    <RefreshCw aria-hidden="true" strokeWidth={1.5} />
-                  </InputGroupButton>
-                </InputGroupAddon>}
-              </InputGroup>
-            </div>
+            <PublicPart path="sidebar.cloud.search" value={{ label: "Search chats", placeholder: "Search chats", Icon: Search, searching }}>
+              {({ label, placeholder, Icon }) => (
+                <div role="search" aria-label="Cloud chats" className="px-1 pb-2 pt-1">
+                  <InputGroup className="h-10 rounded-md shadow-none">
+                    <InputGroupAddon tabIndex={-1} aria-hidden="true" className="ps-2.5"><Icon strokeWidth={1.5} /></InputGroupAddon>
+                    <InputGroupInput
+                      ref={searchInput}
+                      type="search"
+                      aria-label={label}
+                      aria-controls={searchId}
+                      placeholder={placeholder}
+                      value={search}
+                      onChange={event => setSearch(event.target.value)}
+                      className="min-w-0 before:shadow-none [&::-webkit-search-cancel-button]:hidden"
+                    />
+                    {search ? <InputGroupAddon align="inline-end" tabIndex={-1} className="pe-2">
+                      <PublicPart path="sidebar.cloud.search.clear" value={{ label: "Clear search", Icon: X }}>
+                        {({ label, Icon }) => (
+                          <InputGroupButton size="icon-xs" aria-label={label} title={label} onClick={() => { setSearch(""); searchInput.current?.focus() }}>
+                            <Icon aria-hidden="true" strokeWidth={1.5} />
+                          </InputGroupButton>
+                        )}
+                      </PublicPart>
+                    </InputGroupAddon> : <InputGroupAddon align="inline-end" tabIndex={-1} className="pe-2">
+                      <PublicPart path="sidebar.cloud.refresh" value={refreshControl}>
+                        {({ label, Icon, disabled, invoke }) => (
+                          <InputGroupButton size="icon-xs" aria-label={label} title={label} disabled={disabled} onClick={invoke}>
+                            <Icon aria-hidden="true" strokeWidth={1.5} />
+                          </InputGroupButton>
+                        )}
+                      </PublicPart>
+                    </InputGroupAddon>}
+                  </InputGroup>
+                </div>
+              )}
+            </PublicPart>
           ) : null}
           {error ? <p role="alert" className="px-2.5 py-2 text-sm text-muted-foreground">{error instanceof DenApiError ? error.message : create.isError ? "Couldn’t confirm the new chat. Retry to open it." : "Couldn’t load Cloud chats. Refresh to try again."}</p> : null}
           {list.isPaused && !list.data ? <p role="status" className="px-2.5 py-2 text-sm text-muted-foreground">You’re offline. Reconnect to load your chats.</p> : null}
           {empty && !error && title === null ? (
             <div className="px-2.5 py-2">
-              <p role="status" className="text-sm text-muted-foreground">No Cloud chats yet.</p>
-              <Button type="button" variant="link" size="sm" className="mt-1 px-0" onClick={() => setTitle("")}>Start a Cloud chat</Button>
+              <PublicPart path="sidebar.cloud.empty" value={{ label: "No Cloud chats yet." }}>
+                {({ label }) => <p role="status" className="text-sm text-muted-foreground">{label}</p>}
+              </PublicPart>
+              <PublicPart path="sidebar.cloud.empty.start" value={{ label: "Start a Cloud chat", invoke: () => setTitle("") }}>
+                {({ label, invoke }) => <Button type="button" variant="link" size="sm" className="mt-1 px-0" onClick={invoke}>{label}</Button>}
+              </PublicPart>
             </div>
           ) : null}
-          <SidebarMenu id={searchId} aria-label={loading ? "Loading chats" : "Conversations"} aria-busy={loading || list.isFetchingNextPage}>
-            {ordered.map(chat => renderRow(chat, false))}
-            {list.hasNextPage ? <SidebarMenuItem>
-              <SidebarMenuButton type="button" className="h-8 ps-8 text-[13px] text-muted-foreground pointer-coarse:min-h-11" disabled={list.isFetching || list.isPaused} onClick={() => void list.fetchNextPage()}>
-                <span className="min-w-0 flex-1 truncate">{pagingLabel}</span>
-                {list.isFetchingNextPage ? <SessionDotMatrixLoader label="Loading older chats" /> : null}
-              </SidebarMenuButton>
-            </SidebarMenuItem> : null}
-          </SidebarMenu>
+          <PublicPart path="sidebar.cloud.list" value={{ label: loading ? "Loading chats" : "Conversations", count: ordered.length, loading, searching }}>
+            {({ label }) => (
+              <SidebarMenu id={searchId} aria-label={label} aria-busy={loading || list.isFetchingNextPage}>
+                {ordered.map(chat => renderRow(chat, false))}
+                {list.hasNextPage ? <SidebarMenuItem>
+                  <PublicPart path="sidebar.cloud.older" value={{
+                    label: pagingLabel, disabled: list.isFetching || list.isPaused, searching, invoke: () => void list.fetchNextPage(),
+                  }}>
+                    {({ label, disabled, invoke }) => (
+                      <SidebarMenuButton type="button" className="h-8 ps-8 text-[13px] text-muted-foreground pointer-coarse:min-h-11" disabled={disabled} onClick={invoke}>
+                        <span className="min-w-0 flex-1 truncate">{label}</span>
+                        {list.isFetchingNextPage ? <SessionDotMatrixLoader label="Loading older chats" /> : null}
+                      </SidebarMenuButton>
+                    )}
+                  </PublicPart>
+                </SidebarMenuItem> : null}
+              </SidebarMenu>
+            )}
+          </PublicPart>
           {native && (archivedRows.length > 0 || archived.hasNextPage || archived.isError) ? (
-            <Collapsible className="group/archived mt-4">
-              <CollapsibleTrigger render={<SidebarMenuButton type="button" className="h-6 gap-2 pe-2 pointer-coarse:min-h-11" />}>
-                <SidebarGlyphSlot><Archive className="size-3.5 text-muted-foreground" /></SidebarGlyphSlot>
-                <span className={SIDEBAR_SECTION_LABEL}>{t("session_management.archived_label")}</span>
-                <ChevronRight aria-hidden="true" className="ms-auto size-3.5 text-muted-foreground transition-transform duration-200 group-data-open/archived:rotate-90 rtl:rotate-180" />
-              </CollapsibleTrigger>
-              <CollapsibleContent>
-                <SidebarMenu aria-label={t("session_management.archived_label")} aria-busy={archived.isFetchingNextPage}>
-                  {archivedRows.map(chat => renderRow(chat, true))}
-                  {archived.hasNextPage ? <SidebarMenuItem>
-                    <SidebarMenuButton type="button" className="h-8 ps-8 text-[13px] text-muted-foreground pointer-coarse:min-h-11" disabled={archived.isFetching || archived.isPaused} onClick={() => void archived.fetchNextPage()}>
-                      Show older archived chats
-                    </SidebarMenuButton>
-                  </SidebarMenuItem> : null}
-                </SidebarMenu>
-                {archived.isError ? <p role="alert" className="px-2.5 py-2 text-sm text-muted-foreground">Couldn’t load archived chats. Refresh to try again.</p> : null}
-              </CollapsibleContent>
-            </Collapsible>
+            <PublicPart path="sidebar.cloud.archived" value={{ label: t("session_management.archived_label"), Icon: Archive, count: archivedRows.length }}>
+              {({ label, Icon }) => (
+                <Collapsible className="group/archived mt-4">
+                  <CollapsibleTrigger render={<SidebarMenuButton type="button" className="h-6 gap-2 pe-2 pointer-coarse:min-h-11" />}>
+                    <SidebarGlyphSlot><Icon className="size-3.5 text-muted-foreground" /></SidebarGlyphSlot>
+                    <span className={SIDEBAR_SECTION_LABEL}>{label}</span>
+                    <ChevronRight aria-hidden="true" className="ms-auto size-3.5 text-muted-foreground transition-transform duration-200 group-data-open/archived:rotate-90 rtl:rotate-180" />
+                  </CollapsibleTrigger>
+                  <CollapsibleContent>
+                    <SidebarMenu aria-label={label} aria-busy={archived.isFetchingNextPage}>
+                      {archivedRows.map(chat => renderRow(chat, true))}
+                      {archived.hasNextPage ? <SidebarMenuItem>
+                        <PublicPart path="sidebar.cloud.archived.older" value={{
+                          label: "Show older archived chats", disabled: archived.isFetching || archived.isPaused, invoke: () => void archived.fetchNextPage(),
+                        }}>
+                          {({ label, disabled, invoke }) => (
+                            <SidebarMenuButton type="button" className="h-8 ps-8 text-[13px] text-muted-foreground pointer-coarse:min-h-11" disabled={disabled} onClick={invoke}>
+                              {label}
+                            </SidebarMenuButton>
+                          )}
+                        </PublicPart>
+                      </SidebarMenuItem> : null}
+                    </SidebarMenu>
+                    {archived.isError ? <p role="alert" className="px-2.5 py-2 text-sm text-muted-foreground">Couldn’t load archived chats. Refresh to try again.</p> : null}
+                  </CollapsibleContent>
+                </Collapsible>
+              )}
+            </PublicPart>
           ) : null}
           {searching && !matches.length && !loading && !list.isPaused && !list.isError && !list.isFetchingNextPage ? (
-            <p role="status" className="px-2.5 py-2 text-sm text-muted-foreground">
-              {list.hasNextPage ? "No matches in loaded chats." : "No matching chats."}
-            </p>
+            <PublicPart path="sidebar.cloud.search.noMatches" value={{ label: list.hasNextPage ? "No matches in loaded chats." : "No matching chats.", hasMore: list.hasNextPage }}>
+              {({ label }) => <p role="status" className="px-2.5 py-2 text-sm text-muted-foreground">{label}</p>}
+            </PublicPart>
           ) : null}
         </> : null}
       </SidebarGroupContent>

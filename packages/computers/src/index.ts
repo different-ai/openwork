@@ -136,7 +136,7 @@ export function refusal(code: ComputerRefusalCode, { label }: Pick<Computer, "la
     }
     case "sandbox_unavailable": return {
       outcome: "refuse", layer: "computer", code, changeableBy: "no_one",
-      message: `${label} can't take work from other computers because it can't run the OpenWork sandbox.`,
+      message: `Sandbox unavailable on ${label}. For native commands, check Settings → Devices on that computer.`,
     }
     case "source_not_allowed": return {
       outcome: "refuse", layer: "source", code, changeableBy: "computer_owner",

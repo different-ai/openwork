@@ -436,8 +436,10 @@ test("Cloud coding member link uses the existing inline action and native questi
     credentialMode: "per_member", state: "needs_connection", action: { type: "connect", surface: "openwork_your_connections", retry: "search_capabilities" },
   } };
   expect(connectionFromChatToolPart(part)?.action).toMatchObject({ connectionId, label: "Connect" });
-  expect(nativeChatConnectionDecision({ owner: "chat", sessionId: "chat", messages: [
-    { id: "turn", role: "user", parts: [{ type: "text", text: "Improve checkout" }] },
-    { id: "answer", role: "assistant", parts: [part] },
-  ], question: { id: "question", questions: [{ header: "Connection", question: "Connect GitHub to continue?", options: [{ label: "Authenticate" }, { label: "Skip" }], multiple: false }] } })).toMatchObject({ connectionId, toolCallId: "call-one" });
+  for (const custom of [undefined, false, true]) {
+    expect(nativeChatConnectionDecision({ owner: "chat", sessionId: "chat", messages: [
+      { id: "turn", role: "user", parts: [{ type: "text", text: "Improve checkout" }] },
+      { id: "answer", role: "assistant", parts: [part] },
+    ], question: { id: "question", questions: [{ header: "Connection", question: "Connect GitHub to continue?", options: [{ label: "Authenticate" }, { label: "Skip" }], multiple: false, custom }] } })).toMatchObject({ connectionId, toolCallId: "call-one" });
+  }
 });

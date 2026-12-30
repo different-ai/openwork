@@ -1,0 +1,33 @@
+{
+  "name": "@openwork/module-host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.24.0 <25"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./client": "./client.mjs",
+    "./backend": "./backend/index.mjs",
+    "./server": "./server.mjs",
+    "./rpc": "./rpc.mjs",
+    "./source/server": "./source/server.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "source": "node source/cli.mjs",
+    "test:backend": "node --test --test-concurrency=1 backend/test/*.test.mjs backend/workerd/*.test.mjs",
+    "test:backend:blood": "cd backend/examples/blood && node build.mjs && node service.mjs && node broker.mjs && node http.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "0.25.12",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "zod": "^4.6.6"
+  }
+}

@@ -413,7 +413,7 @@ export default {
   "settings.appearance_hint": "システムに合わせるか、ライト/ダークモードを強制します。",
   "settings.audit_log_title": "監査ログ",
   "settings.auto_compact": "自動コンテキスト圧縮",
-  "settings.auto_compact_desc": "このワークスペースのOpenCode compaction.autoを制御します。変更後にエンジンをリロードしてください。",
+  "settings.auto_compact_desc": "コンテキストが上限に近づくと古いメッセージを自動で要約します。すべてのワークスペースの既定値です。変更後にエンジンを再読み込みしてください。",
   "settings.auto_update_desc": "アップデートを自動的にダウンロードします（インストール前に確認）。",
   "settings.auto_update_title": "自動アップデート",
   "settings.background_checks_desc": "OpenWorkは起動時に常にチェックします。また1日1回バックグラウンドでチェックします。",
@@ -752,4 +752,9 @@ export default {
   "settings.runtime_config_missing": "missing",
   "settings.runtime_config_redacted_content": "Redacted managed file",
   "settings.runtime_config_content_unavailable": "Managed runtime config content is unavailable.",
+  "intro.work": "OpenWorkは、働く場所",
+  "intro.chat": "OpenWorkは、話す場所",
+  "intro.play": "OpenWorkは、遊ぶ場所",
+  "intro.share": "OpenWorkは、分かち合う場所",
+  "intro.skip": "スキップ",
 } as const;

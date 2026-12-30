@@ -1,10 +1,14 @@
 type Rule = { whitelist?: string[]; blacklist?: string[] };
+type Model = { providerID: string; id: string };
 type ModelEditor = {
-  list(): readonly { providerID: string; id: string }[];
+  list(): readonly Model[];
   remove(provider: string, model: string): void;
 };
 type Context = {
-  options: { providers?: Record<string, Rule> };
+  options: { providers?: Record<string, Rule>; modelsWithoutTools?: Model[] };
+  session: {
+    hook(name: "context", callback: (event: { model: Model; tools: Record<string, unknown> }) => void): Promise<{ dispose(): Promise<void> }>;
+  };
   model: { transform(callback: (editor: ModelEditor) => void): Promise<{ dispose(): Promise<void> }> };
 };
 
@@ -20,6 +24,16 @@ export default {
         }
       }
     });
-    return () => registration.dispose();
+    const { modelsWithoutTools } = context.options;
+    if (!modelsWithoutTools?.length) return () => registration.dispose();
+
+    const requests = await context.session.hook("context", ({ model, tools }) => {
+      if (!modelsWithoutTools.some(item => item.providerID === model.providerID && item.id === model.id)) return;
+      for (const name of Object.keys(tools)) delete tools[name];
+    });
+    return async () => {
+      await requests.dispose();
+      await registration.dispose();
+    };
   },
 };

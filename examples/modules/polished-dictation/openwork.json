@@ -1,0 +1,16 @@
+{
+  "id": "polished-dictation",
+  "name": "Polished dictation",
+  "version": "1.0.0",
+  "reason": "Transcribe locally and send only the transcript for spelling and punctuation.",
+  "permissions": [
+    "speech.local",
+    "speech.correct"
+  ],
+  "actions": [],
+  "speech": {
+    "contract": "audio.transcribe@1",
+    "binding": "desk",
+    "correction": "proofreader"
+  }
+}

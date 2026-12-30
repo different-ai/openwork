@@ -594,10 +594,12 @@ async function verifyFormAction(action) {
   if (!element.isConnected) throw new Error("stale_element");
   return action.type === "fill_secret" || action.type === "fill_from" ? { verified: false } : { verified: false, control: registry.describe(element) };
 }
-async function captureObservation(webContents, viewport, hostCapture = undefined) {
+async function captureObservation(webContents, viewport, signal, hostCapture = undefined) {
+  signal.throwIfAborted();
   if (typeof webContents.captureObservation === "function") return webContents.captureObservation(viewport);
   const captured = await hostCapture?.(viewport);
   if (captured) return captured;
+  signal.throwIfAborted();
   const capture = await webContents.capturePage();
   return capture.resize({ width: viewport.width, height: viewport.height }).toPNG({ scaleFactor: 1 });
 }
@@ -699,6 +701,7 @@ async function attachFiles(contents, point, files, signal, waitMs, beforeShare =
     await cdp.sendCommand("Page.setInterceptFileChooserDialog", { enabled: true });
     signal.throwIfAborted();
     await cdp.sendCommand("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", clickCount: 1 });
+    signal.throwIfAborted();
     await cdp.sendCommand("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "left", clickCount: 1 });
     const chooser = await opened;
     signal.throwIfAborted();
@@ -767,6 +770,12 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
   allowed, enabled, changed, siteTools, runSiteTool, beforeInput = async (_tab) => {}, inFlight = (_tab, _since) => 0,
   prepare = async (_tab, _args) => {}, inputScale = (_tab) => 1, capture = (_tab, _viewport) => null,
   onTaskEnd = (_tab) => {},
+  sleepingTabsFor = (_sessionId) => [],
+  resumeLookup = async (_id, _forNavigation = false) => null,
+  pendingLookup = (_sessionId, _url) => null,
+  closeTemporaryTab = (_tab) => false,
+  canReuse = (_tab, _disposition) => false,
+  onTabCreated = (_tab, _disposition) => {},
   // A page receives files only after the person approves exactly these, in the chat.
   checkFiles = /** @type {(paths: string[]) => Promise<void>} */ (async () => { throw new Error("files_unavailable"); }),
   approveFiles = /** @type {(sessionId: string, request: { app: string, url: string, files: string[] }, signal: AbortSignal) => Promise<boolean | { allowed: boolean, code?: string, error?: string, revalidate?: (frameUrl?: string) => Promise<boolean> }>} */ (async (_sessionId, _request, _signal) => false),
@@ -809,6 +818,17 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
   const receipts = new Map();
   const controls = new Map();
   const pausedSessions = new Set();
+  // Only the trusted browser UI receives this handle. A new agent turn, a
+  // reconnect or an old menu selection cannot return private control.
+  const handoffs = new Map();
+  function handoffFor(tabId) { return handoffs.get(ownerOf(tabId)); }
+  function handoff(tabId) {
+    const owner = ownerOf(tabId);
+    if (!owner || !getTab(tabId)) return false;
+    handoffs.set(owner, {});
+    pause(tabId, "Private entry");
+    return true;
+  }
   const opening = new Map();
   const navigations = new Map();
   // Tabs a saved secret was typed into. The site may show it back on any later page of the tab, where no text
@@ -909,14 +929,27 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
     const state = stateFor(tabId); state.status = status; state.operation = operation;
     changed(tabId, { status, operation });
   }
-  async function resolve(sessionId, tabId, allowBlocked = false) {
+  async function resolve(sessionId, tabId, operation, signal, destination = undefined) {
     if (typeof sessionId !== "string" || !sessionId.trim()) fail("missing_session", "Browser control requires a requesting conversation.");
     const id = tabId || activeFor(sessionId);
-    const tab = id && getTab(id);
+    let tab = id && getTab(id);
+    if (tab?.restoringLookup && ownerOf(id) === sessionId) tab = await resumeLookup(id);
+    if (!tab && id && ownerOf(id) === sessionId && ["open", "observe", "extract", "site_tools", "navigate", "handoff", "pause"].includes(operation)) {
+      const saved = sleepingTabsFor(sessionId).find((item) => item.id === id);
+      if (saved) {
+        const navigating = operation === "navigate";
+        const url = navigating ? browserTaskUrl(destination).href : saved.url;
+        if (!await allowed(url)) fail("website_blocked", "Your organization does not allow this website.");
+        signal?.throwIfAborted();
+        if (!enabled() || ownerOf(id) !== sessionId) fail("tab_closed", "The browser tab is no longer available.");
+        tab = await resumeLookup(id, navigating);
+      }
+    }
+    if (tab?.suspending || tab?.restoringLookup) fail("busy", "The page is changing. Try again when it is ready.");
     if (!tab || tab.view.webContents.isDestroyed()) fail("tab_closed", "This conversation has no live browser tab. List tabs or open a website.");
     if (ownerOf(id) !== sessionId) fail("wrong_conversation", "That tab belongs to another conversation. Select one of this conversation's tabs.");
     const url = tab.view.webContents.getURL();
-    if (!allowBlocked && !await allowed(url)) fail("website_blocked", "Your organization does not allow this website.");
+    if (!["navigate", "pause", "handoff"].includes(operation) && !await allowed(url)) fail("website_blocked", "Your organization does not allow this website.");
     if (tab.view.webContents.isDestroyed() || url !== tab.view.webContents.getURL()) fail("page_changed", "The page changed while checking policy. Observe again.");
     return tab;
   }
@@ -940,20 +973,25 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
     state.controller?.abort(new BrowserTaskError("paused", "Browser control paused. It comes back when the user sends their next message."));
     publish(tabId, "paused", reason);
   }
-  function resume(tabId) {
+  function resume(tabId, handback = undefined) {
     const owner = ownerOf(tabId);
-    if (tabsFor(owner).some((item) => stateFor(item.tabId).controller)) return;
+    if (!owner || !pausedSessions.has(owner) || handoffs.get(owner) !== handback) return false;
+    if (handback && (!enabled() || !isVisible(tabId) || getTab(tabId)?.view.webContents.isDestroyed() !== false)) return false;
+    if (tabsFor(owner).some((item) => stateFor(item.tabId).controller)) return false;
+    handoffs.delete(owner);
     pausedSessions.delete(owner);
     for (const item of tabsFor(owner)) {
       if (navigations.has(item.tabId)) trackNavigation(owner, item);
       forget(stateFor(item.tabId)); publish(item.tabId, "idle");
     }
+    return true;
   }
   function invalidate(tabId, { closed = false, reason = undefined } = {}) {
     if (closed) {
       const owner = ownerOf(tabId);
       if (owner && !tabsFor(owner).some((tab) => tab.tabId !== tabId && !tab.view.webContents.isDestroyed())) {
         stopControl(owner, controls.get(owner), reason);
+        handoffs.delete(owner);
         pausedSessions.delete(owner);
       }
       navigations.get(tabId)?.lifetime.abort(); navigations.delete(tabId);
@@ -989,6 +1027,7 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
    * @param {{ mode?: string, limit?: number, includeText?: boolean, sessionId?: string }} [options] @param {Mask} [mask]
    */
   async function observe(tab, includeImage, signal, query = null, options = {}, mask = NO_SECRETS) {
+    signal.throwIfAborted();
     const state = stateFor(tab.tabId);
     const revision = tab.webMcpRevision;
     const url = tab.view.webContents.getURL();
@@ -997,12 +1036,14 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
     const limit = Number.isInteger(options.limit) && options.limit >= 1 && options.limit <= 500 ? options.limit : undefined;
     const page = cutObservation(mask, await isolated(tab.view.webContents, observePage, id, { mode, query: query ?? null, ...(limit ? { limit } : {}),
       ...(typeof options.includeText === "boolean" ? { includeText: options.includeText } : {}), reach: mask.span }), mode === "interactive");
+    signal.throwIfAborted();
     let image, digest;
     if (includeImage) {
       if (page.hasPaymentField) fail("payment_required", "This page shows payment card fields. The person completes them directly in the browser, then send your next message.");
       if (page.hasCredentialField) fail("credential_on_screen", "This page has a password or code field, or one was filled on it, so no image was taken. Work from its controls without an image.");
       if (secretTabs.has(tab.tabId)) fail("credential_on_screen", "A private value was entered in this tab and the site may show it back, so no image was taken. Work from the page's controls without an image.");
-      const png = await captureObservation(tab.view.webContents, page.viewport, (viewport) => capture(tab, viewport));
+      const png = await captureObservation(tab.view.webContents, page.viewport, signal, (viewport) => capture(tab, viewport));
+      signal.throwIfAborted();
       digest = imageDigest(png);
       image = { mimeType: "image/png", data: png.toString("base64"), width: page.viewport.width, height: page.viewport.height };
       captured.add(image);
@@ -1126,7 +1167,7 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
   }
   /**
    * @typedef {{ type?: string, ref?: string, text?: string, secretRef?: string, command?: string[], ask?: string, unlock?: { env: string, ask: string }, checked?: boolean, values?: string[], key?: string, modifiers?: string[], x?: number, y?: number, deltaY?: number, files?: string[] }} BrowserAction
-   * @param {{ sessionId?: string, operation?: string, args?: { tabId?: string, url?: string, provider?: string, includeImage?: boolean, mode?: string, limit?: number, includeText?: boolean,
+   * @param {{ sessionId?: string, operation?: string, args?: { tabId?: string, url?: string, provider?: string, disposition?: string, includeImage?: boolean, mode?: string, limit?: number, includeText?: boolean,
    *   query?: {role?: string, name?: string, text?: string, exact?: boolean}, observationId?: string, toolId?: string, input?: unknown, question?: string, maxChars?: number,
    *   action?: BrowserAction, actions?: BrowserAction[], request_id?: string } }} request
    * @param {{ signal?: AbortSignal, recovery?: boolean }} options @param {Mask} mask
@@ -1140,7 +1181,16 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
     try {
       if (typeof sessionId !== "string" || !sessionId.trim()) fail("missing_session", "Browser control requires a requesting conversation.");
       if (!enabled()) fail("browser_disabled", "Enable OpenWork Browser in Library, or ask your organization to allow browser control.");
-      if (operation === "tabs") return { ok: true, provider: "builtin", externalBrowsers: "unsupported", tabs: tabsFor(sessionId).map((item) => ({ tabId: item.tabId, url: safeUrl(item.view.webContents.getURL()), title: cutText(mask, item.view.webContents.getTitle(), 300), visible: isVisible(item.tabId), status: stateFor(item.tabId).status, operation: stateFor(item.tabId).operation })) };
+      if (handoffs.has(sessionId)) {
+        if (operation === "tabs") return { ok: true, provider: "builtin", externalBrowsers: "unsupported",
+          tabs: tabsFor(sessionId).map(({ tabId }) => ({ tabId, status: "paused" })) };
+        fail("paused", "Private entry is active. Only the person can return control in the browser.");
+      }
+      if (operation === "tabs") {
+        const live = tabsFor(sessionId).map((item) => ({ tabId: item.tabId, url: safeUrl(item.view.webContents.getURL()), title: cutText(mask, item.view.webContents.getTitle(), 300), visible: isVisible(item.tabId), status: stateFor(item.tabId).status, operation: stateFor(item.tabId).operation }));
+        const sleeping = sleepingTabsFor(sessionId).map((item) => ({ tabId: item.id, url: safeUrl(item.url), title: cutText(mask, item.label, 300), visible: false, status: "suspended", operation: null }));
+        return { ok: true, provider: "builtin", externalBrowsers: "unsupported", tabs: [...live, ...sleeping] };
+      }
       if (pausedSessions.has(sessionId)) fail("paused", "The user has browser control until they send their next message. End your turn and wait.");
       const control = controlFor(sessionId);
       controller = new AbortController();
@@ -1154,6 +1204,19 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
       for (const item of tabsFor(sessionId)) {
         if (!navigations.has(item.tabId)) trackNavigation(sessionId, item);
       }
+      const navigateTo = async (tab, navigationScope, url) => {
+        const validate = await authorizeNavigation(navigationScope, url.href);
+        validate();
+        forget(state); dispatched = true;
+        const stop = () => {
+          const revision = tab.webMcpRevision;
+          deferBrowserStop(tab.view.webContents, () => getTab(tab.tabId) === tab
+            && tab.webMcpRevision === revision && navigations.get(tab.tabId) === navigationScope);
+        };
+        requestSignal.addEventListener("abort", stop, { once: true });
+        try { await navigate(tab, url.href); requestSignal.throwIfAborted(); }
+        finally { requestSignal.removeEventListener("abort", stop); }
+      };
       if (operation === "open") {
         if (args.provider && !["builtin", "auto"].includes(args.provider)) fail("unsupported_browser", "External browser control is not connected. Use the built-in browser or open the requested external browser yourself.");
         const url = browserTaskUrl(args.url);
@@ -1164,17 +1227,38 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
         if (!enabled()) fail("browser_disabled", "Browser control was disabled while opening the page.");
         requestSignal.throwIfAborted();
         checkControl(sessionId, control);
-        const matches = tabsFor(sessionId).filter((item) => item.view.webContents.getURL() === url.href);
-        tab = args.tabId ? await Promise.race([resolve(sessionId, args.tabId), canceled]) : matches[0];
+        const tabs = tabsFor(sessionId);
+        if (args.tabId) tab = await Promise.race([resolve(sessionId, args.tabId, operation, requestSignal), canceled]);
+        else if (args.disposition !== "new") {
+          // A temporary lookup must never borrow a person's page, even at the same URL.
+          tab = tabs.find((item) => item.view.webContents.getURL() === url.href
+            && (args.disposition !== "temporary" || canReuse(item, args.disposition)));
+          if ((!tab || tab.restoringLookup) && args.disposition !== "temporary") {
+            const id = pendingLookup(sessionId, url.href) ?? sleepingTabsFor(sessionId).find((item) => item.url === url.href)?.id;
+            if (id) tab = await Promise.race([resolve(sessionId, id, operation, requestSignal), canceled]);
+          }
+        }
         requestSignal.throwIfAborted();
         checkControl(sessionId, control);
         if (pausedSessions.has(sessionId)) fail("paused", "The user has browser control until they send their next message. End your turn and wait.");
+        // Preserve exact matches and explicit targets. A host may lend the active
+        // working tab for successive pages, never a sibling conversation's tab.
         const opened = !tab;
-        if (!tab) {
+        const activeId = opened && args.disposition !== "new" && args.disposition !== "keep" ? activeFor(sessionId) : null;
+        const active = activeId && tabs.find((item) => item.tabId === activeId);
+        if (active && canReuse(active, args.disposition) && originOf(active.view.webContents.getURL()) === url.origin) {
+          tab = active;
+          state = stateFor(tab.tabId);
+          if (state.controller) fail("busy", "A browser operation is already running in this tab.");
+          state.controller = controller;
+          publish(tab.tabId, "running", "open");
+          await Promise.race([navigateTo(tab, trackNavigation(sessionId, tab, requestSignal), url), canceled]);
+        } else if (!tab) {
           tab = await Promise.race([
             openTab(url.href, sessionId, requestSignal, async (created) => {
               // Keep the tab's identity even if loading fails: the agent can inspect it, not open another blindly.
               tab = created;
+              onTabCreated(created, args.disposition);
               state = stateFor(created.tabId);
               state.controller = controller;
               publish(created.tabId, "running", "open");
@@ -1196,13 +1280,21 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
         publish(tab.tabId, "idle");
         return { ok: true, provider: "builtin", tabId: tab.tabId, url: safeUrl(tab.view.webContents.getURL()), visible: isVisible(tab.tabId), next: "observe", ...(page ? loaded(page) : {}) };
       }
-      tab = await Promise.race([resolve(sessionId, args.tabId, ["navigate", "pause", "handoff"].includes(operation)), canceled]);
+      tab = await Promise.race([resolve(sessionId, args.tabId, operation, requestSignal, args.url), canceled]);
       requestSignal.throwIfAborted();
       checkControl(sessionId, control);
       state = stateFor(tab.tabId);
-      if (operation === "pause" || operation === "handoff") { pause(tab.tabId, operation === "handoff" ? "Sign in or continue in the browser, then send your next message" : "Paused"); return { ok: true, status: "paused", tabId: tab.tabId, next: "user_resume" }; }
+      if (operation === "pause" || operation === "handoff") {
+        if (operation === "handoff") handoff(tab.tabId);
+        else pause(tab.tabId, "Paused");
+        return { ok: true, status: "paused", tabId: tab.tabId, next: "user_resume" };
+      }
       if (pausedSessions.has(sessionId) || state.status === "paused") fail("paused", "The user has browser control until they send their next message. End your turn and wait.");
       if (state.controller) fail("busy", "A browser operation is already running in this tab. Wait for its result; do not queue another action.");
+      if (operation === "close") {
+        if (!args.tabId || !closeTemporaryTab(tab)) fail("not_temporary", "Only an idle temporary tab opened in this turn can be closed.");
+        return { ok: true, tabId: tab.tabId, closed: true };
+      }
       state.controller = controller;
       const navigationScope = trackNavigation(sessionId, tab, requestSignal);
       const run = async () => {
@@ -1228,17 +1320,7 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
         }
         if (operation === "navigate") {
           const url = browserTaskUrl(args.url);
-          const validate = await authorizeNavigation(navigationScope, url.href);
-          validate();
-          forget(state); dispatched = true;
-          const stop = () => {
-            const revision = tab.webMcpRevision;
-            deferBrowserStop(tab.view.webContents, () => getTab(tab.tabId) === tab
-              && tab.webMcpRevision === revision && navigations.get(tab.tabId) === navigationScope);
-          };
-          requestSignal.addEventListener("abort", stop, { once: true });
-          try { await navigate(tab, url.href); requestSignal.throwIfAborted(); }
-          finally { requestSignal.removeEventListener("abort", stop); }
+          await navigateTo(tab, navigationScope, url);
           const page = loadSettleMs ? await settleLoad(tab, requestSignal, loadSettleMs, recovery) : null;
           return { ok: true, tabId: tab.tabId, dispatched: true, outcome: "navigation_finished", url: safeUrl(tab.view.webContents.getURL()), next: "observe", ...(page ? loaded(page) : {}) };
         }
@@ -1411,7 +1493,7 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
         }
         if (!await allowed(observed.url) || state.observations.get(observed.id) !== observed || observed.revision !== tab.webMcpRevision || observed.url !== tab.view.webContents.getURL()) fail("page_changed", "The page changed or access was blocked while preparing the action. Observe again.");
         requestSignal.throwIfAborted();
-        if (actions[0].type === "click" && !actions[0].ref && imageDigest(await captureObservation(tab.view.webContents, observed.viewport, (viewport) => capture(tab, viewport))) !== observed.digest) fail("stale_observation", "The image changed. Observe again before choosing coordinates.");
+        if (actions[0].type === "click" && !actions[0].ref && imageDigest(await captureObservation(tab.view.webContents, observed.viewport, requestSignal, (viewport) => capture(tab, viewport))) !== observed.digest) fail("stale_observation", "The image changed. Observe again before choosing coordinates.");
         if (actions.some((action) => ["fill", "fill_secret", "fill_from", "select", "reveal"].includes(action.type))) {
           // DOM-backed form edits must release the same native input lease as
           // keyboard and pointer events on the shared cloud desktop.
@@ -1691,6 +1773,7 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
           if (sent) observed.sent.add(sent);
           const since = Date.now();
           if (["click", "key", "scroll"].includes(action.type)) await isolated(contents, readSettle, true).catch(() => null);
+          requestSignal.throwIfAborted();
           if (action.type === "key" && leftConfirmedSite()) {
             if (!steps.length) fail("page_changed", LEFT_SITE);
             interrupted = "page_changed";
@@ -1698,6 +1781,7 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
           }
           if (action.type === "fill" || action.type === "select") {
             const prepared = await isolated(contents, applyFormAction, action);
+            requestSignal.throwIfAborted();
             if (action.type === "fill" && !prepared.inserted) {
               if (leftConfirmedSite()) {
                 if (!steps.length) fail("page_changed", LEFT_SITE);
@@ -1867,5 +1951,5 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
     const { image, ...rest } = result;
     return { ...mask.redact(rest), image };
   }
-  return { request, pause, resume, invalidate, stateFor, navigationGuard, inheritNavigation, manualNavigation };
+  return { request, pause, handoff, handoffFor, resume, invalidate, stateFor, navigationGuard, inheritNavigation, manualNavigation };
 }

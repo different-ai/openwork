@@ -201,3 +201,10 @@ test("uploading images blocks sending; disabled composers swallow image paste wi
     expect(sent).toBe(false);
   } finally { await ui.close(); }
 });
+
+test("opening a standing chat focuses its editor before selecting any starter", async () => {
+  const ui = await render({ focusRequest: 0 });
+  try {
+    expect(document.activeElement === ui.container.querySelector("[data-composer-editor]")).toBe(true);
+  } finally { await ui.close(); }
+});

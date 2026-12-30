@@ -7,8 +7,9 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createManagedOpencodeV2Server, type ManagedOpencodeV2Server } from "../src/managed-opencode-v2.js";
 import constants from "../../../constants.json" with { type: "json" };
+import { mapRuntimeMcpToV2 } from "../src/engine-v2-preview.js";
 import { installOpencodeV2Binary } from "../src/opencode-v2-binary.js";
-import { RESOURCE_URI, startAppServer } from "./fixtures/workspace-mcp-app.js";
+import { artifactResult, boardCall, boardContent, boardLaunch, RESOURCE_URI, startAppServer } from "./fixtures/workspace-mcp-app.js";
 
 const chatRequest = z.object({
   model: z.string(), messages: z.array(z.object({ role: z.string() })),
@@ -18,6 +19,7 @@ const messagePage = z.object({ data: z.array(z.object({
   finish: z.string().optional(),
   content: z.array(z.object({ id: z.string().optional(), name: z.string().optional(), state: z.object({
     status: z.string(),
+    content: z.unknown().optional(),
     metadata: z.record(z.string(), z.unknown()).optional(),
   }).optional() })).optional(),
 })) });
@@ -37,10 +39,16 @@ test("native workspace and Cloud calls keep their own Apps and results and repor
       { index: 1, id: "call_plain", type: "function", function: { name: "execute", arguments: JSON.stringify({ code: "return await tools.board.list_items({});" }) } },
       { index: 2, id: "call_direct", type: "function", function: { name: "direct_board_open_app", arguments: "{}" } },
       { index: 3, id: "call_cloud", type: "function", function: { name: "execute", arguments: JSON.stringify({
-        code: 'const cloud = tools["openwork-cloud"]; await cloud.open_app({}); await cloud.create_app({}); await cloud.connection_status({}); try { await cloud.update_app({}); } catch {} return "done";',
+        code: 'const cloud = tools["openwork-cloud"]; await cloud.open_app({}); await cloud.create_app({}); await cloud.connection_status({}); await cloud.execute_capability({}); try { await cloud.update_app({}); } catch {} return "done";',
       }) } },
       { index: 4, id: "call_failing", type: "function", function: { name: "execute", arguments: JSON.stringify({
         code: 'await tools.board.list_items({}); throw new Error("Script stopped");',
+      }) } },
+      { index: 5, id: "call_connector", type: "function", function: { name: "execute", arguments: JSON.stringify({
+        code: `const cloud = tools["openwork-cloud"];
+          const data = await cloud.execute_capability(${JSON.stringify(boardCall)});
+          const text = await cloud.execute_capability({name: "${boardCall.name}"});
+          return data.count + text.count;`,
       }) } },
     ] } : { role: "assistant", content: "Board ready" };
     const frame = (value: unknown, finish: string | null) => 'data: ' + JSON.stringify({ id: "fixture", object: "chat.completion.chunk",
@@ -59,7 +67,7 @@ test("native workspace and Cloud calls keep their own Apps and results and repor
       process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR = plugins;
     }
     await mkdir(directory);
-    await writeFile(join(directory, "opencode.json"), JSON.stringify({ mcp: { "openwork-cloud": { type: "remote", url: cloud.url }, board: { type: "remote", url: app.url }, direct_board: { type: "remote", url: app.url, codemode: false } } }));
+    await writeFile(join(directory, "opencode.json"), JSON.stringify({ mcp: { "openwork-cloud": mapRuntimeMcpToV2({ type: "remote", url: cloud.url }, "openwork-cloud"), board: { type: "remote", url: app.url }, direct_board: { type: "remote", url: app.url, codemode: false } } }));
     const home = join(root, "home");
     await mkdir(home);
     engine = await createManagedOpencodeV2Server({ bin: binary, rootDir: join(root, "engine"),
@@ -90,11 +98,26 @@ test("native workspace and Cloud calls keep their own Apps and results and repor
       .toEqual([{ tool: "board_open_app", status: "completed", input: {}, output: result }]);
     expect(parts.find(part => part.name === "direct_board_open_app")?.state?.metadata?.openworkMcpResult).toEqual(result);
     const cloudRun = parts.find(part => part.id === "call_cloud")?.state?.metadata;
-    expect(cloud.methods.filter(method => method === "tools/call")).toHaveLength(4);
+    expect(cloud.methods.filter(method => method === "tools/call")).toHaveLength(7);
+    const step = parts.find(part => part.id === "call_connector")?.state;
+    expect(step?.content).toEqual([{ type: "text", text: "5" }]);
+    const connector = step?.metadata;
+    expect(connector?.openworkMcpResults).toEqual([{
+      tool: "openwork-cloud_execute_capability", status: "completed", input: boardCall,
+      output: { content: boardContent, structuredContent: { count: 3 }, _meta: { "openwork/mcpApp": boardLaunch } },
+    }, {
+      tool: "openwork-cloud_execute_capability", status: "completed", input: { name: boardCall.name },
+      output: { content: [{ type: "text", text: '{"count":2}' }], _meta: { "openwork/mcpApp": { ...boardLaunch, arguments: {} } } },
+    }]);
+    expect(connector?.openworkToolDetails).toMatchObject([
+      { status: "completed", output: { count: 3 } },
+      { status: "completed", output: { count: 2 } },
+    ]);
     expect(cloudRun?.openworkMcpResults).toEqual([
       { tool: "openwork-cloud_open_app", status: "completed", input: {}, output: result },
       { tool: "openwork-cloud_create_app", status: "completed", input: {}, output: { launch: { toolName: "open_app", resourceUri: RESOURCE_URI } } },
       { tool: "openwork-cloud_connection_status", status: "completed", input: {}, output: { connectionId: "fixture", state: "needs_connection" } },
+      { tool: "openwork-cloud_execute_capability", status: "completed", input: {}, output: artifactResult("execute_capability") },
       { tool: "openwork-cloud_update_app", status: "error", input: {}, error: expect.stringContaining("Revision unavailable") },
     ]);
     expect(parts.find(part => part.id === "call_board")?.state?.metadata?.openworkToolDetails).toMatchObject([

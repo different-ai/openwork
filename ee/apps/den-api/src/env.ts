@@ -475,11 +475,13 @@ export const env = {
   headlessRunnerCallbackToken,
   agentEvaluationApiKey: optionalString(parsed.DEN_AGENT_EVALUATION_API_KEY),
   gatewayKey: optionalString(parsed.DEN_GATEWAY_KEY),
+  gatewaySharedAwsRoles: optionalString(parsed.DEN_GATEWAY_SHARED_AWS_ROLES),
   gatewayOrigin: normalizeOptionalHttpsOrigin("DEN_GATEWAY_ORIGIN", parsed.DEN_GATEWAY_ORIGIN),
   planGatingEnabled,
   generatedArtifactViewsEnabled,
   appMcpServersEnabled,
   artifactStorage,
+  extensionBindingsFile: optionalString(parsed.DEN_EXTENSION_BINDINGS_FILE),
   scimMaintenanceIntervalMs: Number(parsed.SCIM_MAINTENANCE_INTERVAL_MS ?? "300000"),
   lifecycleEmails: {
     enabled: parsed.LIFECYCLE_EMAILS_ENABLED?.trim() === "1",

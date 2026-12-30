@@ -47,7 +47,6 @@ const reservedConnectionQuestionItemSchema = z.object({
   header: z.literal("Connection"),
   options: z.tuple([z.object({ label: z.literal("Authenticate") }), z.object({ label: z.literal("Skip") })]),
   multiple: z.literal(false),
-  custom: z.literal(false).optional(),
 })
 const questionItemsSchema = z.object({ questions: z.array(z.unknown()) })
 
@@ -190,7 +189,7 @@ export function hasFreshMcpAuthorization(
   return connection?.connectedForMe === true
     && typeof connection.connectedAt === "string"
     && connection.connectedAt.length > 0
-    && connection.connectedAt !== previousConnectedAt
+    && (!previousConnectedAt || connection.connectedAt > previousConnectedAt)
 }
 
 export async function waitForFreshMcpAuthorization(input: {

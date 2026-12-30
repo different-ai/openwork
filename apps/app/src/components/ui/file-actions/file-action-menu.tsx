@@ -3,7 +3,7 @@ import { useId, useState, type ComponentProps, type ReactNode } from "react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
 import { fileActionIntent } from "./build-file-actions";
-import type { FileActionAppOption, FileActionController, FileActionDescriptor, FileActionTarget } from "./types";
+import type { FileActionAppOption, FileActionController, FileActionDescriptor, FileActionId, FileActionTarget } from "./types";
 
 type OpenWithCache = Map<string, { promise: Promise<readonly FileActionAppOption[]>; apps?: readonly FileActionAppOption[] }>;
 
@@ -43,7 +43,14 @@ function OpenWithItems({ controller, target, nativePath, menuInstanceId, cache }
   ));
 }
 
-function FileActionItem({ action, controller, target, menuInstanceId, cache, menuOpen, collisionBoundary, collisionPadding }: {
+export type FileActionPresentation = (id: FileActionId, label: string, native: (label: string, icon?: ReactNode) => ReactNode) => ReactNode;
+
+export function NoFileActionIcon() {
+  return null;
+}
+
+function FileActionItem({ action, controller, target, menuInstanceId, cache, menuOpen, collisionBoundary, collisionPadding, present }: {
+  present?: FileActionPresentation;
   action: Extract<FileActionDescriptor, { type: "item" }>;
   controller: FileActionController;
   target: FileActionTarget;
@@ -54,38 +61,45 @@ function FileActionItem({ action, controller, target, menuInstanceId, cache, men
   const descriptionId = useId();
   const description = action.disabledReason ?? action.hint;
   const label = t(action.label);
-  const itemProps = { disabled: Boolean(action.disabledReason), "aria-label": label, "aria-describedby": description ? descriptionId : undefined };
-  const contents = (
-    <span className="flex min-w-0 flex-col items-start">
-      <span>{label}</span>
-      {description ? <span id={descriptionId} className="text-xs font-normal text-muted-foreground">{t(description)}</span> : null}
-    </span>
-  );
-  if (action.id === "open-with") {
-    return (
-      <DropdownMenuSub>
-        <DropdownMenuSubTrigger {...itemProps}>{contents}</DropdownMenuSubTrigger>
-        {action.nativePath && !action.disabledReason ? (
-          <DropdownMenuSubContent className="w-auto min-w-52 max-w-80" collisionBoundary={collisionBoundary} collisionPadding={collisionPadding}>
-            {menuOpen ? <OpenWithItems controller={controller} target={target} nativePath={action.nativePath} menuInstanceId={menuInstanceId} cache={cache} /> : null}
-          </DropdownMenuSubContent>
-        ) : null}
-      </DropdownMenuSub>
+  const native = (label: string, icon?: ReactNode) => {
+    const itemProps = { disabled: Boolean(action.disabledReason), "aria-label": label, "aria-describedby": description ? descriptionId : undefined };
+    const contents = (
+      <>
+        {icon}
+        <span className="flex min-w-0 flex-col items-start">
+          <span>{label}</span>
+          {description ? <span id={descriptionId} className="text-xs font-normal text-muted-foreground">{t(description)}</span> : null}
+        </span>
+      </>
     );
-  }
-  const intent = fileActionIntent(action.id);
-  return <DropdownMenuItem {...itemProps} onClick={() => void controller.execute(target, intent)}>{contents}</DropdownMenuItem>;
+    if (action.id === "open-with") {
+      return (
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger {...itemProps}>{contents}</DropdownMenuSubTrigger>
+          {action.nativePath && !action.disabledReason ? (
+            <DropdownMenuSubContent className="w-auto min-w-52 max-w-80" collisionBoundary={collisionBoundary} collisionPadding={collisionPadding}>
+              {menuOpen ? <OpenWithItems controller={controller} target={target} nativePath={action.nativePath} menuInstanceId={menuInstanceId} cache={cache} /> : null}
+            </DropdownMenuSubContent>
+          ) : null}
+        </DropdownMenuSub>
+      );
+    }
+    const intent = fileActionIntent(action.id);
+    return <DropdownMenuItem {...itemProps} onClick={() => void controller.execute(target, intent)}>{contents}</DropdownMenuItem>;
+  };
+  return present ? present(action.id, label, native) : native(label);
 }
 
 type FileActionMenuProps = Omit<ComponentProps<typeof DropdownMenu>, "children"> & {
   trigger?: ReactNode;
+  present?: FileActionPresentation;
   actions: readonly FileActionDescriptor[];
   controller: FileActionController;
   target: FileActionTarget;
   contentProps?: Omit<ComponentProps<typeof DropdownMenuContent>, "children" | "className">;
 };
 
-export function FileActionMenu({ trigger, actions, controller, target, contentProps, open, defaultOpen, onOpenChange, ...rootProps }: FileActionMenuProps) {
+export function FileActionMenu({ trigger, actions, present, controller, target, contentProps, open, defaultOpen, onOpenChange, ...rootProps }: FileActionMenuProps) {
   const id = useId();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen ?? false);
   const isOpen = open ?? uncontrolledOpen;
@@ -103,7 +117,7 @@ export function FileActionMenu({ trigger, actions, controller, target, contentPr
       <DropdownMenuContent {...contentProps} className="w-auto min-w-52 max-w-80">
         {actions.map((action) => action.type === "separator"
           ? <DropdownMenuSeparator key={action.before} />
-          : <FileActionItem key={action.id} action={action} controller={controller} target={target} menuInstanceId={`${id}:${instance.count}`} cache={instance.cache} menuOpen={isOpen} collisionBoundary={collisionBoundary} collisionPadding={collisionPadding} />)}
+          : <FileActionItem key={action.id} present={present} action={action} controller={controller} target={target} menuInstanceId={`${id}:${instance.count}`} cache={instance.cache} menuOpen={isOpen} collisionBoundary={collisionBoundary} collisionPadding={collisionPadding} />)}
       </DropdownMenuContent>
     </DropdownMenu>
   );

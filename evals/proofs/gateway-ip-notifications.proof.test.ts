@@ -1,11 +1,9 @@
 import { expect } from "vitest";
 import { spec } from "@openwork/testkit";
-import { enableOrganizationCapabilities } from "../worlds/organization-capabilities.ts";
 
 const path = "/v1/org/gateway-ip-notifications";
 const test = spec.world(async seed => {
   const den = await seed.den({ env: { DEN_DEPLOYMENT: "cloud" }, org: { name: "Demo network", admin: { name: "Demo owner" }, members: { teammate: { name: "Team member" } } } });
-  await enableOrganizationCapabilities(seed, den.admin, { gatewayIpNotifications: true });
   const web = await seed.web({ den, signedInAs: den.admin, startPath: "/dashboard/org-settings", headless: true, viewport: { width: 1280, height: 960 } });
   return { web, den };
 }, { needs: { placement: "local" }, resources: { surfaces: ["web"], services: ["den"] }, timeout: 420_000 });

@@ -1,0 +1,23 @@
+{
+  "id": "rewrite-selection",
+  "name": "Rewrite selection",
+  "version": "1.0.0",
+  "reason": "Preview sentence case for one selection and review the change before replacing it.",
+  "permissions": [
+    "composer.rewrite"
+  ],
+  "actions": [
+    {
+      "id": "sentence-case",
+      "kind": "local",
+      "title": "Sentence case",
+      "input": "text",
+      "code": "return input.text.slice(0, 1).toUpperCase() + input.text.slice(1).toLowerCase()"
+    }
+  ],
+  "surfaces": {
+    "composer": {
+      "rewrite": "sentence-case"
+    }
+  }
+}

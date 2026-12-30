@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server"
 import { z } from "zod"
-import { createExternalMcpLifecycleDeadline } from "../capability-sources/external-mcp-client.js"
+import { createExternalMcpLifecycleDeadline } from "../capability-sources/external-mcp-lifecycle.js"
 import { isToolDisabled } from "../capability-sources/external-mcp-tool-policy.js"
 import { personalAgentPeople, personOrUnknown } from "../personal-agents/access.js"
 import { listNativeProviderUsableEntries } from "../capability-sources/native-provider-connections.js"

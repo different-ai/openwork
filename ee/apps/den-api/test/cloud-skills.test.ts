@@ -49,6 +49,17 @@ test("lists authorized skills without reading or exposing source, and filters by
   assert.deepEqual(await (await handle(actor, call({ action: "list", query: "missing" }))).json(), { skills: [] })
 })
 
+test("resolves only the exact authorized Library skill ID for an update approval", async () => {
+  const id = `cob_${suffix}`
+  const target = { ...skill, capability: `plugin:plugin-a:${id}` }
+  const misleading = { ...skill, description: id }
+  const lookup = () => call({ action: "list", query: id })
+  const handle = createCloudChatSkills({ ...deps, marketplaceSkills: async () => [misleading, target] })
+  assert.deepEqual(await (await handle(actor, lookup())).json(), { skills: [{ ...summary(target), title: target.title }] })
+  const unavailable = createCloudChatSkills({ ...deps, marketplaceSkills: async () => [misleading] })
+  assert.deepEqual(await (await unavailable(actor, lookup())).json(), { skills: [] })
+})
+
 test("the Cloud skill service lists and reads the built-in artifact skill with saved-data guidance", async (t) => {
   const modules = {
     "env": { env: { appMcpServersEnabled: true } },

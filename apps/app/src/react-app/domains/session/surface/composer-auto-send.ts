@@ -1,8 +1,10 @@
+import type { PersistentTurn } from "@/app/types";
 import { snapshotComposerSessionState, type ComposerSessionState } from "./composer-state-store";
 
 export type ComposerAutoSendPayload = {
   scopeKey: string;
   bindingRevision?: string;
+  persistent?: PersistentTurn;
   composer: ComposerSessionState;
 };
 
@@ -17,7 +19,14 @@ export function composerAutoSendScopeKey(input: {
 
 const pendingLegacyAutoSendSessionIds = new Set<string>();
 const pendingScopedAutoSends = new Map<string, Map<string, ComposerAutoSendPayload>>();
+const autoSendMarkedAt = new Map<string, number>();
 const autoSendListenersBySession = new Map<string, Set<() => void>>();
+
+const markKey = (sessionId: string, scopeKey?: string) => JSON.stringify([sessionId, scopeKey ?? null]);
+
+export function composerAutoSendMarkedAt(sessionId: string, scopeKey?: string): number | null {
+  return autoSendMarkedAt.get(markKey(sessionId.trim(), scopeKey)) ?? null;
+}
 
 function notifyComposerAutoSend(sessionId: string) {
   for (const listener of autoSendListenersBySession.get(sessionId) ?? []) listener();
@@ -42,6 +51,7 @@ export function subscribeComposerAutoSend(sessionId: string, listener: () => voi
 export function markComposerAutoSend(sessionId: string, payload?: ComposerAutoSendPayload) {
   const id = sessionId.trim();
   if (!id) return;
+  autoSendMarkedAt.set(markKey(id, payload?.scopeKey), Date.now());
   if (!payload) {
     pendingLegacyAutoSendSessionIds.add(id);
     notifyComposerAutoSend(id);
@@ -65,6 +75,7 @@ export function consumeComposerAutoSend(sessionId: string, scopeKey?: string): b
     if (!scoped?.delete(scopeKey)) return false;
     if (scoped.size === 0) pendingScopedAutoSends.delete(id);
   }
+  autoSendMarkedAt.delete(markKey(id, scopeKey));
   notifyComposerAutoSend(id);
   return true;
 }

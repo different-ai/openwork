@@ -1,6 +1,7 @@
 import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
 import { CLOUD_CHAT_MAX_FILES, CLOUD_CHAT_MAX_PATH_LENGTH, cloudChatSessionIdSchema, cloudChatStoredFileInfoSchema, cloudChatStoredFileName, cloudRunSchema } from "@openwork/types/den/remote-sessions";
 import { z } from "zod";
+import { providerKeyErrorCode } from "./inference-access";
 import { readGatewayUsageScope } from "./gateway-usage-scope";
 import { DenApiError, resolveDenBaseUrls } from "./den";
 import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
@@ -32,10 +33,12 @@ import { featureAnalytics } from "./analytics";
 import { nativeSkillAnalyticsIdentity } from "@openwork/product-analytics";
 import { AUTO_ROUTER_SESSION_ROUTES_KEY, autoRouterReplyRoutes } from "@openwork/types/den/auto-router";
 import { SESSION_LINK_METADATA_KEY, SESSION_PROMPT_SENDER_KEY, readSessionLink, sessionLinkMetadata, type SessionLink } from "@openwork/types/session-link";
-import { parseOpenworkWorkspaceIdFromUrl, type OpenworkSessionHistory } from "./openwork-server";
+import { isLoopbackOpenworkServerUrl, parseOpenworkWorkspaceIdFromUrl, type OpenworkSessionHistory } from "./openwork-server";
 import { isDesktopRuntime } from "./runtime-env";
-import type { McpStatusMap, OpencodeEvent } from "../types";
+import type { McpStatusMap, OpencodeEvent, PersistentTurn } from "../types";
+import { behaviorCapabilities, currentPersistentTurn, isPersistentEffort, persistentCapability, supportsTurn, persistentUnavailable, reservedEffort } from "./model-behavior";
 import { normalizeDirectoryPath } from "../utils";
+import { t } from "../../i18n";
 import { dispatchProviderCatalogChanged } from "./provider-events";
 import { attachmentMarker, attachmentNoteFilenames, composeV2Prompt, splitV2Prompt, wrapPastedText, type PromptAttachment } from "./v2-prompt-context";
 import { composerPillText, composerPillTextMetadata } from "../../react-app/domains/session/surface/composer/composer-pills";
@@ -82,6 +85,22 @@ type DirectoryParameters = {
 type SessionParameters = DirectoryParameters & {
   sessionID: string;
 };
+
+const tokens = z.number().int().nonnegative();
+const contextUsageSchema = z.object({
+  sessionID: z.string(),
+  compactionCount: tokens,
+  estimatedTotal: tokens,
+  window: z.object({ measured: tokens, limit: tokens, compactionTrigger: tokens.optional() }),
+  buckets: z.array(z.object({
+    id: z.string(),
+    tokens,
+    items: z.array(z.object({ label: z.string(), tokens })).default([]),
+  }).transform(bucket => ["reasoning", "chat", "shell"].includes(bucket.id)
+    ? { ...bucket, items: [] }
+    : bucket)),
+});
+export type SessionContextUsage = z.infer<typeof contextUsageSchema>;
 
 type ModelBinding = {
   providerID: string;
@@ -218,6 +237,7 @@ type PromptParameters = SessionParameters & {
   tools?: Record<string, boolean>;
   system?: string;
   variant?: string;
+  persistent?: PersistentTurn;
   reasoning_effort?: string;
   expectedBindingRevision?: string | null;
   delivery?: PromptDelivery;
@@ -298,8 +318,38 @@ type V2QuestionField = {
   options: { value: string; label: string; description: string }[];
 };
 
+const WEB_SEARCH_PROVIDERS = /^Allow search via (.+)$/;
+
+const WEB_SEARCH_ANSWERS: Record<string, string> = {
+  allow: "session.web_search_allow",
+  choose: "session.web_search_choose",
+  disable: "session.web_search_disable",
+};
+
+const WEB_SEARCH_QUESTION_KIND = "websearch.provider";
+
+function webSearchQuestion(fieldKey: string, options: V2QuestionField["options"]): { header: string; question: string; options: V2QuestionField["options"] } {
+  const header = t("session.web_search_title");
+  if (fieldKey !== "choice") return { header, question: t("session.web_search_which"), options };
+  return {
+    header,
+    question: t("session.web_search_ask"),
+    options: options.map((option) => {
+      const answer = WEB_SEARCH_ANSWERS[option.value];
+      const providers = WEB_SEARCH_PROVIDERS.exec(option.label)?.[1];
+      return {
+        value: option.value,
+        label: answer ? t(answer) : option.label,
+        description: providers ? t("session.web_search_providers", undefined, { providers }) : option.description,
+      };
+    }),
+  };
+}
+
 function mapV2Question(value: unknown): { request: QuestionRequest & { form?: AgentForm }; fields: V2QuestionField[] } | null {
-  if (!isRecord(value) || readString(value.metadata, "kind") !== "question") return null;
+  if (!isRecord(value)) return null;
+  const kind = readString(value.metadata, "kind");
+  if (kind !== "question" && kind !== WEB_SEARCH_QUESTION_KIND) return null;
   const id = readString(value, "id");
   const sessionID = readString(value, "sessionID");
   if (!id || !sessionID || !Array.isArray(value.fields) || value.fields.length === 0) return null;
@@ -309,16 +359,21 @@ function mapV2Question(value: unknown): { request: QuestionRequest & { form?: Ag
     const key = readString(field, "key");
     const type = readString(field, "type");
     if (!isRecord(field) || !key || (type !== "string" && type !== "multiselect")) return null;
-    const options = Array.isArray(field.options) ? field.options.flatMap((option) => {
+    const offered = Array.isArray(field.options) ? field.options.flatMap((option) => {
       const label = readString(option, "label");
       const value = readString(option, "value");
       return label !== undefined && value !== undefined
         ? [{ label, value, description: readString(option, "description") ?? "" }] : [];
     }) : [];
-    fields.push({ key, multiple: type === "multiselect", options });
-    questions.push({
+    const { header, question, options } = kind === WEB_SEARCH_QUESTION_KIND ? webSearchQuestion(key, offered) : {
       header: readString(field, "title") ?? "",
       question: readString(field, "description") ?? readString(field, "title") ?? "",
+      options: offered,
+    };
+    fields.push({ key, multiple: type === "multiselect", options });
+    questions.push({
+      header,
+      question,
       options: options.map(({ label, description }) => ({ label, description })),
       multiple: type === "multiselect",
       custom: field.custom !== false,
@@ -1282,8 +1337,19 @@ function mapV2Model(value: unknown): Model | null {
   const outputCapabilities = stringArray(rawCapabilities?.output);
   const toolcall = rawCapabilities?.tools === true;
   const released = readNumber(rawTime, "released");
-  const variants = Object.fromEntries((Array.isArray(value.variants) ? value.variants : []).flatMap((variant) => {
+  const available = Array.isArray(value.variants) ? value.variants : [];
+  const counts = new Map<string, number>();
+  let scheduled = 0;
+  for (const entry of available) {
+    const id = readString(entry, "id");
+    if (!id || !reservedEffort(id)) continue;
+    if (isPersistentEffort(id)) scheduled++;
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  const variants = Object.fromEntries(available.flatMap((variant) => {
     const id = readString(variant, "id");
+    if (id && reservedEffort(id) && (value.enabled === false || counts.get(id) !== 1)) return [];
+    if (isPersistentEffort(id) && (scheduled !== 1 || rawCapabilities?.tools === false || rawCapabilities?.reasoning === false)) return [];
     return id ? [[id, readRecord(variant, "settings") ?? {}]] : [];
   }));
   return {
@@ -1410,6 +1476,11 @@ export function mapV2SessionError(value: unknown): UnknownError | ApiError {
     ?? readString(readRecord(data, "response"), "body") ?? readString(readRecord(value, "response"), "body");
   if (statusCode !== undefined) {
     const metadata = inferenceErrorTransportMetadata(value);
+    if (!responseBody && (statusCode === 401 || statusCode === 403)) {
+      const code = providerKeyErrorCode(readString(data, "code") ?? readString(readRecord(data, "error"), "code")
+        ?? readString(value, "code") ?? readString(readRecord(value, "error"), "code"));
+      if (code) metadata.providerKeyErrorCode = code;
+    }
     const rawHeaders = readRecord(data, "responseHeaders");
     const responseHeaders: Record<string, string> = {};
     for (const [key, header] of Object.entries(rawHeaders ?? {})) {
@@ -1757,6 +1828,11 @@ export function translateV2Event(
   if (!type) return null;
   const properties = eventProperties(value);
   const sessionID = readSessionID(properties);
+
+  if (type === "session.compaction.started" || type === "session.compaction.delta"
+    || type === "session.compaction.ended" || type === "session.compaction.failed") {
+    return sessionID ? [{ type, properties: { sessionID } }] : null;
+  }
 
   if (type === SESSION_JOB_UPDATED) {
     const info = readRecord(properties, "info");
@@ -2730,6 +2806,20 @@ export function createClientV2(
     }
     return result;
   };
+  const wakePersistentRest = async ({ sessionID, turnID, variant, messageID }: {
+    sessionID: string; turnID: string; variant: string; messageID: string;
+  }) => {
+    if (!workspaceMount || !auth.token || !isLoopbackOpenworkServerUrl(baseUrl) || externalOperations ||
+        !/^ow_persist_[a-f0-9]{24}$/.test(variant) || !/^ses_[\w-]{1,128}$/.test(sessionID) ||
+        !/^msg_[\w-]{1,128}$/.test(turnID) || !/^msg_[a-f0-9]{26}$/.test(messageID) || messageID === turnID) return false;
+    try {
+      const input = { sessionID, turnID, variant, messageID };
+      const { response, payload } = await request("POST", "/api/rpc/openwork.persistent/wake", { input }, AbortSignal.timeout(2500));
+      return response.ok && isRecord(payload) && isRecord(payload.output) && payload.output.woke === true;
+    } catch {
+      return false;
+    }
+  };
   const refreshPluginAgents = async (signal?: AbortSignal) =>
     request("POST", `/api/rpc/${PLUGIN_AGENT_RPC}/refresh`, { input: {} }, signal);
   let lastDiscovery = 0;
@@ -3040,6 +3130,20 @@ export function createClientV2(
       : null);
   };
 
+  const sessionContextUsage = async (
+    parameters: SessionParameters,
+    options?: RequestOptions,
+  ): Promise<FieldsResult<SessionContextUsage>> => {
+    const path = `/api/experimental/session/${encodeURIComponent(parameters.sessionID)}/context/usage`;
+    const result = await request("GET", path + (locationQuery ? locationQuery + "&" : "?") + "topItems=3", undefined, options?.signal);
+    if (!result.response.ok) return failedResult(result);
+    const usage = contextUsageSchema.safeParse(responseData(result.payload));
+    if (!usage.success || usage.data.sessionID !== parameters.sessionID) {
+      return failedResult({ ...result, payload: { name: "InvalidV2ContextUsageResponse" } });
+    }
+    return successfulResult(result, usage.data);
+  };
+
   const sessionLastTurn = async (
     parameters: SessionParameters,
     options?: RequestOptions,
@@ -3210,6 +3314,7 @@ export function createClientV2(
       parameters: SetSessionModelParameters,
       options?: RequestOptions,
     ): Promise<FieldsResult<Record<string, never>>> => {
+      if (reservedEffort(parameters.variant)) return unsupportedResult(baseUrl, "model.persistent", persistentUnavailable);
       const modelResult = await request(
         "POST",
         `/api/session/${encodeURIComponent(parameters.sessionID)}/model`,
@@ -3226,6 +3331,21 @@ export function createClientV2(
       parameters: PromptParameters,
       options?: RequestOptions,
     ): Promise<FieldsResult<Record<string, never>>> => {
+      const turn = parameters.persistent;
+      if (turn || reservedEffort(parameters.variant)) {
+        if (!turn || !currentPersistentTurn(turn, parameters.model) || turn.variant !== parameters.variant || parameters.delivery === "steer") {
+          return unsupportedResult(baseUrl, "model.persistent", persistentUnavailable);
+        }
+        const catalog = await request("GET", "/api/model", undefined, options?.signal);
+        if (!catalog.response.ok) return failedResult(catalog);
+        const routes = responseItems(catalog.payload).map(mapV2Model)
+          .filter(model => model?.providerID === turn.providerID && model.id === turn.modelID);
+        if (routes.length !== 1 || !routes[0] || !supportsTurn({
+          persistent: persistentCapability(routes[0]), behaviors: behaviorCapabilities(routes[0]),
+        }, turn) || !turn.current()) {
+          return unsupportedResult(baseUrl, "model.persistent", persistentUnavailable);
+        }
+      }
       if (externalOperations) {
         const path = `/api/session/${encodeURIComponent(parameters.sessionID)}/prompt`;
         const parts = parameters.parts ?? [];
@@ -3326,6 +3446,7 @@ export function createClientV2(
           { value: parameters.system }, options?.signal);
         if (!instructions.response.ok) return failedResult(instructions);
       }
+      if (turn && !turn.current()) return unsupportedResult(baseUrl, "model.persistent", persistentUnavailable);
       const text = v2PromptText(parameters.parts ?? []);
       const promptResult = await request(
         "POST",
@@ -3333,9 +3454,11 @@ export function createClientV2(
         {
           text,
           ...(parameters.messageID ? { id: parameters.messageID } : {}),
-          delivery: "steer",
+          delivery: turn ? "queue" : "steer",
           ...(skills.length ? { skills } : {}),
-          metadata: { openwork: { showReasoning: readShowThinkingPreference(), ...(readActivitySummaryPreference() ? { activitySummary: true } : {}) } },
+          metadata: { openwork: { showReasoning: readShowThinkingPreference(), ...(readActivitySummaryPreference() ? { activitySummary: true } : {}),
+            ...(turn ? { persistentVariant: turn.variant, persistentProviderID: turn.providerID, persistentModelID: turn.modelID } : {}),
+          } },
         },
         options?.signal,
       ).catch((cause: unknown) => {
@@ -3468,7 +3591,13 @@ export function createClientV2(
       const result = await request("DELETE", `/api/session/${encodeURIComponent(parameters.sessionID)}/revert`, undefined, options?.signal);
       return result.response.ok ? getSession(parameters, options) : failedResult(result);
     },
-    summarize: async (): Promise<FieldsResult<boolean>> => unsupportedResult(baseUrl, "session.summarize"),
+    summarize: async (
+      parameters: SessionParameters,
+      options?: RequestOptions,
+    ): Promise<FieldsResult<boolean>> => {
+      const result = await request("POST", `/api/session/${encodeURIComponent(parameters.sessionID)}/compact${locationQuery}`, {}, options?.signal);
+      return result.response.ok ? successfulResult(result, true) : failedResult(result);
+    },
     shell: async (
       parameters: SessionParameters & { command: string; messageID?: string },
       options?: RequestOptions,
@@ -3920,12 +4049,14 @@ export function createClientV2(
     listUndeliveredInput,
     cancelUndeliveredInput,
     interruptWithInbox,
+    wakePersistentRest,
     durableInbox,
     archivedSessions: externalOperations?.archivedSessions,
     generateWithSmallModel,
     generateFromSession,
     sessionRunEnd,
     sessionLastTurn,
+    sessionContextUsage,
     addSessionNote,
     clearSessionSideChatOwnership,
     restoreSessionSideChatOwnership,
@@ -3937,7 +4068,7 @@ export function createClientV2(
       settleQuestion(parameters, options),
   });
   return client as typeof client & {
-    session: typeof client.session & Pick<typeof adapter.session, "setModel" | "promptAsync">;
+    session: typeof client.session & Pick<typeof adapter.session, "setModel" | "promptAsync" | "summarize">;
   };
 }
 

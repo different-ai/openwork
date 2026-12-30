@@ -18,7 +18,7 @@ import { harnessFeedbackReadAvailableForMember, supportTriageReadAvailableForMem
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { PersonalAgentToolCatalog, PersonalAgentToolPolicy } from "@openwork/types/den/personal-agents"
 import { externalMcpConnectionReadyForMember, listUsableExternalMcpConnections, type ExternalMcpConnectionRow } from "../capability-sources/external-mcp-connections.js"
-import { listExternalMcpTools } from "../capability-sources/external-mcp-client-runtime.js"
+import { listExternalMcpTools } from "../capability-sources/enterprise-mcp-client-adapter.js"
 import { externalMcpCompatibleCallbackUrl } from "../capability-sources/external-mcp-oauth-contract.js"
 import { getOrgOAuthClient } from "../capability-sources/oauth-credentials.js"
 import { evaluateToolPolicy } from "../capability-sources/external-mcp-tool-policy.js"

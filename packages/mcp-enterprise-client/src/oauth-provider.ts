@@ -24,8 +24,8 @@ import { EnterpriseMcpOAuthContractError } from "./errors.js"
 import { isAuthorizationServerDiscoveryBound } from "./oauth-discovery-binding.js"
 import { manualOAuthState } from "./manual-oauth.js"
 
-type OAuthFlowContext =
-  | { kind: "connect"; authorizationId?: string }
+export type OAuthFlowContext =
+  | { kind: "connect"; authorizationId?: string; reauthorize?: boolean }
   | { kind: "callback"; authorizationId: string }
   | { kind: "runtime" }
 
@@ -37,6 +37,7 @@ type VerifiedOAuthDiscoveryState = OAuthDiscoveryState & {
 }
 
 const oauthClientInformationMixedSchema = OAuthClientInformationFullSchema.or(OAuthClientInformationSchema)
+const UNKNOWN_EXPIRY_REFRESH_MIN_AGE_MS = 10 * 60_000
 
 function assertFiniteEpoch(value: number, field: string): number {
   if (!Number.isFinite(value) || value < 0) {
@@ -114,6 +115,7 @@ export class EnterpriseMcpOAuthProvider implements OAuthClientProvider {
     clientRegistrationRevision?: string
   } | undefined
   authorizeUrl: string | null = null
+  requireAuthorizationMetadata = false
 
   constructor(input: {
     redirectUri: string
@@ -345,6 +347,12 @@ export class EnterpriseMcpOAuthProvider implements OAuthClientProvider {
   }
 
   async clientInformation(context?: OAuthClientInformationContext): Promise<StoredOAuthClientInformation | undefined> {
+    if (this.requireAuthorizationMetadata && !this.loadedDiscovery?.authorizationServerMetadata) {
+      throw new EnterpriseMcpOAuthContractError(
+        "MCP_OAUTH_SIGN_IN_METADATA_MISSING",
+        "The MCP endpoint did not publish valid authorization server metadata.",
+      )
+    }
     const record = await this.persistence.clientRegistrations.load(this.context())
     if (!record) {
       this.loadedClient = undefined
@@ -401,7 +409,21 @@ export class EnterpriseMcpOAuthProvider implements OAuthClientProvider {
     this.loadedClient = saved
   }
 
+  private get reauthorizing(): boolean {
+    return this.flow.kind === "connect" && this.flow.reauthorize === true
+  }
+
+  canRefreshRejectedToken(authorization: string | null): boolean {
+    const stored = this.loadedCredential
+    if (!stored?.tokens.refresh_token || authorization !== `Bearer ${stored.tokens.access_token}`) return false
+    const now = this.clock.now()
+    return stored.expiresAt === undefined
+      ? stored.savedAt !== undefined && Number.isFinite(stored.savedAt) && now - stored.savedAt >= UNKNOWN_EXPIRY_REFRESH_MIN_AGE_MS
+      : stored.expiresAt <= now + this.expirationSkewMs
+  }
+
   async tokens(context?: OAuthClientInformationContext): Promise<StoredOAuthTokens | undefined> {
+    if (this.reauthorizing) return undefined
     if (this.pendingAuthorizationCodeCredential) {
       return this.pendingAuthorizationCodeCredential.tokens
     }
@@ -602,7 +624,7 @@ export class EnterpriseMcpOAuthProvider implements OAuthClientProvider {
         retainedClient = error
       }
     }
-    if (scope === "all" || scope === "tokens" || retainedClient) {
+    if (!this.reauthorizing && (scope === "all" || scope === "tokens" || retainedClient)) {
       await this.persistence.credentials.invalidate({
         context: this.context(),
         reason: "provider-rejected",

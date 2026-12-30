@@ -413,7 +413,7 @@ export default {
   "settings.appearance_hint": "匹配系统或强制浅色/深色模式。",
   "settings.audit_log_title": "审计日志",
   "settings.auto_compact": "自动上下文压缩",
-  "settings.auto_compact_desc": "控制此工作区的OpenCode compaction.auto。更改后请重载引擎。",
+  "settings.auto_compact_desc": "上下文即将用满时自动总结较早的消息。此设置是所有工作区的默认值。更改后请重新加载引擎。",
   "settings.auto_update_desc": "自动下载更新（安装前会提示）",
   "settings.auto_update_title": "自动更新",
   "settings.background_checks_desc": "OpenWork启动时始终检查。同时每天检查一次。",
@@ -752,4 +752,9 @@ export default {
   "settings.runtime_config_missing": "missing",
   "settings.runtime_config_redacted_content": "Redacted managed file",
   "settings.runtime_config_content_unavailable": "Managed runtime config content is unavailable.",
+  "intro.work": "OpenWork，工作的地方",
+  "intro.chat": "OpenWork，聊天的地方",
+  "intro.play": "OpenWork，玩乐的地方",
+  "intro.share": "OpenWork，分享的地方",
+  "intro.skip": "跳过",
 } as const;

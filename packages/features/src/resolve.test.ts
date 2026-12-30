@@ -25,6 +25,20 @@ import {
 const base: FeatureContext = { deployment: "cloud", locks: {}, rollouts: {}, overrides: {} }
 const featureDocs = (feature: FeatureDefinition) => feature.docs
 
+test("OpenWork modules require opt-in and honor member revocation and the kill switch on both deployments", () => {
+  for (const deployment of ["cloud", "self_hosted"] as const) {
+    const context = { ...base, deployment }
+    const enabled = { ...context, overrides: { openworkModules: true } }
+    const member = { ...context, memberOverrides: { openworkModules: true } }
+    assert.equal(resolveFeatures(context).openworkModules, false)
+    assert.equal(resolveFeatures(enabled).openworkModules, true)
+    assert.equal(resolveFeatures(member).openworkModules, true)
+    assert.equal(resolveFeatures({ ...enabled, memberOverrides: { openworkModules: false } }).openworkModules, false)
+    assert.equal(resolveFeatures({ ...member, locks: { openworkModules: false } }).openworkModules, false)
+    assert.equal(resolveFeatures({ ...member, rollouts: { openworkModules: { enabled: true, killed: true } } }).openworkModules, false)
+  }
+})
+
 test("without stored state, every feature follows its deployment availability and registry default", () => {
   for (const deployment of ["cloud", "self_hosted"] as const) {
     for (const key of FEATURE_KEYS) {
@@ -41,7 +55,7 @@ test("without stored state, every feature follows its deployment availability an
 
 test("Cloud graduation ignores stale controls while self-hosted keeps its rollout", () => {
   const graduated = [
-    "artifactWindows", "artifactsCli", "automationHourRuntime", "automationSimpleReview",
+    "artifactWindows", "artifactsCli", "automationHourRuntime",
     "bedrockGuardrails", "computers", "conversationMentions", "dictationPushToTalk",
     "endedSandboxNotice", "eventListeners", "gmailThreadRead", "mediaUnderstanding",
     "notify", "officeVisualReview", "onboardingImprovement", "orgSettingsNavigation",
@@ -52,7 +66,7 @@ test("Cloud graduation ignores stale controls while self-hosted keeps its rollou
   ] as const
   assert.deepEqual(FEATURE_KEYS.filter((key) => featureGraduatedOn(key, "cloud")), graduated)
   const optIn = new Set<string>([
-    "artifactWindows", "artifactsCli", "automationSimpleReview", "conversationMentions",
+    "artifactWindows", "artifactsCli", "conversationMentions",
     "dictationPushToTalk", "eventListeners", "mediaUnderstanding", "notify",
     "officeVisualReview", "onboardingImprovement", "orgSettingsNavigation", "pluginAgents",
     "privateValues", "providerAudience", "runnerDurableEngine", "toolInputSearch",

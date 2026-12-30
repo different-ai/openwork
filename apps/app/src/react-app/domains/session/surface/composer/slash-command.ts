@@ -1,6 +1,6 @@
 import fuzzysort from "fuzzysort";
 import type { SkillCard, SlashCommandOption } from "@/app/types";
-import { skillSlashCommandName } from "@/react-app/kernel/capability-draft";
+import { connectSkillDraft, skillSlashCommandName } from "@/react-app/kernel/capability-draft";
 
 const SLASH_COMMAND_QUERY_RE = /^\/([A-Za-z0-9_-]*)$/;
 const SLASH_COMMAND_INVOCATION_RE = /^\/([A-Za-z0-9_-]+)(?:[ \t]+([\s\S]*))?$/;
@@ -34,6 +34,16 @@ export function connectSkillSlashCommandOptions(skills: SkillCard[]): ComposerSl
 export function getSlashCommandQuery(value: string) {
   const match = value.match(SLASH_COMMAND_QUERY_RE);
   return match ? match[1] : null;
+}
+
+export function pastedSkillToken(name: string, commands: SlashCommandOption[], skills: SkillCard[]) {
+  const matching = commands.filter((command) => command.name === name);
+  if (matching.some((command) => command.source !== "skill")) return null;
+  const local = matching.length > 0 || skills.some((skill) => skill.origin !== "openwork-connect" && skill.name === name);
+  const connected = connectSkillSlashCommandOptions(skills).filter((option) => option.name === name);
+  if (!connected.length) return local ? `[skill ${name}]` : null;
+  if (local || connected.length !== 1 || !connected[0].skill) return null;
+  return connectSkillDraft(connected[0].skill);
 }
 
 export type SlashTrigger = { query: string; offset: number };

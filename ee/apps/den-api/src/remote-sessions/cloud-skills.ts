@@ -1,3 +1,4 @@
+import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { z } from "zod"
 import type { listBuiltinSkillDescriptors } from "../mcp/builtin-skills.js"
 import type { resolveMcpMemberIdentity } from "../mcp/external-capabilities.js"
@@ -51,9 +52,15 @@ export function createCloudChatSkills(deps: {
     const skills = [...deps.builtinSkills(), ...await deps.marketplaceSkills({ organizationId, member })]
       .sort((a, b) => a.name.localeCompare(b.name) || a.capability.localeCompare(b.capability))
     if (input.action === "list") {
-      const exact = skills.find((skill) => skill.capability === input.query)
-      const matches = exact ? [exact] : filterRemoteSkills(skills, input.query)
-      return reply({ skills: matches.map(({ name, description, capability }) => ({ name, description, capability })) })
+      const { query } = input
+      const bySkillId = query && isDenTypeId("configObject", query)
+      const exact = skills.find((skill) => skill.capability === query)
+      const matches = bySkillId
+        ? skills.filter((skill) => skill.capability.startsWith("plugin:") && skill.capability.endsWith(`:${query}`))
+        : exact ? [exact] : filterRemoteSkills(skills, query)
+      return reply({ skills: matches.map(({ name, title, description, capability }) => ({
+        name, description, capability, ...(bySkillId ? { title } : {}),
+      })) })
     }
 
     const skill = findSkill(skills, input.name)

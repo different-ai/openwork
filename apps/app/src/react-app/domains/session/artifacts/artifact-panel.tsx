@@ -1,17 +1,17 @@
 /** @jsxImportSource react */
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { buildFileActions } from "@/components/ui/file-actions/build-file-actions";
-import { FileActionMenu } from "@/components/ui/file-actions/file-action-menu";
+import { FileActionMenu, NoFileActionIcon, type FileActionPresentation } from "@/components/ui/file-actions/file-action-menu";
 import type { FileEditorSaveState } from "@/components/ui/file-actions/types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Download, Ellipsis, ExternalLink, FolderOpen, PanelLeftClose, PanelLeftOpen, Printer, RefreshCw, X } from "lucide-react";
+import { Copy, Download, Ellipsis, PanelLeftClose, PanelLeftOpen, Printer, RefreshCw, X } from "lucide-react";
 import { documentTitle } from "@openwork/artifacts/artifact";
 import { toast } from "sonner";
 import { featureAnalytics } from "@/app/lib/analytics";
 import { t } from "@/i18n";
 
-import { OpenworkServerError, type OpenworkWorkspaceCatalogEntry } from "@/app/lib/openwork-server";
-import { useOfficeVisualReview, type OpenTargetFileActions, type OpenTargetOptions } from "@/lib/target-provider";
+import { OpenworkServerError } from "@/app/lib/openwork-server";
+import { useOfficeVisualReview, type OpenTargetFileActions } from "@/lib/target-provider";
 import { officePreviewFormat } from "@/components/ui/file-actions/can-preview-in-panel";
 import { markFeatureUsed } from "@/app/lib/den";
 import { listsFiles, type ArtifactFileService } from "./artifact-file-service";
@@ -28,6 +28,7 @@ import {
 import { TaskRecovery } from "@/components/chat/task-recovery";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { PublicPart, useLayoutProtection } from "@openwork/ui/modules";
 import { usePlatform } from "@/react-app/kernel/platform";
 import { type ArtifactPanelTab, usePanelTabStore } from "../panel/panel-tab-store";
 import { isCollectibleArtifactTarget, openTargetFromWorkspaceFile, type BinaryData, type Data, type OpenTarget, type TextData } from "./open-target";
@@ -61,8 +62,6 @@ type ArtifactPanelProps = OpenTargetFileActions & {
   client: ArtifactFileService | null;
   workspaceId: string | null;
   workspaceRoot: string;
-  onOpenTarget?: (target: OpenTarget, options?: OpenTargetOptions) => void;
-  isLocalWorkspace?: boolean;
   readOnly?: boolean;
   runPages?: boolean;
   tabNamesFile?: boolean;
@@ -74,8 +73,6 @@ type ArtifactPanelViewProps = OpenTargetFileActions & {
   client: ArtifactFileService;
   workspaceId: string;
   workspaceRoot: string;
-  onOpenTarget?: (target: OpenTarget, options?: OpenTargetOptions) => void;
-  isLocalWorkspace?: boolean;
   readOnly?: boolean;
   runPages?: boolean;
   tabNamesFile?: boolean;
@@ -93,7 +90,7 @@ export function isTextContent(target: Pick<OpenTarget, "preview" | "value">): bo
   return ["markdown", "code", "text", "sheet", "html"].includes(target.preview) && !/\.(xlsx|xls|ods)$/i.test(target.value);
 }
 
-export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRoot, onOpenTarget, isLocalWorkspace, readOnly, runPages, tabNamesFile, unifiedFileActionsEnabled, fileActionController, onClose }: ArtifactPanelProps) {
+export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRoot, readOnly, runPages, tabNamesFile, fileActionController, onClose }: ArtifactPanelProps) {
   const transcriptTargets = usePanelTabStore((state) => state.transcriptArtifactTargets[sessionId] ?? EMPTY_TRANSCRIPT_TARGETS);
   const artifactTargets = useMemo(() => transcriptTargets.filter(isCollectibleArtifactTarget), [transcriptTargets]);
   const target = tab.target ?? artifactTargets.find((item) => item.id === tab.id) ?? null;
@@ -104,17 +101,14 @@ export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRo
 
   return (
     <ArtifactPanelView
-      key={unifiedFileActionsEnabled ? JSON.stringify([fileActionController?.runtime.runtimeKey, workspaceId, sessionId, target.id, target.fileScope, target.value]) : undefined}
+      key={fileActionController ? JSON.stringify([fileActionController.runtime.runtimeKey, workspaceId, sessionId, target.id, target.fileScope, target.value]) : undefined}
       sessionId={sessionId}
       client={client}
       workspaceId={workspaceId}
       workspaceRoot={workspaceRoot}
-      onOpenTarget={onOpenTarget}
-      isLocalWorkspace={isLocalWorkspace}
       readOnly={readOnly}
       runPages={runPages}
       tabNamesFile={tabNamesFile}
-      unifiedFileActionsEnabled={unifiedFileActionsEnabled}
       fileActionController={fileActionController}
       target={target}
       onClose={onClose}
@@ -122,11 +116,10 @@ export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRo
   );
 }
 
-function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, target, onOpenTarget, isLocalWorkspace, readOnly = false, runPages = false, tabNamesFile = false, unifiedFileActionsEnabled, fileActionController, onClose }: ArtifactPanelViewProps) {
+function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, target, readOnly = false, runPages = false, tabNamesFile = false, fileActionController: controller, onClose }: ArtifactPanelViewProps) {
   const [failure, setFailure] = useState<{ owner: string; title: string; details: string; textSave: boolean } | null>(null);
   const [actionsOpen, setActionsOpen] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
-  const controller = unifiedFileActionsEnabled ? fileActionController : undefined;
   const { fileScope } = target;
   const actionTarget = controller?.normalizeTarget(target);
   const editorScope = fileScope ?? "workspace";
@@ -167,8 +160,6 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
   const isDirectTextEdit = !readOnly && isTextContent(target) && target.preview === "text";
   const isDirectCodeEdit = !readOnly && target.kind === "file" && target.preview === "code";
   const canListFiles = listsFiles(client);
-  const canUseDesktopWorkspaceActions = Boolean(isLocalWorkspace && onOpenTarget && platform.capabilities.revealInFileManager);
-  const canUseDesktopFileActions = target.kind === "file" && canUseDesktopWorkspaceActions;
   const workspaceName = workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? "Workspace";
 
   const openWorkspaceFile = (entry: { path: string; size: number; mtimeMs: number }) => {
@@ -365,55 +356,27 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
     if (editorIdentity) publishTextDraftState();
   };
 
-  const downloadFile = async (path: string, name: string) => {
-    const result = await client.downloadWorkspaceFile(workspaceId, path, { sessionId, fileScope: path === target.value ? fileScope : "workspace" });
-    const url = URL.createObjectURL(new Blob([result.data], { type: result.contentType ?? "application/octet-stream" }));
-    const anchor = document.createElement("a");
-
-    anchor.href = url;
-    anchor.download = name;
-    anchor.click();
-    featureAnalytics.fileDownloaded();
-
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-
-  const openFileExternally = async (path: string) => {
-    const fileTarget = path === target.value ? target : openTargetFromWorkspaceFile(path);
-    if (fileTarget) onOpenTarget?.(fileTarget, { external: true });
-  };
-
-  const revealFile = async (path: string) => {
-    const fileTarget = path === target.value ? target : openTargetFromWorkspaceFile(path);
-    if (fileTarget) onOpenTarget?.(fileTarget, { external: true, reveal: true });
-  };
-
   const download = async () => {
-    if (target.kind === "url") {
-      return;
+    try {
+      const result = await client.downloadWorkspaceFile(workspaceId, target.value, { sessionId, fileScope });
+      const url = URL.createObjectURL(new Blob([result.data], { type: result.contentType ?? "application/octet-stream" }));
+      const anchor = document.createElement("a");
+
+      anchor.href = url;
+      anchor.download = target.name;
+      anchor.click();
+      featureAnalytics.fileDownloaded();
+
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      reportFailure("Could not download this file. Try again.", error);
     }
-
-    await downloadFile(target.value, target.name).catch((error: unknown) => reportFailure("Could not download this file. Try again.", error));
-  };
-
-  const openExternal = async () => {
-    if (target.kind === "url") {
-      window.open(target.value, "_blank", "noopener,noreferrer");
-
-      return;
-    }
-
-    await openFileExternally(target.value);
-  };
-
-  const revealExternal = async () => {
-    if (target.kind !== "file") return;
-    await revealFile(target.value);
   };
 
   const isTextEditing = data?.kind === "text" && (editing || isDirectTextEdit);
   const isEditingSurface = data?.kind === "text" && (editing || isDirectTextEdit || isDirectCodeEdit);
   const isDirty = data?.kind === "text" && draft !== data.data;
+  useLayoutProtection(Boolean((isEditingSurface && (isSaving || isDirty)) || editorState?.status === "save-failed" || failedDraftRef.current !== null));
   const markdownPreviewRef = useRef<HTMLDivElement>(null);
   const isMarkdownDocument = officeVisualReview && target.kind === "file" && target.preview === "markdown" && !isMermaidArtifact;
   const markdownContent = data?.kind === "text" ? data.data : undefined;
@@ -498,139 +461,151 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
     ? <Button variant="ghost" size="xs" onClick={() => void flushTextSave()}>{t("file_actions.retry_save")}</Button>
     : null;
 
-  return (
+  const saving = Boolean(isEditingSurface && (isSaving || isDirty));
+  const reloading = isFetching || page.isFetching;
+  const present: FileActionPresentation = (id, label, native) => {
+    if (id === "reveal") return (
+      <PublicPart path="artifacts.panel.options.reveal" value={{ label, Icon: NoFileActionIcon }}>
+        {({ label, Icon }) => native(label, <Icon />)}
+      </PublicPart>
+    );
+    if (id === "open-default" || id === "open-in-browser") return (
+      <PublicPart path="artifacts.panel.options.openExternal" value={{ label, Icon: NoFileActionIcon }}>
+        {({ label, Icon }) => native(label, <Icon />)}
+      </PublicPart>
+    );
+    if (id === "save-or-download") return (
+      <PublicPart path="artifacts.panel.options.download" value={{ label, Icon: NoFileActionIcon }}>
+        {({ label, Icon }) => native(label, <Icon />)}
+      </PublicPart>
+    );
+    return native(label);
+  };
+  const panel = (
     <div ref={recordPreview} className="flex h-full min-h-0 flex-col bg-background">
       {failure?.owner === owner ? <div className="shrink-0 px-3 py-2"><TaskRecovery compact title={failure.title} technicalDetails={failure.details}
         actions={<>{retryTextSave}<Button variant="ghost" size="xs" onClick={() => setFailure(null)}>Dismiss</Button></>} /></div> : null}
-      <div className="shrink-0 border-b border-border bg-background mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
-        <div className="flex h-10 items-center gap-2 pe-2 ps-2">
-          {canListFiles ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={(
-                  <Button variant="ghost" size="icon-sm" onClick={() => setTreeOpen((value) => !value)} aria-label={treeOpen ? "Hide workspace files" : "Show workspace files"}>
-                    {treeOpen ? <PanelLeftClose /> : <PanelLeftOpen />}
-                  </Button>
-                )}
-              />
-              <TooltipContent>{treeOpen ? "Hide workspace files" : "Show workspace files"}</TooltipContent>
-            </Tooltip>
-          ) : null}
-          <div className="min-w-0 flex-1 flex items-center gap-1.5">
-            <h3 className={tabNamesFile ? "sr-only" : "min-w-0 truncate text-sm font-medium text-foreground"} title={headerTitle !== target.name ? target.name : undefined}>
-              {headerTitle}
-            </h3>
-            <span className="shrink-0 text-xs text-muted-foreground">
-              {target.exists === false ? "missing" : retryTextSave ? t("file_actions.save_failed") : isEditingSurface ? (isSaving || isDirty ? "Saving\u2026" : "Saved") : ""}
-            </span>
-            {failure?.owner !== owner ? retryTextSave : null}
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            {!readOnly && isTextContent(target) && data?.kind === "text" && !isDirectTextEdit && !isDirectCodeEdit ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={(
-                    <Button variant="ghost" size="sm" onClick={() => {
+      <PublicPart path="artifacts.panel.toolbar" value={{ preview: target.preview, readOnly, editing: isEditingSurface }}>
+        <div className="shrink-0 border-b border-border bg-background mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
+          <div className="flex h-10 items-center gap-2 pe-2 ps-2">
+            {canListFiles ? (
+              <PublicPart path="artifacts.panel.treeToggle" value={{ Icon: treeOpen ? PanelLeftClose : PanelLeftOpen, expanded: treeOpen,
+                label: treeOpen ? "Hide workspace files" : "Show workspace files", invoke: () => setTreeOpen((value) => !value) }}>
+                {({ Icon, label, invoke }) => <Tooltip>
+                  <TooltipTrigger render={<Button variant="ghost" size="icon-sm" onClick={invoke} aria-label={label}><Icon /></Button>} />
+                  <TooltipContent>{label}</TooltipContent>
+                </Tooltip>}
+              </PublicPart>
+            ) : null}
+            <div className="min-w-0 flex-1 flex items-center gap-1.5">
+              <PublicPart path="artifacts.panel.heading" value={{ preview: target.preview, accessibleOnly: tabNamesFile }}>
+                <h3 className={tabNamesFile ? "sr-only" : "min-w-0 truncate text-sm font-medium text-foreground"} title={headerTitle !== target.name ? target.name : undefined}>
+                  {headerTitle}
+                </h3>
+              </PublicPart>
+              <PublicPart path="artifacts.panel.status" value={{ missing: target.exists === false, saving, saveFailed: Boolean(retryTextSave) }}>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {target.exists === false ? "missing" : retryTextSave ? t("file_actions.save_failed") : isEditingSurface ? (saving ? "Saving\u2026" : "Saved") : ""}
+                </span>
+                {failure?.owner !== owner ? retryTextSave : null}
+              </PublicPart>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {!readOnly && isTextContent(target) && data?.kind === "text" && !isDirectTextEdit && !isDirectCodeEdit ? (
+                <PublicPart path="artifacts.panel.edit" value={{ editing, label: editing ? "Done" : "Edit", title: editing ? "Stop editing" : "Edit artifact" }}>
+                  {({ label, title }) => <Tooltip>
+                    <TooltipTrigger render={<Button variant="ghost" size="sm" onClick={() => {
                       if (editing && editorState?.editor === "text" && editorState.status === "dirty") void flushTextSave();
                       setEditing((value) => !value);
-                    }}>{editing ? "Done" : "Edit"}</Button>
-                  )}
-                />
-                <TooltipContent>{editing ? "Stop editing" : "Edit artifact"}</TooltipContent>
-              </Tooltip>
-            ) : null}
-            {hasSourceView ? (
-              <ToggleGroup value={[showSource ? "code" : "preview"]} onValueChange={(values) => { if (values.length) setSourceOwner(values[0] === "code" ? owner : null); }}
-                variant="segmented" spacing={0.5} size="xs" aria-label="File view">
-                {FILE_VIEWS.map((option) => <ToggleGroupItem key={option.value} value={option.value} data-testid={`file-view-${option.value}`}>{option.label}</ToggleGroupItem>)}
-              </ToggleGroup>
-            ) : null}
-            {readOnly ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={(
-                    <Button variant="ghost" size="icon-sm" aria-label="Reload file" disabled={isFetching || page.isFetching} onClick={() => void refetch()}>
-                      <RefreshCw className={isFetching || page.isFetching ? "animate-spin" : undefined} />
-                    </Button>
-                  )}
-                />
-                <TooltipContent>Reload file</TooltipContent>
-              </Tooltip>
-            ) : null}
-            {showMarkdownActions && canCopyMarkdown ? (
-              <Tooltip>
-                <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Copy document text" onClick={() => void copyMarkdown()}><Copy /></Button>} />
-                <TooltipContent>Copy document text</TooltipContent>
-              </Tooltip>
-            ) : null}
-            {showMarkdownActions && canPrintMarkdownDocument(platform.platform) ? (
-              <Tooltip>
-                <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Print or save as PDF" onClick={printMarkdown}><Printer /></Button>} />
-                <TooltipContent>Print or save as PDF</TooltipContent>
-              </Tooltip>
-            ) : null}
-            {headerController && actionTarget && actions.length > 0 ? (
-              <FileActionMenu
-                open={actionsOpen}
-                onOpenChange={setActionsOpen}
-                controller={headerController}
-                target={actionTarget}
-                actions={actions}
-                contentProps={{ align: "end", anchor: menuTriggerRef, finalFocus: menuTriggerRef }}
-                trigger={<DropdownMenuTrigger render={<Button ref={menuTriggerRef} variant="ghost" size="icon-sm" aria-label={t("file_actions.actions_for_file", { name: target.name })}>
-                  <Ellipsis />
-                </Button>} onContextMenu={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setActionsOpen(true);
-                }} onKeyDown={(event) => {
-                  if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setActionsOpen(true);
-                }} />}
-              />
-            ) : !controller && (target.kind === "file" || target.kind === "url") ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={(
-                    <Button variant="ghost" size="icon-sm" aria-label="Artifact actions">
-                      <Ellipsis />
-                    </Button>
-                  )}
-                />
-                <DropdownMenuContent align="end">
-                  {target.kind === "file" ? (
-                    <DropdownMenuItem onClick={() => void download()}>
-                      <Download /> Download
-                    </DropdownMenuItem>
-                  ) : null}
-                  {canUseDesktopFileActions ? (
-                    <DropdownMenuItem onClick={() => void revealExternal()}>
-                      <FolderOpen /> Show in folder
-                    </DropdownMenuItem>
-                  ) : null}
-                  {target.kind === "url" || canUseDesktopFileActions ? (
-                    <DropdownMenuItem onClick={() => void openExternal()}>
-                      <ExternalLink /> Open externally
-                    </DropdownMenuItem>
-                  ) : null}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : null}
-            <Tooltip>
-              <TooltipTrigger
-                render={(
-                  <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close artifact">
-                    <X />
-                  </Button>
-                )}
-              />
-              <TooltipContent>Close artifact</TooltipContent>
-            </Tooltip>
+                    }}>{label}</Button>} />
+                    <TooltipContent>{title}</TooltipContent>
+                  </Tooltip>}
+                </PublicPart>
+              ) : null}
+              {hasSourceView ? (
+                <PublicPart path="artifacts.panel.view" value={{ label: "File view", source: showSource }}>
+                  {({ label }) => <ToggleGroup value={[showSource ? "code" : "preview"]} onValueChange={(values) => { if (values.length) setSourceOwner(values[0] === "code" ? owner : null); }}
+                    variant="segmented" spacing={0.5} size="xs" aria-label={label}>
+                    {FILE_VIEWS.map((option) => <ToggleGroupItem key={option.value} value={option.value} data-testid={`file-view-${option.value}`}>
+                      <PublicPart path="artifacts.panel.view.option" value={{ label: option.label, mode: option.value, selected: (option.value === "code") === showSource }}>
+                        {({ label }) => label}
+                      </PublicPart>
+                    </ToggleGroupItem>)}
+                  </ToggleGroup>}
+                </PublicPart>
+              ) : null}
+              {readOnly ? (
+                <PublicPart path="artifacts.panel.reload" value={{ Icon: RefreshCw, label: "Reload file", disabled: reloading }}>
+                  {({ Icon, label }) => <Tooltip>
+                    <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label={label} disabled={reloading} onClick={() => void refetch()}>
+                      <Icon className={reloading ? "animate-spin" : undefined} />
+                    </Button>} />
+                    <TooltipContent>{label}</TooltipContent>
+                  </Tooltip>}
+                </PublicPart>
+              ) : null}
+              {showMarkdownActions && canCopyMarkdown ? (
+                <PublicPart path="artifacts.panel.copy" value={{ Icon: Copy, label: "Copy document text" }}>
+                  {({ Icon, label }) => <Tooltip>
+                    <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label={label} onClick={() => void copyMarkdown()}><Icon /></Button>} />
+                    <TooltipContent>{label}</TooltipContent>
+                  </Tooltip>}
+                </PublicPart>
+              ) : null}
+              {showMarkdownActions && canPrintMarkdownDocument(platform.platform) ? (
+                <PublicPart path="artifacts.panel.print" value={{ Icon: Printer, label: "Print or save as PDF" }}>
+                  {({ Icon, label }) => <Tooltip>
+                    <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label={label} onClick={printMarkdown}><Icon /></Button>} />
+                    <TooltipContent>{label}</TooltipContent>
+                  </Tooltip>}
+                </PublicPart>
+              ) : null}
+              {headerController && actionTarget && actions.length > 0 ? (
+                <PublicPart path="artifacts.panel.options" value={{ Icon: Ellipsis, unified: true, readOnly }}>
+                  {({ Icon }) => <FileActionMenu
+                    open={actionsOpen}
+                    onOpenChange={setActionsOpen}
+                    controller={headerController}
+                    target={actionTarget}
+                    actions={actions}
+                    present={present}
+                    contentProps={{ align: "end", anchor: menuTriggerRef, finalFocus: menuTriggerRef }}
+                    trigger={<DropdownMenuTrigger render={<Button ref={menuTriggerRef} variant="ghost" size="icon-sm" aria-label={t("file_actions.actions_for_file", { name: target.name })}>
+                      <Icon />
+                    </Button>} onContextMenu={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setActionsOpen(true);
+                    }} onKeyDown={(event) => {
+                      if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setActionsOpen(true);
+                    }} />}
+                  />}
+                </PublicPart>
+              ) : !controller && target.kind === "file" ? (
+                <PublicPart path="artifacts.panel.options" value={{ Icon: Ellipsis, unified: false, readOnly }}>
+                  {({ Icon }) => <DropdownMenu>
+                    <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Artifact actions"><Icon /></Button>} />
+                    <DropdownMenuContent align="end">
+                      <PublicPart path="artifacts.panel.options.download" value={{ Icon: Download, label: "Download" }}>
+                        {({ Icon, label }) => <DropdownMenuItem onClick={() => void download()}><Icon /> {label}</DropdownMenuItem>}
+                      </PublicPart>
+                    </DropdownMenuContent>
+                  </DropdownMenu>}
+                </PublicPart>
+              ) : null}
+              <PublicPart path="artifacts.panel.close" value={{ Icon: X, label: "Close artifact" }}>
+                {({ Icon, label }) => <Tooltip>
+                  <TooltipTrigger render={<Button variant="ghost" size="icon-sm" onClick={onClose} aria-label={label}><Icon /></Button>} />
+                  <TooltipContent>{label}</TooltipContent>
+                </Tooltip>}
+              </PublicPart>
+            </div>
           </div>
         </div>
-      </div>
+      </PublicPart>
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {treeOpen && listsFiles(client) ? (
           <Suspense fallback={<div className="w-40 shrink-0 border-r border-border bg-muted/20" />}>
@@ -640,16 +615,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
               workspaceName={workspaceName}
               selectedPath={controller && target.fileScope === "conversation" ? "" : target.value}
               onOpenFile={openWorkspaceFile}
-              unifiedMenu={controller ? { controller, surface: "viewer-tree" } : undefined}
-              fileActions={controller ? undefined : [
-                { id: "download", label: "Download", run: (entry) => void downloadFile(entry.path, entry.path.split(/[/\\]/).pop() ?? entry.path) },
-                ...(canUseDesktopWorkspaceActions
-                  ? [
-                    { id: "reveal", label: "Show in folder", run: (entry: OpenworkWorkspaceCatalogEntry) => void revealFile(entry.path) },
-                    { id: "open-external", label: "Open externally", run: (entry: OpenworkWorkspaceCatalogEntry) => void openFileExternally(entry.path) },
-                  ]
-                  : []),
-              ]}
+              fileMenu={controller ? { controller, surface: "viewer-tree" } : undefined}
             />
           </Suspense>
         ) : null}
@@ -708,6 +674,11 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
         </div>
       </div>
     </div>
+  );
+  return (
+    <PublicPart path="artifacts.panel" value={{ preview: target.preview, readOnly, editing: isEditingSurface, loading: isLoading, failed: isError }}>
+      {panel}
+    </PublicPart>
   );
 }
 

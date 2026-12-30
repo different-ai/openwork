@@ -1,0 +1,35 @@
+{
+  "id": "workbench",
+  "name": "Team apps",
+  "version": "1.0.0",
+  "reason": "Launch approved tools from the Library. Each app signs you in separately.",
+  "permissions": [
+    "library.add",
+    "library.launch"
+  ],
+  "actions": [],
+  "surfaces": {
+    "library": {
+      "title": "Team apps",
+      "buttons": [],
+      "views": [
+        {
+          "binding": "workbench",
+          "label": "Workbench"
+        },
+        {
+          "binding": "inbox",
+          "label": "Support inbox"
+        },
+        {
+          "binding": "studio",
+          "label": "Vessel workshop"
+        },
+        {
+          "binding": "fleet",
+          "label": "Computer pool"
+        }
+      ]
+    }
+  }
+}

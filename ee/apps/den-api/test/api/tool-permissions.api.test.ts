@@ -355,7 +355,7 @@ test("a run approval covers one Automation run and written rules precede its tas
   const execution = list(field(receipt, "events")).find((event) => event.type === "capability_execution")
   assert.deepEqual(execution?.payload, {
     messageId: first.messageId, partId: "fixture-call", callId: "fixture-call", name: "execute_capability", status: "error",
-    tool: "create_issue", connectionName: "Tracker", outcome: "asked",
+    tool: "create_issue", connectionId, connectionName: "Tracker", outcome: "asked",
   })
   const next = await run()
   await execute(next.token)

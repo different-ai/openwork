@@ -1,10 +1,38 @@
 import type { WorkspaceWire } from "@openwork/types/workspace";
+import type { WorkspaceSessionGroup } from "@/app/types";
 import type { WorkspaceGroupState } from "./session-management-store";
 import type { ChatGroupControls } from "./chat-groups";
 import { sessionActivityAt } from "./session-activity";
-import { getRootSessions, isSessionArchived, type SessionListItem } from "./utils";
+import { getRootSessions, isSessionArchived, workspaceLabel, type SessionListItem } from "./utils";
 
 export type LayoutChoice = "classic" | "projects" | null;
+
+export const projectKey = (workspaceId: string, groupId?: string) => JSON.stringify([workspaceId, groupId ?? null]);
+
+export function projectForChat(workspace: WorkspaceSessionGroup["workspace"], homeId: string | undefined, groupId?: string) {
+  if (workspace.id === homeId) return groupId ? projectKey(workspace.id, groupId) : undefined;
+  return workspace.chatHome ? undefined : projectKey(workspace.id);
+}
+
+export function projectList(
+  inventory: readonly WorkspaceSessionGroup[],
+  states: Readonly<Record<string, WorkspaceGroupState>>,
+  homeId: string | undefined,
+) {
+  const home = inventory.find(({ workspace }) => workspace.id === homeId)?.workspace;
+  const projects = home ? (states[home.id]?.groups ?? []).map(group => ({
+    key: projectKey(home.id, group.id), workspace: home, group, label: group.label,
+  })) : [];
+  const folders = inventory.filter(({ workspace }) => !workspace.chatHome && workspace.id !== homeId)
+    .map(({ workspace }) => ({ key: projectKey(workspace.id), workspace, group: undefined, label: workspaceLabel(workspace) }));
+  const folderNames = new Set(folders.map(item => item.label.toLowerCase()));
+  const rows = [...folders, ...projects].map(row => ({
+    ...row,
+    showChatsOnly: !!row.group && folderNames.has(row.label.toLowerCase()),
+  }));
+  return { home, rows };
+}
+
 export type RecentChatOptions = {
   scheduled: "shown" | "grouped" | "hidden";
   sortBy: "name" | "created" | "activity";
@@ -70,6 +98,14 @@ export function projectHistory(
     children.set(parent, siblings);
   }
   return roots.map(chat => ({ chat, children: children.get(chat.id) ?? [] }));
+}
+
+export function projectArchive(sessions: SessionListItem[], state?: WorkspaceGroupState, groupId?: string) {
+  return getRootSessions(sessions).filter(isSessionArchived).filter(chat => {
+    const link = chat.openworkSessionLink;
+    const owner = link?.owned ? link.parentID : undefined;
+    return !groupId || (state?.assignments[chat.id] ?? (owner && state?.assignments[owner])) === groupId;
+  }).sort((a, b) => b.time.archived - a.time.archived);
 }
 
 export function projectLabel(workspaceId: string, homeId: string | undefined, name: string, state?: WorkspaceGroupState, groupId?: string) {

@@ -38,6 +38,7 @@
   "headlessRunnerCallbackToken": "<undefined>",
   "agentEvaluationApiKey": "<undefined>",
   "gatewayKey": "<undefined>",
+  "gatewaySharedAwsRoles": "<undefined>",
   "gatewayOrigin": "<undefined>",
   "planGatingEnabled": false,
   "generatedArtifactViewsEnabled": false,
@@ -48,6 +49,7 @@
     "maxBytes": 20971520,
     "maxRows": 10000
   },
+  "extensionBindingsFile": "<undefined>",
   "scimMaintenanceIntervalMs": 300000,
   "lifecycleEmails": {
     "enabled": false,

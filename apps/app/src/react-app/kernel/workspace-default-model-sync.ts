@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 
+import { reservedEffort } from "../../app/lib/model-behavior";
 import { OpenworkServerError, type OpenworkServerClient, type WorkspaceDefaultModelRef } from "../../app/lib/openwork-server";
 import type { ResolvedWorkspaceEndpoint } from "../../app/lib/workspace-endpoint";
 import type { ModelRef } from "../../app/types";
@@ -31,7 +32,7 @@ export function workspaceDefaultModelPayload(model: ModelRef | null, variant: st
   const modelID = model?.modelID.trim() ?? "";
   if (!providerID || !modelID) return null;
   const trimmedVariant = variant?.trim();
-  return trimmedVariant ? { providerID, modelID, variant: trimmedVariant } : { providerID, modelID };
+  return trimmedVariant && !reservedEffort(trimmedVariant) ? { providerID, modelID, variant: trimmedVariant } : { providerID, modelID };
 }
 
 export class WorkspaceDefaultModelSync {

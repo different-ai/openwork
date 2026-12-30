@@ -42,7 +42,7 @@ const validMarker = (marker) => marker && uuidPattern.test(marker.id) && typeof 
 export function createDesktopAnalytics({
   directory, version, allowed, fetchBatch, now = Date.now,
   random = Math.random, maxEvents = MAX_EVENTS, maxAgeMs = MAX_AGE_MS,
-  summarizeStartup,
+  summarizeStartup, resourceMonitor = undefined,
 }) {
   const file = join(directory, "analytics.v1.json");
   const temporary = `${file}.tmp`;
@@ -105,6 +105,7 @@ export function createDesktopAnalytics({
   }
 
   function clear() {
+    resourceMonitor?.configure(null);
     destination = null;
     store = empty();
     dirty = false;
@@ -227,6 +228,7 @@ export function createDesktopAnalytics({
       if (closed) return false;
       if (store.destination && (store.destination !== destinationFingerprint || store.anonymousId !== config.distinctId)) clear();
       destination = config;
+      resourceMonitor?.configure(config.distinctId);
       store = { ...store, anonymousId: config.distinctId, destination: destinationFingerprint };
       beginLaunch();
       queueStartupSummary();
@@ -259,6 +261,7 @@ export function createDesktopAnalytics({
       if (store.marker) commit({ ...store, marker: { ...store.marker, checkpoint } });
     },
     close({ clean = true } = {}) {
+      resourceMonitor?.configure(null);
       closed = true;
       clearTimeout(timer);
       inFlight?.abort();

@@ -1,8 +1,10 @@
+import { hideRawIds } from "@openwork/types/automation-run-text";
 import type { PersonalAgentDetail } from "@openwork/types/den/personal-agents";
 import { BookOpen, ChevronRight, Clock, Copy, Play, SlidersHorizontal, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
@@ -133,23 +135,29 @@ function AgentPanelBody({ runtime, agent, view, scope, compact, titlebar, onClos
       )}
     >
       {onClose && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={t("agents.panel_close")}
-          className="rounded-lg text-muted-foreground hover:text-foreground titlebar-no-drag"
-          onClick={onClose}
-        >
-          <X aria-hidden="true" className="size-4" />
-        </Button>
+        <PublicPart path="agents.panel.close" value={{ label: t("agents.panel_close"), Icon: X, invoke: onClose }}>
+          {({ label, Icon, invoke }) => (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={label}
+              className="rounded-lg text-muted-foreground hover:text-foreground titlebar-no-drag"
+              onClick={invoke}
+            >
+              <Icon aria-hidden="true" className="size-4" />
+            </Button>
+          )}
+        </PublicPart>
       )}
     </header>
   );
 
   const identity = (
     <AgentIdentity
-      face={<AgentFace name={name} size="lg" />}
+      face={<PublicPart path="agents.panel.identity.avatar" value={{ compact: false }}>
+        {({ compact: small }) => <AgentFace name={name} size={small ? "md" : "lg"} />}
+      </PublicPart>}
       name={name}
       caption={agent.role !== "owner" ? t("agents.panel_shared_role", {
         name: firstName(agent.owner?.name) || t("agents.panel_agent_owner"),
@@ -159,32 +167,40 @@ function AgentPanelBody({ runtime, agent, view, scope, compact, titlebar, onClos
       className={titlebar ? "pt-5" : "pt-1.5"}
     >
       <div className="flex flex-wrap items-center justify-center gap-1.5">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="h-7.5 px-2.5 text-xs"
-          data-agent-run-now
-          disabled={paused || !firstRoutine || actions.runNow.isPending}
-          onClick={() => actions.runNow.mutate(
-            { agentId, routineId: firstRoutine?.id },
-            { onSuccess: () => toast.success(t("agents.panel_run_started")) },
+        <PublicPart path="agents.panel.run" value={{ Icon: Play, paused, disabled: paused || !firstRoutine || actions.runNow.isPending }}>
+          {({ Icon, disabled }) => (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7.5 px-2.5 text-xs"
+              data-agent-run-now
+              disabled={disabled}
+              onClick={() => actions.runNow.mutate(
+                { agentId, routineId: firstRoutine?.id },
+                { onSuccess: () => toast.success(t("agents.panel_run_started")) },
+              )}
+            >
+              <Icon aria-hidden="true" className="size-3.5" />{t("agents.panel_run_now")}
+            </Button>
           )}
-        >
-          <Play aria-hidden="true" className="size-3.5" />{t("agents.panel_run_now")}
-        </Button>
+        </PublicPart>
         {canManage && agent.canShare !== false && <AgentShare runtime={runtime} agent={agent} triggerClassName="h-7.5 px-2.5 text-xs" />}
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="h-7.5 px-2.5 text-xs"
-          data-agent-duplicate
-          disabled={actions.duplicate.isPending}
-          onClick={() => actions.duplicate.mutate(agentId)}
-        >
-          <Copy aria-hidden="true" className="size-3.5" />{t("agents.panel_duplicate")}
-        </Button>
+        <PublicPart path="agents.panel.duplicate" value={{ Icon: Copy, disabled: actions.duplicate.isPending }}>
+          {({ Icon, disabled }) => (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7.5 px-2.5 text-xs"
+              data-agent-duplicate
+              disabled={disabled}
+              onClick={() => actions.duplicate.mutate(agentId)}
+            >
+              <Icon aria-hidden="true" className="size-3.5" />{t("agents.panel_duplicate")}
+            </Button>
+          )}
+        </PublicPart>
       </div>
       {runQueueMessage && <p role="status" data-agent-run-queue className="text-xs text-muted-foreground">{runQueueMessage}</p>}
       {agent.role === "owner" && agent.canShare === false && (
@@ -196,45 +212,63 @@ function AgentPanelBody({ runtime, agent, view, scope, compact, titlebar, onClos
   const routinesSection = (
     <section className="flex flex-col">
       <div className="flex min-h-8 items-center justify-between gap-3 px-1.5 pb-1">
-        <h2 className="text-xs font-medium text-muted-foreground">{t("agents.panel_routines")}</h2>
+        <PublicPart path="agents.panel.routines.heading" value={{ label: t("agents.panel_routines") }}>
+          {({ label }) => (
+            <h2 className="text-xs font-medium text-muted-foreground">{label}</h2>
+          )}
+        </PublicPart>
         {!paused && routines.length > 0 && (
-          <Switch
-            aria-label={t("agents.panel_schedule_switch")}
-            title={!canManage ? t("agents.panel_schedule_readonly") : undefined}
-            size="sm"
-            checked={on}
-            disabled={!canManage || actions.setActive.isPending}
-            onCheckedChange={(active) => actions.setActive.mutate(
-              { agentId, owner: agent.owner, routineIds: routines.map((routine) => routine.id), active },
-              { onError: () => toast.error(t("agents.panel_schedule_failed")) },
+          <PublicPart path="agents.panel.routines.schedule" value={{ enabled: on, disabled: !canManage || actions.setActive.isPending }}>
+            {({ enabled, disabled }) => (
+              <Switch
+                aria-label={t("agents.panel_schedule_switch")}
+                title={!canManage ? t("agents.panel_schedule_readonly") : undefined}
+                size="sm"
+                checked={enabled}
+                disabled={disabled}
+                onCheckedChange={(active) => actions.setActive.mutate(
+                  { agentId, owner: agent.owner, routineIds: routines.map((routine) => routine.id), active },
+                  { onError: () => toast.error(t("agents.panel_schedule_failed")) },
+                )}
+              />
             )}
-          />
+          </PublicPart>
         )}
       </div>
-      {routines.length === 0 ? <p className="px-1.5 py-1 text-xs text-muted-foreground">{t("agents.panel_no_routines")}</p> : null}
+      {routines.length === 0 && <PublicPart path="agents.panel.routines.empty" value={{ label: t("agents.panel_no_routines") }}>
+        {({ label }) => <p className="px-1.5 py-1 text-xs text-muted-foreground">{label}</p>}
+      </PublicPart>}
       {routines.map((routine) => {
         const state = states.get(routine.id);
         return (
           <div key={routine.id} data-agent-routine={routine.id} className="border-b border-border/50 px-1.5 last:border-b-0">
             <div className="flex min-h-11 items-center gap-2.5 py-2">
-              <Clock aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
+              <PublicPart path="agents.panel.routines.mark" value={{ Icon: Clock, active: routine.state === "active" }}>
+                {({ Icon }) => (
+                  <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
+                )}
+              </PublicPart>
               <span className="min-w-0">
                 <span className="block truncate text-[13px] font-medium text-foreground">{routine.name}</span>
                 <span className="block truncate text-xs text-muted-foreground">{scheduleInWords(routine.schedule)}</span>
-                {state && <span className="block truncate text-xs text-muted-foreground" data-agent-routine-state={routine.name}>{t("agents.memory_last_time", { state: Array.from(state).slice(0, 140).join("") })}</span>}
+                {state && <span className="block truncate text-xs text-muted-foreground" data-agent-routine-state={routine.name}>{t("agents.memory_last_time", { state: Array.from(hideRawIds(state)).slice(0, 140).join("") })}</span>}
               </span>
             </div>
             {isOwner && routine.latestRun && (
-              <details className="group pb-2" onToggle={(event) => {
-                if (event.currentTarget.open) setOpenRun(routine.id);
-                else setOpenRun((current) => current === routine.id ? null : current);
-              }} open={openRun === routine.id}>
-                <summary className="flex cursor-pointer list-none items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-                  <ChevronRight aria-hidden="true" className="size-3.5 transition-transform duration-150 group-open:rotate-90" />{t("agents.panel_latest_run")}
-                </summary>
-                {openRun === routine.id && <AgentRunResult runtime={runtime} agentId={agentId} runId={routine.latestRun.id}
-                  active={isActiveRun(routine.latestRun)} routineName={routine.name} />}
-              </details>
+              <PublicPart path="agents.panel.routines.latest" value={{ label: t("agents.panel_latest_run"), Icon: ChevronRight, expanded: openRun === routine.id }}>
+                {({ label, Icon, expanded }) => (
+                  <details className="group pb-2" onToggle={(event) => {
+                    if (event.currentTarget.open) setOpenRun(routine.id);
+                    else setOpenRun((current) => current === routine.id ? null : current);
+                  }} open={expanded}>
+                    <summary className="flex cursor-pointer list-none items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+                      <Icon aria-hidden="true" className="size-3.5 transition-transform duration-150 group-open:rotate-90" />{label}
+                    </summary>
+                    {expanded && routine.latestRun && <AgentRunResult runtime={runtime} agentId={agentId} runId={routine.latestRun.id}
+                      active={isActiveRun(routine.latestRun)} routineName={routine.name} />}
+                  </details>
+                )}
+              </PublicPart>
             )}
           </div>
         );
@@ -242,22 +276,39 @@ function AgentPanelBody({ runtime, agent, view, scope, compact, titlebar, onClos
     </section>
   );
 
+  const navigation = {
+    memory: (
+      <PublicPart path="agents.panel.navigation.memory" value={{ label: t("agents.memory_title"), Icon: BookOpen, invoke: () => setView("memory") }}>
+        {({ label, Icon, invoke }) => (
+          <Button type="button" variant="ghost" className="h-9 w-full justify-between rounded-lg px-2 text-[13px] font-medium text-foreground" data-agent-memory-open onClick={invoke}>
+            <span className="flex items-center gap-2">
+              <Icon aria-hidden="true" className="size-4 text-muted-foreground" strokeWidth={1.5} />
+              {label}
+            </span>
+            <ChevronRight aria-hidden="true" className="size-3.5 text-muted-foreground" />
+          </Button>
+        )}
+      </PublicPart>
+    ),
+    settings: (
+      <PublicPart path="agents.panel.navigation.settings" value={{ label: t("agents.panel_settings_button"), Icon: SlidersHorizontal, invoke: () => setView("settings") }}>
+        {({ label, Icon, invoke }) => (
+          <Button type="button" variant="ghost" className="h-9 w-full justify-between rounded-lg px-2 text-[13px] font-medium text-foreground" data-agent-settings-open onClick={invoke}>
+            <span className="flex items-center gap-2">
+              <Icon aria-hidden="true" className="size-4 text-muted-foreground" strokeWidth={1.5} />
+              {label}
+            </span>
+            <ChevronRight aria-hidden="true" className="size-3.5 text-muted-foreground" />
+          </Button>
+        )}
+      </PublicPart>
+    ),
+  };
   const panelNav = (
     <nav aria-label={name} className="flex flex-col gap-0.5">
-      <Button type="button" variant="ghost" className="h-9 w-full justify-between rounded-lg px-2 text-[13px] font-medium text-foreground" data-agent-memory-open onClick={() => setView("memory")}>
-        <span className="flex items-center gap-2">
-          <BookOpen aria-hidden="true" className="size-4 text-muted-foreground" strokeWidth={1.5} />
-          {t("agents.memory_title")}
-        </span>
-        <ChevronRight aria-hidden="true" className="size-3.5 text-muted-foreground" />
-      </Button>
-      <Button type="button" variant="ghost" className="h-9 w-full justify-between rounded-lg px-2 text-[13px] font-medium text-foreground" data-agent-settings-open onClick={() => setView("settings")}>
-        <span className="flex items-center gap-2">
-          <SlidersHorizontal aria-hidden="true" className="size-4 text-muted-foreground" strokeWidth={1.5} />
-          {t("agents.panel_settings_button")}
-        </span>
-        <ChevronRight aria-hidden="true" className="size-3.5 text-muted-foreground" />
-      </Button>
+      <PublicPart path="agents.panel.navigation" value={{ slots: navigation }} required={["memory", "settings"]}>
+        {({ slots }) => <>{slots.memory}{slots.settings}</>}
+      </PublicPart>
     </nav>
   );
 
@@ -295,10 +346,12 @@ export function AgentIdentity({ face, name, caption, activity, className, childr
 }) {
   return (
     <div data-agent-identity className={cn("flex flex-col items-center text-center", className)}>
-      {face}
-      <p className="max-w-full truncate pt-2.5 text-[15px] font-semibold leading-5 tracking-[-0.01em] text-foreground">{name}</p>
-      {caption && <p className="pt-0.5 text-xs text-muted-foreground">{caption}</p>}
-      <AgentStatusLine activity={activity} className="min-h-5 justify-center pt-1" />
+      <PublicPart path="agents.panel.identity" value={{ state: activity.state, shared: Boolean(caption) }}>
+        {face}
+        <p className="max-w-full truncate pt-2.5 text-[15px] font-semibold leading-5 tracking-[-0.01em] text-foreground">{name}</p>
+        {caption && <p className="pt-0.5 text-xs text-muted-foreground">{caption}</p>}
+        <AgentStatusLine activity={activity} className="min-h-5 justify-center pt-1" />
+      </PublicPart>
       {children && <div className="flex flex-col items-center gap-2 pt-3">{children}</div>}
     </div>
   );

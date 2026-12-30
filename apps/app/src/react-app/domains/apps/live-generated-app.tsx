@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useHostedWebRuntime } from "@/react-app/kernel/hosted-web-runtime";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { GeneratedAppPreview } from "./generated-app-preview";
 import type { GeneratedArtifactView, GeneratedArtifactViewRevision } from "@openwork/types/workflows";
 import { McpAppTile, type DashboardLaunchEndpoint } from "../dashboard/mcp-app-tile";
@@ -36,7 +37,9 @@ export function LiveGeneratedApp({ view, revision, fallbackEndpoints, renderActi
     return <DashboardTileShell title={view.title} renderActions={renderActions} onRefresh={() => void detail.refetch()} refreshing={detail.isFetching}>
       {data?.html && data.payload && data.revision
         ? <GeneratedAppPreview html={data.html} payload={data.payload} title={view.title} revision={data.revision} presentation="dashboard" />
-        : <p role="status" className="text-sm text-muted-foreground">{detail.isPending ? "Loading artifact…" : data?.previewNotice ?? "This artifact could not be loaded. Try again."}</p>}
+        : <PublicPart path="catalog.preview.cloudStatus" value={{ loading: detail.isPending, failed: detail.isError }}>
+            <p role="status" className="text-sm text-muted-foreground">{detail.isPending ? "Loading artifact…" : data?.previewNotice ?? "This artifact could not be loaded. Try again."}</p>
+          </PublicPart>}
     </DashboardTileShell>;
   }
   return <McpAppTile key={JSON.stringify([cacheScopeKey, entry.id])} entry={entry} cacheScopeKey={cacheScopeKey} fallbackEndpoints={fallbackEndpoints} renderActions={renderActions} />;

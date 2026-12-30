@@ -6,20 +6,21 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { z } from "zod"
 import { createApp } from "../src/app.js"
+import { s3BlobStore } from "../src/blobs.js"
 import type { ModelClient, ModelRequest } from "../src/model.js"
 import { nodeSqlite } from "../src/node-sqlite.js"
 import { Runner } from "../src/runner.js"
 import { LARGE_BODY_PREVIEW_CHARS, SessionStorage, type StorageSettings } from "../src/storage/index.js"
 import { Store } from "../src/store.js"
 import type { Message } from "../src/types.js"
-import { memoryBlobs, withBaseRunner } from "./storage-fixture.js"
+import { memoryBlobs, toolMessage, withBaseRunner } from "./storage-fixture.js"
 
 const project = join(import.meta.dirname, "..")
 const token = "test-token-0123456789-0123456789-0123456789"
 const usage = { inputTokens: 1, cachedInputTokens: 0, outputTokens: 1 }
 const limits = { maxConcurrentTurns: 2, maxSteps: 10, turnTimeoutMs: Number.POSITIVE_INFINITY, credentialRefreshMs: Number.POSITIVE_INFINITY, contextCharBudget: 100_000 }
 const settings: StorageSettings = { segments: true, hotLimitBytes: 1 << 25, segmentTargetBytes: 1 << 23, largeBodyBytes: 4_096, contextCharBudget: 100_000 }
-const BIG = Array.from({ length: 800 }, (_, index) => `line ${index}: the quarterly figures, region by region ✓`).join("\n")
+const BIG = Array.from({ length: 800 }, (_, index) => `line ${index}: quarterly figures by region — €100 ✓`).join("\n")
 const MARKER = "Full output kept separately"
 
 const resultsOf = (request: ModelRequest) => {
@@ -105,6 +106,90 @@ test("a large tool output goes to the files bucket before its row commits; reads
   const reader = new SessionStorage(w.store, w.blobs.store, { ...settings, segments: false })
   const [restored] = await reader.restore(w.session, w.store.turnMessages(w.session, "first").filter((entry) => entry.seq === read.seq))
   assert.equal(restored?.message.role === "tool" ? restored.message.output : "", BIG)
+})
+
+function s3(fetch: typeof globalThis.fetch) {
+  return s3BlobStore({ endpoint: "https://store.example", region: "auto", bucket: "files", accessKeyId: "key-id", secretAccessKey: "test-secret", forcePathStyle: true, fetch })
+}
+
+test("a cold large output read recovers from an S3 500 and caches the verified output", async () => {
+  using w = world()
+  w.runner.send({ sessionId: w.session, messageId: "first", prompt: "Read the report", credentials: {} })
+  await w.runner.idle()
+  const [key] = w.blobs.keys(`sessions/${w.session}/bodies/`)
+  assert.ok(key)
+  w.storage.bodies.forget(key)
+  const signals: AbortSignal[] = []
+  const failure = new Response("temporary", { status: 500 })
+  w.blobs.store.get = s3(async (request, init) => {
+    assert.ok(request instanceof Request && request.method === "GET")
+    assert.equal(new URL(request.url).pathname, `/files/${key}`)
+    assert.ok(init?.signal)
+    signals.push(init.signal)
+    return signals.length === 1 ? failure : new Response(BIG)
+  }).get
+  for (let read = 0; read < 2; read++) {
+    const { status, body } = await w.read({ messageId: "first" })
+    assert.equal(status, 200)
+    assert.ok(messagesSchema.parse(body).messages.some((message) => message.output === BIG))
+    assert.equal(signals.length, 2)
+  }
+  assert.equal(signals[0], signals[1], "both attempts share one deadline")
+  assert.ok(failure.bodyUsed)
+})
+
+test("S3 reads stop after three attempts and report the last failure", async () => {
+  let attempts = 0
+  const blobs = s3(async () => new Response(`attempt ${++attempts}`, { status: 503 }))
+  await assert.rejects(blobs.get("output"), /s3_get_503: attempt 3/)
+  assert.equal(attempts, 3)
+})
+
+test("the S3 read deadline interrupts backoff before another request", async (t) => {
+  const deadline = new AbortController()
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal)
+  let calls = 0
+  const blobs = s3(async () => {
+    calls++
+    setTimeout(() => deadline.abort(), 0)
+    return new Response(null, { status: 500 })
+  })
+  await assert.rejects(blobs.get("output"), { name: "AbortError" })
+  assert.equal(calls, 1)
+})
+
+test("missing, denied, invalid and cancelled S3 reads and failed writes are never retried", async () => {
+  for (const status of [404, 401, 403, 400, 501]) {
+    let calls = 0
+    const blobs = s3(async () => {
+      calls++
+      return new Response(null, { status })
+    })
+    if (status === 404) assert.equal(await blobs.get("output"), null)
+    else await assert.rejects(blobs.get("output"), { message: `s3_get_${status}` })
+    assert.equal(calls, 1)
+  }
+  let calls = 0
+  const blobs = s3(async (request) => {
+    calls++
+    if (request instanceof Request && request.method === "PUT") return new Response(null, { status: 500 })
+    throw new DOMException("cancelled", "AbortError")
+  })
+  await assert.rejects(blobs.get("output"), { name: "AbortError" })
+  await assert.rejects(blobs.put("output", new Uint8Array(), "text/plain"), /s3_put_500/)
+  assert.equal(calls, 2)
+})
+
+test("a corrupt S3 response fails checksum verification without a retry or cache entry", async () => {
+  using w = world()
+  const { body } = await w.storage.prepare(w.session, toolMessage(BIG))
+  assert.ok(body)
+  let calls = 0
+  const reader = new SessionStorage(w.store, s3(async () => new Response(++calls === 1 ? "corrupt" : BIG)), settings)
+  await assert.rejects(reader.bodies.fetch(body), /large output checksum mismatch/)
+  assert.equal(calls, 1)
+  assert.equal(await reader.bodies.fetch(body), BIG)
+  assert.equal(calls, 2)
 })
 
 test("a large output that can't be read back fails the turn retryably, never with a cut output; step mode retries the step", async () => {

@@ -141,3 +141,19 @@ test("returns HTTP errors, null bodies, and reports errors that interrupt a resp
   const empty = open(t, createDesktopStreamFetch(async () => new Response(null, { status: 204 })), owner);
   assert.deepEqual(await empty.header, { type: "headers", status: 204, statusText: "", hasBody: false, headers: [] });
 });
+
+test("binary streaming is GET-only and restricted to a pinned extension frame path", async t => {
+  const owner = new EventEmitter();
+  const media = "application/vnd.openwork.frames";
+  const stream = createDesktopStreamFetch(async () => new Response(Uint8Array.of(0, 255, 1), { headers: { "content-type": media } }));
+  const endpoint = "https://den.example.test/api/den/v1/org/extensions/viewer/1/" + "a".repeat(64) + "/frames?channel=tab";
+  const init = { method: "GET", headers: { accept: media } };
+  for (const [target, options] of [
+    [url, init], [endpoint.replace("frames", "call"), init], [endpoint, { ...init, method: "POST" }],
+    [endpoint, { ...init, body: "data" }], [endpoint.replace("/1/", "/0/"), init],
+  ]) assert.equal((await open(t, stream, owner, target, options).header).type, "error");
+  const view = open(t, stream, owner, endpoint, init);
+  assert.equal((await view.header).type, "headers");
+  assert.deepEqual((await view.pull()).bytes, Uint8Array.of(0, 255, 1));
+  assert.equal((await view.pull()).type, "end");
+});

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { mock, test } from "node:test"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { Hono, type MiddlewareHandler } from "hono"
+import { publicCatalogModel } from "../src/remote-sessions/cloud-catalog.js"
 
 const route = "/v1/cloud/chats/composer"
 const organizationId = createDenTypeId("organization")
@@ -10,6 +11,7 @@ const modelId = "gwm_fixture"
 const models = [{ id: modelId, name: "Fixture model", protocol: "openai" }]
 const pass: MiddlewareHandler = async (_c, next) => next()
 const warn = mock.fn()
+const supportedPersistentModels = mock.fn(async () => new Set<string>())
 const catalog = mock.fn(async (_actor: { organizationId: string; userId: string }) => ({ modelId, models }))
 
 mock.module(new URL("../src/middleware/index.ts", import.meta.url), {
@@ -23,8 +25,8 @@ mock.module(new URL("../src/middleware/index.ts", import.meta.url), {
 })
 mock.module(new URL("../src/features.ts", import.meta.url), { exports: { requireFeature: () => pass } })
 mock.module(new URL("../src/observability/logger.ts", import.meta.url), { exports: { appLogger: { warn } } })
-mock.module(new URL("../src/remote-sessions/chat-cell.ts", import.meta.url), { exports: { chatCellRequest: () => assert.fail("unexpected attachment request") } })
-mock.module(new URL("../src/remote-sessions/cloud-catalog.ts", import.meta.url), { exports: { cloudChatCatalog: catalog } })
+mock.module(new URL("../src/remote-sessions/chat-cell.ts", import.meta.url), { exports: { supportedPersistentModels, chatCellRequest: () => assert.fail("unexpected attachment request") } })
+mock.module(new URL("../src/remote-sessions/cloud-catalog.ts", import.meta.url), { exports: { cloudChatCatalog: catalog, publicCatalogModel } })
 
 const { registerCloudComposerRoutes } = await import("../src/routes/remote-sessions/cloud-composer.js")
 const app = new Hono()
@@ -52,6 +54,35 @@ const unavailable = {
   message: "Couldn’t load the Cloud chat models. Try again.",
   retryable: true,
 }
+
+test("the public composer withdraws Persistent when current cell support is lost, retaining the ordinary model", async () => {
+  const persistent = { pin: "clock:1:" + "a".repeat(64), variant: "ow_persist_" + "b".repeat(24) }
+  const model = { id: modelId, name: "Astra", protocol: "openai-responses" }
+  const row = { ...model, persistent }
+  assert.equal(supportedPersistentModels.mock.callCount(), 0)
+  for (const active of [true, false]) {
+    catalog.mock.mockImplementationOnce(async () => ({ modelId, models: [row] }))
+    supportedPersistentModels.mock.mockImplementationOnce(async () => new Set(active ? [modelId] : []))
+    const response = await app.request(route)
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { modelId, agents: ["build", "plan"], models: [active ? row : model] })
+  }
+})
+
+test("the public composer filters individual grants and never returns private behavior plans", async () => {
+  const model = { id: modelId, name: "Team model", protocol: "openai-responses" }
+  const pin = "team:2:" + "1".repeat(64)
+  const choice = { pin, variant: "ow_behavior_" + "2".repeat(24), label: "Review", behaviorId: "review" }
+  const other = { ...choice, variant: "ow_behavior_" + "3".repeat(24), label: "Other", behaviorId: "other" }
+  const plan = { appendInstructions: "Private instruction" }
+  const persistent = { pin: "clock:4:" + "4".repeat(64), variant: "ow_persist_" + "5".repeat(24) }
+  const row = { ...model, behaviors: [{ ...choice, plan }, { ...other, plan }], persistent: { ...persistent, scheduled: plan } }
+  catalog.mock.mockImplementationOnce(async () => ({ modelId, models: [row] }))
+  supportedPersistentModels.mock.mockImplementationOnce(async () => new Set([modelId, modelId + ":" + choice.variant]))
+  const response = await app.request(route)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { modelId, agents: ["build", "plan"], models: [{ ...model, persistent, behaviors: [choice] }] })
+})
 
 for (const { label, run, status, body } of [
   {

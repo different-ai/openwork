@@ -1,6 +1,8 @@
 /** @jsxImportSource react */
+import { cloudTurnEffort } from "@/app/lib/model-behavior";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { isCloudEngineScope } from "@/react-app/kernel/cloud-engine";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { useCloudFolderReview } from "./cloud-folder";
 import { attachWorkspaceCopies, ConfirmCloudFiles, workspaceMentions, type CloudWorkspaceFiles } from "./cloud-workspace-files";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
@@ -8,7 +10,7 @@ import type { Agent } from "@opencode-ai/sdk/v2/client";
 import type { CloudImportedPlugin } from "@/app/cloud/import-state";
 import type { CloudChatTurn } from "@openwork/types/den/remote-sessions";
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
-import type { ComposerAttachment, McpServerEntry, McpStatusMap, ModelOption, ModelRef, SkillCard, SlashCommandOption } from "@/app/types";
+import type { ComposerAttachment, McpServerEntry, McpStatusMap, ModelOption, ModelRef, PersistentTurn, SkillCard, SlashCommandOption } from "@/app/types";
 import { t } from "@/i18n";
 import { TaskRecovery } from "@/components/chat/task-recovery";
 import { toast } from "@/components/ui/sonner";
@@ -18,7 +20,7 @@ import type { ComposerSettingsSection } from "@/react-app/domains/settings/libra
 import { THIS_COMPUTER_ID } from "@openwork/types/computer-picker";
 import { ReactSessionComposer } from "@/react-app/domains/session/surface/composer/composer";
 import { blockFirstSubmit, type StarterVariant } from "@/app/lib/analytics";
-import { firstSubmitErrorReason } from "../sync/first-submit-error";
+import { firstSubmitErrorDetail, firstSubmitErrorReason } from "../sync/first-submit-error";
 import { SessionHeaderComputerContent, SessionHeaderComputerPicker } from "@/react-app/domains/session/surface/composer/session-computer-header";
 import { usePendingComputerStore } from "@/react-app/domains/session/surface/composer/pending-computer-store";
 import { useSessionComputer } from "@/react-app/domains/session/surface/composer/use-session-computer";
@@ -132,6 +134,7 @@ export type NewTaskComposerProps = {
 };
 
 export type NewTaskComposerHandoff = {
+  persistent?: PersistentTurn;
   destination?: NewSessionDestination;
   draftKey?: string | null;
   submitted: ComposerSessionState;
@@ -178,7 +181,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   const ownedDraftKey = cloudThread?.draftKey ?? context?.draftOwnerKey;
   const draftOwnerKey = ownedDraftKey ?? "legacy";
   const workspaceFiles = cloudThread?.workspaceFiles ?? context;
-  const [fileReview, setFileReview] = useState<{ paths: string[]; key: string } | null>(null);
+  const [fileReview, setFileReview] = useState<{ paths: string[]; key: string; persistent?: PersistentTurn } | null>(null);
   const findWorkspaceFiles = workspaceFiles?.client && workspaceFiles.workspaceId ? workspaceFiles.searchFiles : emptyFiles;
   const searchCloudFiles = useCallback(async (query: string) => {
     const files = await findWorkspaceFiles(query);
@@ -338,7 +341,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   };
 
   const listSkills = workspaceClient && workspaceId
-    ? async (): Promise<SkillCard[]> => {
+    ? async (options?: { waitForConnect?: boolean }): Promise<SkillCard[]> => {
         const pushId = ++skillsConnectPushRef.current;
         const scope = readCloudInventoryScope();
         const cachedConnect = (scope ? readCachedConnectCapabilities(scope) : null) ?? EMPTY_CONNECT_CAPABILITY_INVENTORY;
@@ -352,6 +355,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
           scope: skill.scope,
           origin: "local",
         } satisfies SkillCard));
+        if (options?.waitForConnect) return [...localSkills, ...(await connectPromise).skills];
         void connectPromise.then((connect) => {
           if (skillsConnectPushRef.current !== pushId) return;
           setSkills([...localSkills, ...connect.skills]);
@@ -509,7 +513,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   const cloudSendPending = Boolean(inCloud && !cloudBlock && (cloudThread?.sendPending || (needsCloudModel && !cloudOptions.error)));
   const cloudSendDisabled = inCloud && Boolean(cloudBlock || cloudSendPending || needsCloudModel);
 
-  const handleRunTask = async (confirmedKey?: string) => {
+  const handleRunTask = async (confirmedKey?: string, persistent?: PersistentTurn) => {
     const submissionHolder = continuationHolderRef.current;
     const originalDraft = submissionHolder.state.draft;
     if (submittingRef.current || controlsBusy || submissionHolder.frozen || (!originalDraft.trim() && !submissionHolder.state.attachments.length)) return;
@@ -519,20 +523,20 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     const resolved = resolvePastedTextPlaceholders(originalDraft, submitted.pasteParts);
     const paths = inCloud ? workspaceMentions(submitted, cloudThread?.recentFiles ?? []) : [];
     if (registeredSession && (paths.length || submitted.attachments.length || Object.keys(submitted.mentions).some(name => resolved.includes(name)))) {
-      blockFirstSubmit("attachment");
+      blockFirstSubmit("attachment", "remote_attachment");
       setDestinationError("Remote sessions accept text only. Remove attachments and mentions or choose a Cloud chat.");
       return;
     }
     const reviewKey = JSON.stringify([draftOwnerKey, remoteHelperScope, workspaceFiles?.workspaceId, paths, revision]);
     if (confirmedKey && (!inCloud || confirmedKey !== reviewKey)) {
-      blockFirstSubmit("attachment");
+      blockFirstSubmit("attachment", "draft_changed");
       setDestinationError("The draft or workspace changed. Review your files before sending.");
       return;
     }
     if (paths.length && !confirmedKey) {
-      if (workspaceFiles?.client && workspaceFiles.workspaceId) setFileReview({ paths, key: reviewKey });
+      if (workspaceFiles?.client && workspaceFiles.workspaceId) setFileReview({ paths, key: reviewKey, persistent });
       else {
-        blockFirstSubmit("attachment");
+        blockFirstSubmit("attachment", "file_review");
         setDestinationError("Attach these files from your device before sending to Cloud.");
       }
       return;
@@ -559,6 +563,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         const turn = {
           ...await prepareCloudDraft(prepared, text),
           ...(registeredSession ? {} : cloudOptions.turn),
+          ...(persistent ? { model: cloudTurnEffort(cloudOptions.turn.model, persistent, cloudOptions.settings.modelOptions) } : {}),
           ...(promptContext ? { promptContext } : {}),
         };
         if (continuationHolderRef.current !== submissionHolder || submissionHolder.frozen) return;
@@ -574,7 +579,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
           consume(submissionHolder.frozen);
         }
       } catch (error) {
-        blockFirstSubmit(firstSubmitErrorReason(error, sending ? "runtime" : "attachment"));
+        blockFirstSubmit(firstSubmitErrorReason(error, sending ? "runtime" : "attachment"), firstSubmitErrorDetail(error));
         if (continuationHolderRef.current === submissionHolder && !submissionHolder.frozen) {
           const presentation = presentOpencodeSessionError(error, "Couldn’t send your message");
           if (sending) setSubmissionError(presentation);
@@ -597,6 +602,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     }
     try {
       const work = props.onRunTask(resolved, submitted.attachments, {
+        ...(persistent ? { persistent } : {}),
         destination: context?.destination,
         draftKey,
         submitted,
@@ -615,7 +621,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       if (context?.draftOwnerKey) useComposerStateStore.getState().clearSession(context.draftOwnerKey);
     } catch (error) {
       if (submissionHolder.consumed) return;
-      blockFirstSubmit(firstSubmitErrorReason(error));
+      blockFirstSubmit(firstSubmitErrorReason(error), firstSubmitErrorDetail(error));
       if (continuationHolderRef.current !== submissionHolder || submissionHolder.frozen) {
         const existing = useComposerStateStore.getState().sessions[submissionHolder.ownerKey];
         if (context?.draftOwnerKey && !existing?.draft && !existing?.attachments.length) {
@@ -748,7 +754,8 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         }}
       />
     ) : null;
-  const composer = (
+  const disabled = cloudRunning ? submissionPreparing : inCloud ? cloudSendDisabled : Boolean(context?.modelUnavailable);
+  const editor = (
     <ReactSessionComposer
       key={inCloud ? JSON.stringify(["cloud", draftKey, remoteHelperScope]) : "device"}
       {...(inCloud ? cloudOptions.settings : localSettings)}
@@ -762,6 +769,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         selectedId: computerTarget.selectedId,
         onSelect: computerTarget.select,
       } : undefined}
+      draftFocusKey={context?.destination && !context.destination.parent ? context.workspaceId ?? undefined : undefined}
       inlineSuggestions={inCloud || context?.inlineSuggestions}
       contextControl={!inCloud && context?.destination?.workspaceId && context.workspaceOptions ? <NewTaskDestinationMenu
         destination={context.destination}
@@ -790,6 +798,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       mentions={mentions}
       onDraftChange={handleDraftChange}
       onSend={handleRunTask}
+      onPersistentSend={!inCloud && context?.destination?.parent ? undefined : turn => handleRunTask(undefined, turn)}
       onSteer={keepDraftUntilIdle}
       onQueue={keepDraftUntilIdle}
       onStop={submissionPreparing ? noop : cloudThread?.onStop ?? noop}
@@ -799,7 +808,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       submissionPreparing={submissionPreparing}
       submissionPreparingLabel={failedSubmission ? "Restore the unsent message before sending" : "Send"}
       queuedCount={0}
-      disabled={cloudRunning ? submissionPreparing : inCloud ? cloudSendDisabled : Boolean(context?.modelUnavailable)}
+      disabled={disabled}
       disabledReasons={cloudRunning ? ["send_submitting"] : cloudBlock || cloudThread?.sendPending ? ["send_admission_unknown"] : ["send_model_unavailable"]}
       preparingReasons={failedSubmission ? ["send_restore_unsent"] : cloudThread ? ["send_submitting"] : ["send_creating_session"]}
       statusLabel=""
@@ -823,24 +832,52 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       draftScopeKey={ownedDraftKey || `new-task:${workspaceId ?? "chat-first"}`}
     />
   );
+  const composer = (
+    <PublicPart path="session.newTask.composer" value={{ cloud: inCloud, busy: controlsBusy, disabled }}>
+      {editor}
+    </PublicPart>
+  );
+  const restoreDisabled = Boolean(props.draft || attachments.length);
 
   return (
     <div className={inCloud ? "min-w-0" : undefined}>
       {fileReview && inCloud ? <ConfirmCloudFiles paths={fileReview.paths} close={() => setFileReview(null)} send={() => {
         setFileReview(null);
-        void handleRunTask(fileReview.key);
+        void handleRunTask(fileReview.key, fileReview.persistent);
       }} /> : null}
       {foldersSupported ? folderReview.dialog : null}
-      {inCloud ? <span role="status" className="sr-only">{cloudSendPending && !cloudRunning ? "You can keep drafting while Cloud connects." : ""}</span> : null}
-      {cloudSelection?.computer?.registered && !cloudThread ? <p role="status" className="mb-2 text-sm text-muted-foreground">Start a session on {cloudSelection.computer.label} using its default model. Text only.</p> : null}
-      {statusError ? <div role={destinationError ? "alert" : "status"} className={destinationError ? "mb-2 text-sm text-destructive" : "mb-2 text-sm text-muted-foreground"}>{statusError}</div> : null}
-      {displayedSubmissionError ? <TaskRecovery title={isGatewayProviderAuthFailure ? displayedSubmissionError.title : displayedSubmissionError.kind === "generic" ? "Couldn’t send your message" : displayedSubmissionError.title}
-        description={isGatewayProviderAuthFailure ? displayedSubmissionError.description : failedSubmission ? "Your unsent message is saved below." : "Your draft is still here. Try sending it again."}
-        technicalDetails={displayedSubmissionError.technicalDetails} /> : null}
-      {failedSubmission ? <button type="button" disabled={Boolean(props.draft || attachments.length)} className="mb-2 text-sm disabled:opacity-50" onClick={() => {
-        restoreComposer(failedSubmission);
-        setFailedSubmission(null);
-      }}>Clear the current draft to restore the unsent message</button> : null}
+      {inCloud ? (
+        <PublicPart path="session.newTask.cloud.connecting" active={cloudSendPending && !cloudRunning} value={{}}>
+          <span role="status" className="sr-only">{cloudSendPending && !cloudRunning ? "You can keep drafting while Cloud connects." : ""}</span>
+        </PublicPart>
+      ) : null}
+      {cloudSelection?.computer?.registered && !cloudThread ? (
+        <PublicPart path="session.newTask.cloud.remote" value={{}}>
+          <p role="status" className="mb-2 text-sm text-muted-foreground">Start a session on {cloudSelection.computer.label} using its default model. Text only.</p>
+        </PublicPart>
+      ) : null}
+      {statusError ? (
+        <PublicPart path="session.newTask.problem" value={{ kind: destinationError ? "destination" : "cloud" }}>
+          <div role={destinationError ? "alert" : "status"} className={destinationError ? "mb-2 text-sm text-destructive" : "mb-2 text-sm text-muted-foreground"}>{statusError}</div>
+        </PublicPart>
+      ) : null}
+      {displayedSubmissionError ? (
+        <PublicPart path="session.newTask.recovery" value={{ unsent: Boolean(failedSubmission) }}>
+          <TaskRecovery title={isGatewayProviderAuthFailure ? displayedSubmissionError.title : displayedSubmissionError.kind === "generic" ? "Couldn’t send your message" : displayedSubmissionError.title}
+            description={isGatewayProviderAuthFailure ? displayedSubmissionError.description : failedSubmission ? "Your unsent message is saved below." : "Your draft is still here. Try sending it again."}
+            technicalDetails={displayedSubmissionError.technicalDetails} />
+        </PublicPart>
+      ) : null}
+      {failedSubmission ? (
+        <PublicPart path="session.newTask.recovery.restore" value={{ label: "Clear the current draft to restore the unsent message", disabled: restoreDisabled }}>
+          {({ label }) => (
+            <button type="button" disabled={restoreDisabled} className="mb-2 text-sm disabled:opacity-50" onClick={() => {
+              restoreComposer(failedSubmission);
+              setFailedSubmission(null);
+            }}>{label}</button>
+          )}
+        </PublicPart>
+      ) : null}
       {inCloud ? <SessionReferenceProvider inventories={EMPTY_SESSION_REFERENCES} onOpenReference={noop}>
         <SessionHeaderComputerContent>{cloudComputer}</SessionHeaderComputerContent>
         {composer}

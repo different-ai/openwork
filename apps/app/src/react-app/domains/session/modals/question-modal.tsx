@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { t } from "@/i18n";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import {
   isQuestionCollapseChord,
   QUESTION_COLLAPSE_PANEL_CLASS,
@@ -22,6 +23,7 @@ export type QuestionPanelProps = {
   requestId?: string;
   shortcutActive?: boolean;
   variant?: "composer" | "thread";
+  inlineFlow?: { onUsed: () => void };
 };
 
 type QuestionState = {
@@ -138,6 +140,13 @@ function saveQuestionDraft(requestId: string, draft: QuestionDraft) {
   if (!oldest.done) questionDrafts.delete(oldest.value);
 }
 
+export function typedQuestionAnswers(requestId: string, questions: QuestionInfo[], text: string): string[][] | null {
+  const draft = questionDrafts.get(requestId)?.state;
+  const index = draft?.currentIndex ?? 0;
+  if (!questions[index] || questions[index].custom === false) return null;
+  return questions.map((_, position) => position < index ? draft?.answers[position] ?? [] : position === index ? [text] : []);
+}
+
 export function clearQuestionDrafts() {
   questionDrafts.clear();
 }
@@ -147,7 +156,7 @@ const QUESTION_TEXT_SCROLLS_IN_WINDOW_SHARE =
 const QUESTION_OPTIONS_SCROLL_IN_WINDOW_SHARE = "max-h-[min(18rem,40vh)] space-y-3 overflow-auto px-4 py-3";
 
 export function QuestionPanel(props: QuestionPanelProps) {
-  const draftKey = props.collapsible ? props.requestId : undefined;
+  const draftKey = props.collapsible || props.inlineFlow ? props.requestId : undefined;
   const [state, dispatch] = useReducer(
     questionReducer,
     draftKey,
@@ -222,7 +231,10 @@ export function QuestionPanel(props: QuestionPanelProps) {
       return;
     }
     void Promise.resolve(sent)
-      .catch(() => {})
+      .catch(() => {
+        settledDraftKey.current = undefined;
+        if (draftKey) saveQuestionDraft(draftKey, { state: stateRef.current, collapsed });
+      })
       .finally(() => {
         replying.current = false;
       });
@@ -231,6 +243,11 @@ export function QuestionPanel(props: QuestionPanelProps) {
     settledDraftKey.current = draftKey;
     if (draftKey) questionDrafts.delete(draftKey);
     props.onDismiss?.();
+  };
+  const skip = () => {
+    if (!props.inlineFlow) return dismiss();
+    props.inlineFlow.onUsed();
+    commitAnswer(state.currentIndex, []);
   };
 
   const currentQuestion = props.questions[state.currentIndex];
@@ -285,10 +302,14 @@ export function QuestionPanel(props: QuestionPanelProps) {
     });
   };
   const backButton = canGoBack ? (
-    <Button variant="ghost" size="sm" disabled={props.busy} onClick={goBack} data-question-back="">
-      <ChevronLeft data-icon="inline-start" />
-      {t("common.back")}
-    </Button>
+    <PublicPart path="session.question.back" value={{ label: t("common.back"), Icon: ChevronLeft, disabled: props.busy }}>
+      {({ label, Icon }) => (
+        <Button variant="ghost" size={props.variant === "thread" ? "xs" : "sm"} disabled={props.busy} onClick={goBack} data-question-back="">
+          <Icon data-icon="inline-start" />
+          {label}
+        </Button>
+      )}
+    </PublicPart>
   ) : null;
 
   const toggleOption = (option: string) => {
@@ -309,13 +330,20 @@ export function QuestionPanel(props: QuestionPanelProps) {
   const focusCustomInput = useRef(false);
   if (!currentQuestion) return null;
 
+  const progress = { current: state.currentIndex + 1, total: props.questions.length };
+  const counter = (
+    <PublicPart path="session.question.progress" value={progress}>
+      {t("question_modal.question_counter", undefined, progress)}
+    </PublicPart>
+  );
+
   if (props.variant === "thread") {
     const otherSelected = customAnswerEnabled && state.customAnswerActive;
     const questionTextId = `question-text-${props.requestId ?? "thread"}-${state.currentIndex}`;
     const described = options.some(({ description, label }) => description && description !== label);
     const controlClass = "inline-flex min-h-8 max-w-full cursor-pointer gap-2.5 text-start text-sm text-foreground transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-60";
     const choiceClass = described
-      ? `${controlClass} w-full items-start rounded-lg px-2 py-2 hover:bg-muted/70 aria-checked:bg-muted`
+      ? `${controlClass} w-full items-start rounded-lg px-2 py-0.5 hover:bg-muted/70 aria-checked:bg-muted`
       : `${controlClass} items-center rounded-full border border-foreground/15 px-3 py-1 hover:bg-muted aria-checked:border-foreground aria-checked:bg-muted`;
     const optionRole = currentQuestion.multiple ? "checkbox" : "radio";
     const selection = state.currentSelection.filter(Boolean);
@@ -355,7 +383,7 @@ export function QuestionPanel(props: QuestionPanelProps) {
     };
     return (
       <section
-        className="my-2 flex w-full min-w-0 flex-col gap-3 rounded-2xl border border-foreground/15 bg-background px-4 py-3.5 text-foreground shadow-xs"
+        className="my-2 flex w-full min-w-0 flex-col gap-2 rounded-2xl border border-foreground/15 bg-background px-4 py-2 text-foreground shadow-xs"
         data-question-variant="thread"
         aria-label={currentQuestion.header || t("common.question")}
       >
@@ -396,14 +424,22 @@ export function QuestionPanel(props: QuestionPanelProps) {
                   aria-checked={selected}
                   tabIndex={currentQuestion.multiple ? undefined : idx === tabStop ? 0 : -1}
                   disabled={props.busy}
-                  onClick={() => pick(option.label, idx)}
+                  onClick={(event) => {
+                    if (props.inlineFlow && event.detail > 1) return;
+                    if (props.inlineFlow && !currentQuestion.multiple && !isLastQuestion && !props.busy) {
+                      commitAnswer(state.currentIndex, [option.label]);
+                      props.inlineFlow.onUsed();
+                      return;
+                    }
+                    pick(option.label, idx);
+                  }}
                   className={choiceClass}
                 >
                   {indicator(selected)}
                   <span className="min-w-0 wrap-anywhere">
                     <span className={described ? "font-medium" : undefined} data-option-label="">{recommendation ? recommendation[1] : option.label}</span>
-                    {recommendation && <>{" "}<span className="ms-1 text-xs font-medium text-green-11">{recommendation[2]}</span></>}
-                    {description ? <>{" "}<span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground" data-option-description="">{description}</span></> : null}
+                    {recommendation && <>{" "}<span className="ms-1 text-xs font-medium text-green-11">({recommendation[2]})</span></>}
+                    {description ? <>{" "}<span className="block text-xs leading-4 text-muted-foreground" data-option-description="">{description}</span></> : null}
                   </span>
                 </button>
               );
@@ -424,7 +460,7 @@ export function QuestionPanel(props: QuestionPanelProps) {
             ) : null}
           </div>
         )}
-        <div className="flex flex-wrap items-center gap-2 border-t border-foreground/10 pt-3" data-question-actions="">
+        <div className="flex flex-wrap items-center gap-2 border-t border-foreground/10 pt-2" data-question-actions="">
           {customAnswerVisible ? (
             <Input
               ref={(input) => {
@@ -446,23 +482,13 @@ export function QuestionPanel(props: QuestionPanelProps) {
               className="h-8 min-w-0 basis-full text-sm"
             />
           ) : null}
-          {canGoBack ? (
-            <Button variant="ghost" size="xs" disabled={props.busy} onClick={goBack} data-question-back="">
-              <ChevronLeft data-icon="inline-start" />
-              {t("common.back")}
-            </Button>
-          ) : null}
+          {backButton}
           {props.questions.length > 1 ? (
-            <span className="text-xs text-muted-foreground">
-              {t("question_modal.question_counter", undefined, {
-                current: state.currentIndex + 1,
-                total: props.questions.length,
-              })}
-            </span>
+            <span className="text-xs text-muted-foreground">{counter}</span>
           ) : null}
           <div className="ms-auto flex items-center gap-2">
             {props.onDismiss ? (
-              <Button variant="ghost" size="sm" className="text-muted-foreground" disabled={props.busy} title={t("question_modal.dismiss_hint")} onClick={dismiss}>
+              <Button variant="ghost" size="sm" className="text-muted-foreground" disabled={props.busy} title={t("question_modal.dismiss_hint")} onClick={skip}>
                 {t("question_modal.skip")}
               </Button>
             ) : null}
@@ -521,9 +547,13 @@ export function QuestionPanel(props: QuestionPanelProps) {
         {customAnswerEnabled ? (
           <div className={textOnly ? undefined : "border-t border-dls-border pt-3"}>
             {textOnly ? null : (
-              <label className="block text-xs font-semibold text-dls-secondary mb-2 uppercase tracking-wide">
-                {t("question_modal.custom_answer_label")}
-              </label>
+              <PublicPart path="session.question.customAnswerHelp" value={{ label: t("question_modal.custom_answer_label") }}>
+                {({ label }) => (
+                  <label className="block text-xs font-semibold text-dls-secondary mb-2 uppercase tracking-wide">
+                    {label}
+                  </label>
+                )}
+              </PublicPart>
             )}
             <div className="flex items-center gap-2">
               <input
@@ -585,8 +615,12 @@ export function QuestionPanel(props: QuestionPanelProps) {
       </div>
   );
 
+  const heading = currentQuestion.header || (
+    <PublicPart path="session.question.fallbackHeading" value={{ label: t("common.question") }}>
+      {({ label }) => label}
+    </PublicPart>
+  );
   if (props.collapsible) {
-    const heading = currentQuestion.header || t("common.question");
     return (
       <Collapsible
         open={!collapsed}
@@ -610,29 +644,28 @@ export function QuestionPanel(props: QuestionPanelProps) {
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <div className="text-sm font-medium leading-5 text-gray-12">{heading}</div>
-                  <div className="text-[11px] font-medium leading-4 text-gray-9">
-                    {t("question_modal.question_counter", undefined, {
-                      current: state.currentIndex + 1,
-                      total: props.questions.length,
-                    })}
-                  </div>
+                  <div className="text-[11px] font-medium leading-4 text-gray-9">{counter}</div>
                 </div>
               </div>
             )}
-            <CollapsibleTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className={`shrink-0 text-gray-10 aria-expanded:text-gray-10 aria-expanded:hover:text-foreground ${collapsed ? "-mr-2" : "-mt-1"}`}
-                />
-              }
-              data-question-collapse-toggle=""
-            >
-              {collapsed ? <ChevronUp data-icon="inline-start" /> : <ChevronDown data-icon="inline-start" />}
-              {collapsed ? t("question_modal.expand") : t("question_modal.collapse")}
-              <span className="text-[11px] font-normal text-gray-9" aria-hidden="true">{questionCollapseChordLabel()}</span>
-            </CollapsibleTrigger>
+            <PublicPart path="session.question.disclosure" value={{ Icon: collapsed ? ChevronUp : ChevronDown, expanded: !collapsed }}>
+              {({ Icon }) => (
+                <CollapsibleTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className={`shrink-0 text-gray-10 aria-expanded:text-gray-10 aria-expanded:hover:text-foreground ${collapsed ? "-mr-2" : "-mt-1"}`}
+                    />
+                  }
+                  data-question-collapse-toggle=""
+                >
+                  <Icon data-icon="inline-start" />
+                  {collapsed ? t("question_modal.expand") : t("question_modal.collapse")}
+                  <span className="text-[11px] font-normal text-gray-9" aria-hidden="true">{questionCollapseChordLabel()}</span>
+                </CollapsibleTrigger>
+              )}
+            </PublicPart>
             {props.onDismiss && !collapsed ? (
               <Button
                 variant="ghost"
@@ -665,15 +698,8 @@ export function QuestionPanel(props: QuestionPanelProps) {
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <div className="text-sm font-medium leading-5 text-gray-12">
-                {currentQuestion.header || t("common.question")}
-              </div>
-              <div className="text-[11px] font-medium leading-4 text-gray-9">
-                {t("question_modal.question_counter", undefined, {
-                  current: state.currentIndex + 1,
-                  total: props.questions.length,
-                })}
-              </div>
+              <div className="text-sm font-medium leading-5 text-gray-12">{heading}</div>
+              <div className="text-[11px] font-medium leading-4 text-gray-9">{counter}</div>
             </div>
           </div>
           {props.onDismiss ? (

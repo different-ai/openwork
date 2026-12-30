@@ -8,7 +8,7 @@ const CONNECTION_LOOKUP_TIMEOUT_MS = 1_500
 type RunStepOutcome = "done" | "failed" | "blocked" | "asked"
 type ConnectionId = DenTypeId<"externalMcpConnection">
 export type RunStepCandidate = { connectionId: ConnectionId; tool: string; outcome?: RunStepOutcome }
-type RunStepFacts = { tool: string; connectionName: string; outcome: RunStepOutcome }
+type RunStepFacts = { connectionId: ConnectionId; tool: string; connectionName: string; outcome: RunStepOutcome }
 
 type ToolCall = Pick<Extract<RunnerMessage, { role: "assistant" }>["toolCalls"][number], "name" | "input">
 type ToolReply = Pick<Extract<RunnerMessage, { role: "tool" }>, "isError" | "output">
@@ -50,7 +50,7 @@ export async function collectRunStepFacts(
     const names = new Map(rows.map((row) => [row.id, runStepConnectionName(row.name)]))
     for (const [index, { connectionId, tool, outcome }] of steps) {
       const connectionName = names.get(connectionId)
-      if (connectionName !== undefined && outcome !== undefined) facts.set(index, { tool, connectionName, outcome })
+      if (connectionName !== undefined && outcome !== undefined) facts.set(index, { connectionId, tool, connectionName, outcome })
     }
     return facts
   } catch {

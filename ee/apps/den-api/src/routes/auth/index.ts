@@ -54,7 +54,7 @@ import { getAuthRequestEmail, getSingleOrgEmailSignupPolicyViolation, type Singl
 import { samlResponsePolicyMiddleware } from "../../sso-saml-response-middleware.js"
 import { authorizeOrganizationSsoCallback, failOrganizationSsoTestIntent } from "../../sso-test-lifecycle.js"
 import { getRequestSession, readSignedSessionCookieToken, requestHasOrganizationBoundSession, revokeBearerSession, type AuthContextVariables } from "../../session.js"
-import { resolveEmailTransport } from "@openwork/email"
+import { resolveEmailTransport } from "@openwork/email/transport"
 import { emailConfig } from "../../utils/email/send-email.js"
 import { withoutRecoveryEmail } from "../../member-password-recovery.js"
 import { checkRateLimit } from "../../utils/rate-limit.js"

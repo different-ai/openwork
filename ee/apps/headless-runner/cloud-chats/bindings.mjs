@@ -9,7 +9,7 @@ const receiptKey = (sessionId, callId) => `cloud-chat:receipt:${JSON.stringify([
 const isId = value => typeof value === "string" && value.trim().length > 0 && value.length <= 512
 const isRevision = value => value === null || isId(value)
 const managedId = "managed"
-const isSandbox = id => /^sandbox_[a-f0-9]{64}(?:_rdv_[0-9a-z]{26})?$/.test(id)
+const isSandbox = id => /^sandbox_[a-f0-9]{64}(?:_rdv_[0-9a-z]{26}|_ext)?$/.test(id)
 const isRegistered = id => id.startsWith("rdv_") || id === managedId || isSandbox(id)
 const denPath = "/v1/internal/cloud-chats"
 
@@ -69,7 +69,7 @@ export function createBindingStore(ctx, env, owner) {
         method: body === undefined ? "GET" : "POST",
         headers: {
           ...headers,
-          ...(registered && path === "/computers" ? { "x-openwork-chat-sandboxes": "1" } : {}),
+          ...(registered && path === "/computers" ? { "x-openwork-chat-sandboxes": "1", "x-openwork-chat-machines": "1" } : {}),
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
         },
         body,

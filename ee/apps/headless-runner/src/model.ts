@@ -127,9 +127,9 @@ async function openResponse(input: {
   headers: Record<string, string>
   body: unknown
   signal: AbortSignal
-}): Promise<Response> {
+}, maxAttempts = MAX_ATTEMPTS): Promise<Response> {
   let lastError: ModelError | undefined
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     if (lastError) await input.sleep(lastError.retryAfterMs ?? 1000 * 2 ** (attempt - 2), input.signal)
     let response: Response
     const deadline = new AbortController()
@@ -208,18 +208,24 @@ async function* sseData(response: Response, signal: AbortSignal): AsyncGenerator
       }
     }
   } finally {
+    void reader.cancel().catch(() => {})
     reader.releaseLock()
   }
 }
 
-async function withStreamRetries(request: ModelRequest, sleep: Sleep, run: () => Promise<ModelStep>): Promise<ModelStep> {
+async function withStreamRetries(
+  request: ModelRequest,
+  sleep: Sleep,
+  run: () => Promise<ModelStep>,
+  shouldRetry = (error: ModelError) => error.code === "model_stream_interrupted",
+): Promise<ModelStep> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await run()
     } catch (error) {
-      if (request.signal.aborted || !(error instanceof ModelError) || error.code !== "model_stream_interrupted" || attempt >= MAX_ATTEMPTS) throw error
+      if (request.signal.aborted || !(error instanceof ModelError) || !shouldRetry(error) || attempt >= MAX_ATTEMPTS) throw error
       request.onReset?.()
-      await sleep(1000 * 2 ** (attempt - 1), request.signal)
+      await sleep(error.retryAfterMs ?? 1000 * 2 ** (attempt - 1), request.signal)
     }
   }
 }
@@ -708,6 +714,43 @@ const openAIResponse = z.object({
     .optional(),
 })
 
+const chatErrorStatus = new Map<string, number>([
+  ["invalid_request_error", 400], ["upstream_request_rejected", 400],
+  ["invalid_api_key", 401], ["authentication_error", 401], ["provider_authentication_failed", 401],
+  ["insufficient_quota", 402], ["upstream_quota_exhausted", 402], ["provider_budget_exceeded", 402],
+  ["forbidden", 403], ["permission_error", 403], ["permission_denied", 403],
+  ["provider_permission_denied", 403], ["provider_access_denied", 403], ["upstream_access_denied", 403],
+  ["model_not_found", 404], ["upstream_model_unavailable", 404], ["context_length_exceeded", 413],
+  ["rate_limit_exceeded", 429], ["rate_limit_error", 429], ["upstream_rate_limited", 429],
+  ["server_error", 500], ["upstream_unreachable", 502],
+  ["overloaded", 503], ["overloaded_error", 503], ["server_is_overloaded", 503],
+  ["service_unavailable", 503], ["upstream_unavailable", 503],
+  ["upstream_timeout", 504],
+])
+
+const chatError = z.object({
+  code: z.union([z.string(), z.number()]).nullish().catch(undefined),
+  type: z.string().nullish().catch(undefined),
+})
+
+function chatStreamError(error: unknown): ModelError {
+  const parsed = chatError.safeParse(error)
+  const kind = String(parsed.data?.code ?? parsed.data?.type ?? "")
+  if (kind === "upstream_incomplete" || kind === "upstream_interrupted") return streamInterrupted()
+  const numeric = /^(?:http_)?([45]\d{2})$/.exec(kind)
+  const status = numeric ? Number(numeric[1]) : chatErrorStatus.get(kind)
+  if (!status) return new ModelError("model_failed", "The provider reported an error while answering.", false)
+  const retryable = RETRYABLE_STATUS.has(status)
+  const detail = status === 401 || status === 403 ? "The provider denied access to this model."
+    : status === 402 ? "The provider's model allowance has been exhausted."
+    : status === 404 ? "The selected model is unavailable. Choose another model."
+    : status === 413 ? "The request exceeds the model's context window."
+    : status === 429 ? "The provider is rate limiting requests. Try again later."
+    : retryable ? "The model is temporarily unavailable. Try again later."
+    : "The provider rejected the model request."
+  return new ModelError(`model_http_${status}`, detail, retryable, undefined, detail)
+}
+
 const openAIChunk = z
   .object({
     model: z.string().nullish(),
@@ -756,6 +799,7 @@ async function readOpenAIStream(
   let model: string | undefined
   try {
     for await (const raw of sseData(response, signal)) {
+      if (raw && typeof raw === "object" && "error" in raw && raw.error != null) throw chatStreamError(raw.error)
       const chunk = openAIChunk.safeParse(raw)
       if (!chunk.success) continue
       model = reportedModel(chunk.data.model) ?? model
@@ -827,7 +871,10 @@ export function openAIModel(options: { baseUrl: string; maxOutputTokens: number;
       })
       if (request.onText) {
         const onText = request.onText
-        return withStreamRetries(request, sleep, async () => readOpenAIStream(await openResponse(call(true)), request.signal, onText, request.onTool))
+        return withStreamRetries(request, sleep, async () =>
+          readOpenAIStream(await openResponse(call(true), 1), request.signal, onText, request.onTool),
+          error => error.retryable,
+        )
       }
       const json = await postJson(call(false))
       const parsed = openAIResponse.safeParse(json)

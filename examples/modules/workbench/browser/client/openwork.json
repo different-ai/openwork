@@ -1,0 +1,12 @@
+{
+  "id": "review-browser",
+  "version": "1.0.0",
+  "name": "Review browser",
+  "client": "client.tsx",
+  "permissions": [
+    "service.browser-lab.describeTab",
+    "channel.browser-lab.viewport.watch",
+    "channel.browser-lab.viewport.control"
+  ],
+  "requiredPermissions": []
+}

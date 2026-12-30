@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { useEffect, useState } from "react";
 import { CircleAlert, Info, Lock } from "lucide-react";
 
@@ -51,10 +52,12 @@ function UpdateDownloadProgress(props: UpdateDownloadProgressProps) {
   );
 
   return (
-    <Progress value={progressPercent} className="w-full">
-      <ProgressLabel className="text-sm text-muted-foreground font-normal">{progressLabel}</ProgressLabel>
-      <ProgressValue className="text-sm" />
-    </Progress>
+    <PublicPart path="settings.updates.progress" value={{ percent: progressPercent }}>
+      <Progress value={progressPercent} className="w-full">
+        <ProgressLabel className="text-sm text-muted-foreground font-normal">{progressLabel}</ProgressLabel>
+        <ProgressValue className="text-sm" />
+      </Progress>
+    </PublicPart>
   );
 }
 
@@ -147,80 +150,100 @@ export function UpdatesView(props: UpdatesViewProps) {
     return (
       <LayoutStack>
         <LayoutSectionItem>
-          <dl data-testid="updates-versions" className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-6 gap-y-3 text-sm">
-            <dt className="font-medium">{t("updates.current_version")}</dt>
-            <dd data-testid="updates-current-version" className="min-w-0 break-all text-right font-mono text-muted-foreground">
-              {props.appVersion ? `v${props.appVersion}` : "—"}
-            </dd>
-          </dl>
-          <Alert data-testid={policyPending ? "updates-policy-pending" : "updates-managed"}>
-            {updatesManaged ? <Lock aria-hidden="true" /> : null}
-            <AlertDescription>
-              {policyPending ? t("settings.updates_policy_pending") : (
-                <>
-                  {t("settings.updates_managed_by_it")}
-                  {props.updateEnv?.policySource === "device" ? ` (${t("settings.updates_via_device_policy")})` : null}
-                  {props.updateEnv?.policySource === "den" ? ` (${t("settings.updates_via_org_admin")})` : null}
-                </>
-              )}
-            </AlertDescription>
-          </Alert>
+          <PublicPart path="settings.updates.versions" value={{ currentKnown: Boolean(props.appVersion), latestKnown: false }}>
+            <dl data-testid="updates-versions" className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-6 gap-y-3 text-sm">
+              <dt className="font-medium">{t("updates.current_version")}</dt>
+              <dd data-testid="updates-current-version" className="min-w-0 break-all text-right font-mono text-muted-foreground">
+                {props.appVersion ? `v${props.appVersion}` : "—"}
+              </dd>
+            </dl>
+          </PublicPart>
+          <PublicPart path="settings.updates.policy" value={{ pending: policyPending }}>
+            <Alert data-testid={policyPending ? "updates-policy-pending" : "updates-managed"}>
+              {updatesManaged ? <Lock aria-hidden="true" /> : null}
+              <AlertDescription>
+                {policyPending ? t("settings.updates_policy_pending") : (
+                  <>
+                    {t("settings.updates_managed_by_it")}
+                    {props.updateEnv?.policySource === "device" ? ` (${t("settings.updates_via_device_policy")})` : null}
+                    {props.updateEnv?.policySource === "den" ? ` (${t("settings.updates_via_org_admin")})` : null}
+                  </>
+                )}
+              </AlertDescription>
+            </Alert>
+          </PublicPart>
         </LayoutSectionItem>
       </LayoutStack>
     );
   }
 
+  const checkDisabled = !updatesSupported || props.busy || checking || updateState === "downloading" || checkCooldown;
+  const downloadDisabled = !updatesSupported || props.busy || checking || !canDownload;
+  const installDisabled = !updatesSupported || props.busy || updateState !== "ready";
+
   return (
     <LayoutStack>
       <LayoutSectionItem>
-        <dl data-testid="updates-versions" className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-6 gap-y-3 text-sm">
-          <dt className="font-medium">{t("updates.current_version")}</dt>
-          <dd data-testid="updates-current-version" className="min-w-0 break-all text-right font-mono text-muted-foreground">
-            {props.appVersion ? `v${props.appVersion}` : "—"}
-          </dd>
-          <dt className="font-medium">{t("updates.latest_version")}</dt>
-          <dd data-testid="updates-latest-version" className="min-w-0 break-all text-right font-mono text-muted-foreground">
-            {latestVersion ? `v${latestVersion}` : t("updates.not_checked")}
-          </dd>
-        </dl>
+        <PublicPart path="settings.updates.versions" value={{ currentKnown: Boolean(props.appVersion), latestKnown: Boolean(latestVersion) }}>
+          <dl data-testid="updates-versions" className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-6 gap-y-3 text-sm">
+            <dt className="font-medium">{t("updates.current_version")}</dt>
+            <dd data-testid="updates-current-version" className="min-w-0 break-all text-right font-mono text-muted-foreground">
+              {props.appVersion ? `v${props.appVersion}` : "—"}
+            </dd>
+            <dt className="font-medium">{t("updates.latest_version")}</dt>
+            <dd data-testid="updates-latest-version" className="min-w-0 break-all text-right font-mono text-muted-foreground">
+              {latestVersion ? `v${latestVersion}` : t("updates.not_checked")}
+            </dd>
+          </dl>
+        </PublicPart>
 
         <LayoutSectionItemHeader>
-          <div data-testid="updates-status" role="status" className="min-h-9 min-w-0 wrap-anywhere pt-2 text-sm text-muted-foreground">
-            {checkingForNewer
-              ? t("settings.update_ready_version", undefined, { version: updateVersion ?? "" })
-              : statusLabel}
-            {checkingForNewer ? <p>{t("settings.update_checking")}</p> : null}
-          </div>
+          <PublicPart path="settings.updates.status" value={{ state: updateState, checking }}>
+            <div data-testid="updates-status" role="status" className="min-h-9 min-w-0 wrap-anywhere pt-2 text-sm text-muted-foreground">
+              {checkingForNewer
+                ? t("settings.update_ready_version", undefined, { version: updateVersion ?? "" })
+                : statusLabel}
+              {checkingForNewer ? <p>{t("settings.update_checking")}</p> : null}
+            </div>
+          </PublicPart>
           <LayoutSectionItemHeaderActions className="row-span-1">
             <div data-testid="updates-actions" className="flex flex-wrap items-center justify-end gap-2">
-              <Button
-                variant="outline"
-                onClick={() => void props.checkForUpdates()}
-                disabled={!updatesSupported || props.busy || checking || updateState === "downloading" || checkCooldown}
-                aria-busy={checking}
-                title={checkCooldown ? t("updates.check_cooldown") : undefined}
-              >
-                {t("settings.update_check_button")}
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={() => void props.downloadUpdate()}
-                disabled={!updatesSupported || props.busy || checking || !canDownload}
-              >
-                {t("settings.update_download_button")}
-              </Button>
-              <Button
-                onClick={() => {
-                  if (props.anyActiveRuns) {
-                    setConfirmRestartOpen(true);
-                    return;
-                  }
-                  void props.installUpdateAndRestart();
-                }}
-                disabled={!updatesSupported || props.busy || updateState !== "ready"}
-              >
-                {installLabel}
-              </Button>
+              <PublicPart path="settings.updates.check" value={{ label: t("settings.update_check_button"), disabled: checkDisabled }}>
+                {({ label }) => (
+                  <Button
+                    variant="outline"
+                    onClick={() => void props.checkForUpdates()}
+                    disabled={checkDisabled}
+                    aria-busy={checking}
+                    title={checkCooldown ? t("updates.check_cooldown") : undefined}
+                  >
+                    {label}
+                  </Button>
+                )}
+              </PublicPart>
+              <PublicPart path="settings.updates.download" value={{ disabled: downloadDisabled }}>
+                <Button
+                  variant="secondary"
+                  onClick={() => void props.downloadUpdate()}
+                  disabled={downloadDisabled}
+                >
+                  {t("settings.update_download_button")}
+                </Button>
+              </PublicPart>
+              <PublicPart path="settings.updates.install" value={{ disabled: installDisabled }}>
+                <Button
+                  onClick={() => {
+                    if (props.anyActiveRuns) {
+                      setConfirmRestartOpen(true);
+                      return;
+                    }
+                    void props.installUpdateAndRestart();
+                  }}
+                  disabled={installDisabled}
+                >
+                  {installLabel}
+                </Button>
+              </PublicPart>
             </div>
           </LayoutSectionItemHeaderActions>
         </LayoutSectionItemHeader>
@@ -243,31 +266,39 @@ export function UpdatesView(props: UpdatesViewProps) {
         ) : null}
 
         {updateState === "ready" && checkError ? (
-          <Alert variant="destructive">
-            <CircleAlert />
-            <AlertDescription>{checkError}</AlertDescription>
-          </Alert>
+          <PublicPart path="settings.updates.notice" value={{ kind: "check" }}>
+            <Alert variant="destructive">
+              <CircleAlert />
+              <AlertDescription>{checkError}</AlertDescription>
+            </Alert>
+          </PublicPart>
         ) : null}
 
         {updateState === "error" && updateErrorMessage ? (
-          <Alert variant="destructive">
-            <CircleAlert />
-            <AlertDescription>{updateErrorMessage}</AlertDescription>
-          </Alert>
+          <PublicPart path="settings.updates.notice" value={{ kind: "error" }}>
+            <Alert variant="destructive">
+              <CircleAlert />
+              <AlertDescription>{updateErrorMessage}</AlertDescription>
+            </Alert>
+          </PublicPart>
         ) : null}
 
         {updateState === "blocked" && updateErrorMessage ? (
-          <Alert>
-            <Info />
-            <AlertDescription>{updateErrorMessage}</AlertDescription>
-          </Alert>
+          <PublicPart path="settings.updates.notice" value={{ kind: "blocked" }}>
+            <Alert>
+              <Info />
+              <AlertDescription>{updateErrorMessage}</AlertDescription>
+            </Alert>
+          </PublicPart>
         ) : null}
 
         {updateRestartActiveRunsMessage ? (
-          <Alert>
-            <Info />
-            <AlertDescription>{updateRestartActiveRunsMessage}</AlertDescription>
-          </Alert>
+          <PublicPart path="settings.updates.notice" value={{ kind: "restart" }}>
+            <Alert>
+              <Info />
+              <AlertDescription>{updateRestartActiveRunsMessage}</AlertDescription>
+            </Alert>
+          </PublicPart>
         ) : null}
 
         <ConfirmModal
@@ -285,82 +316,94 @@ export function UpdatesView(props: UpdatesViewProps) {
       </LayoutSectionItem>
 
       {props.webDeployment ? (
-        <Alert>
-          <AlertDescription>{t("settings.updates_desktop_only")}</AlertDescription>
-        </Alert>
+        <PublicPart path="settings.updates.notice" value={{ kind: "desktop" }}>
+          <Alert>
+            <AlertDescription>{t("settings.updates_desktop_only")}</AlertDescription>
+          </Alert>
+        </PublicPart>
       ) : props.updateEnv && props.updateEnv.supported === false ? (
-        <Alert>
-          <AlertDescription>{props.updateEnv.reason ?? t("settings.updates_not_supported")}</AlertDescription>
-        </Alert>
+        <PublicPart path="settings.updates.notice" value={{ kind: "unsupported" }}>
+          <Alert>
+            <AlertDescription>{props.updateEnv.reason ?? t("settings.updates_not_supported")}</AlertDescription>
+          </Alert>
+        </PublicPart>
       ) : (
         <>
-        <Separator />
+          <Separator />
           {props.alphaChannelSupported && props.releaseChannel ? (
-            <LayoutSectionItem>
-              <LayoutSectionItemHeader>
-                <LayoutSectionItemTitle>Release channel</LayoutSectionItemTitle>
-                <LayoutSectionItemDescription>
-                  Stable gets fully tested releases. Alpha includes the very latest changes but may be less polished (macOS only).
-                </LayoutSectionItemDescription>
-                <LayoutSectionItemHeaderActions>
-                  <Select
-                    value={props.releaseChannel}
-                    items={RELEASE_CHANNEL_OPTIONS}
-                    onValueChange={(value) => {
-                      if (value === "stable" || value === "alpha") {
-                        props.onReleaseChannelChange?.(value);
-                      }
-                    }}
-                    disabled={!props.onReleaseChannelChange}
-                  >
-                    <SelectTrigger aria-label="Release channel" className="w-48">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {RELEASE_CHANNEL_OPTIONS.map((option) => (
-                          <SelectItem key={option.value} value={option.value}>
-                            {option.label}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </LayoutSectionItemHeaderActions>
-              </LayoutSectionItemHeader>
-            </LayoutSectionItem>
+            <PublicPart path="settings.updates.channel" value={{ disabled: !props.onReleaseChannelChange }}>
+              <LayoutSectionItem>
+                <LayoutSectionItemHeader>
+                  <LayoutSectionItemTitle>Release channel</LayoutSectionItemTitle>
+                  <LayoutSectionItemDescription>
+                    Stable gets fully tested releases. Alpha includes the very latest changes but may be less polished (macOS only).
+                  </LayoutSectionItemDescription>
+                  <LayoutSectionItemHeaderActions>
+                    <Select
+                      value={props.releaseChannel}
+                      items={RELEASE_CHANNEL_OPTIONS}
+                      onValueChange={(value) => {
+                        if (value === "stable" || value === "alpha") {
+                          props.onReleaseChannelChange?.(value);
+                        }
+                      }}
+                      disabled={!props.onReleaseChannelChange}
+                    >
+                      <SelectTrigger aria-label="Release channel" className="w-48">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          {RELEASE_CHANNEL_OPTIONS.map((option) => (
+                            <SelectItem key={option.value} value={option.value}>
+                              {option.label}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                  </LayoutSectionItemHeaderActions>
+                </LayoutSectionItemHeader>
+              </LayoutSectionItem>
+            </PublicPart>
           ) : null}
 
-            <LayoutSectionItem>
-              <LayoutSectionItemHeader>
-                <LayoutSectionItemTitle>{t("settings.background_checks_title")}</LayoutSectionItemTitle>
-                <LayoutSectionItemDescription>{t("settings.background_checks_desc")}</LayoutSectionItemDescription>
-                <LayoutSectionItemHeaderActions>
-                  <Switch
-                    aria-label={t("settings.background_checks_title")}
-                    checked={props.updateAutoCheck}
-                    onCheckedChange={props.toggleUpdateAutoCheck}
-                  />
-                </LayoutSectionItemHeaderActions>
-              </LayoutSectionItemHeader>
-            </LayoutSectionItem>
+          <PublicPart path="settings.updates.backgroundChecks" value={{ label: t("settings.background_checks_title") }}>
+            {({ label }) => (
+              <LayoutSectionItem>
+                <LayoutSectionItemHeader>
+                  <LayoutSectionItemTitle>{label}</LayoutSectionItemTitle>
+                  <LayoutSectionItemDescription>{t("settings.background_checks_desc")}</LayoutSectionItemDescription>
+                  <LayoutSectionItemHeaderActions>
+                    <Switch
+                      aria-label={label}
+                      checked={props.updateAutoCheck}
+                      onCheckedChange={props.toggleUpdateAutoCheck}
+                    />
+                  </LayoutSectionItemHeaderActions>
+                </LayoutSectionItemHeader>
+              </LayoutSectionItem>
+            )}
+          </PublicPart>
 
-            <LayoutSectionItem>
-              <LayoutSectionItemHeader>
-                <LayoutSectionItemTitle>{t("settings.auto_update_title")}</LayoutSectionItemTitle>
-                <LayoutSectionItemDescription>{t("settings.auto_update_desc")}</LayoutSectionItemDescription>
-                <LayoutSectionItemHeaderActions>
-                  <Switch
-                    aria-label={t("settings.auto_update_title")}
-                    checked={props.updateAutoDownload}
-                    onCheckedChange={props.toggleUpdateAutoDownload}
-                  />
-                </LayoutSectionItemHeaderActions>
-              </LayoutSectionItemHeader>
-            </LayoutSectionItem>
-
-
-          </>
+          <PublicPart path="settings.updates.autoDownload" value={{ label: t("settings.auto_update_title") }}>
+            {({ label }) => (
+              <LayoutSectionItem>
+                <LayoutSectionItemHeader>
+                  <LayoutSectionItemTitle>{label}</LayoutSectionItemTitle>
+                  <LayoutSectionItemDescription>{t("settings.auto_update_desc")}</LayoutSectionItemDescription>
+                  <LayoutSectionItemHeaderActions>
+                    <Switch
+                      aria-label={label}
+                      checked={props.updateAutoDownload}
+                      onCheckedChange={props.toggleUpdateAutoDownload}
+                    />
+                  </LayoutSectionItemHeaderActions>
+                </LayoutSectionItemHeader>
+              </LayoutSectionItem>
+            )}
+          </PublicPart>
+        </>
       )}
     </LayoutStack>
   );

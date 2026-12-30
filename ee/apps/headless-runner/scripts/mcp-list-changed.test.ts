@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { createServer, type Server as HttpServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { test } from "node:test"
+import timers from "node:timers/promises"
 import { getRequestListener } from "@hono/node-server"
 import { createMcpHandler, Server } from "@modelcontextprotocol/server"
 import { remoteMcpConnector } from "../src/mcp.js"
@@ -109,4 +110,87 @@ test("a server that only speaks the 2025 protocol is still connected", async (t)
 
   assert.deepEqual(session.tools.map((spec) => spec.name), ["lookup"])
   assert.deepEqual(await session.call("lookup", {}, new AbortController().signal), { output: "ran lookup", isError: false })
+})
+
+for (const restart of ["during connect", "after acknowledgement"]) {
+  test(`a restart ${restart} restores tool updates without replaying calls`, { timeout: 10_000 }, async (t) => {
+    const first = modernServer(() => [tool("lookup")])
+    const next = modernServer(() => [tool("lookup")])
+    const attempts: number[] = []
+    let calls = 0
+    const firstRefusal = restart === "during connect" ? 1 : 2
+    const http = await listen(async (request) => {
+      const method = request.headers.get("mcp-method")
+      if (method === "subscriptions/listen") {
+        attempts.push(performance.now())
+        if (attempts.length === firstRefusal) {
+          return new Response(null, { status: 503, headers: { "Retry-After": "1" } })
+        }
+      }
+      if (method === "tools/call") {
+        calls++
+        return new Response(null, { status: 503, headers: { "Retry-After": "1" } })
+      }
+      return (attempts.length < firstRefusal ? first : next).fetch(request)
+    })
+    t.after(async () => {
+      await first.close()
+      await next.close()
+      await http.close()
+    })
+    let changes = 0
+    const connect = remoteMcpConnector({ url: http.url, allowlist: [], reservedNames: new Set() })
+    const session = await connect({ token: "member-token", signal: new AbortController().signal, onToolsChanged: () => { changes++ } })
+    t.after(() => session.close())
+    assert.deepEqual(session.tools.map(spec => spec.name), ["lookup"])
+    assert.equal(attempts.length, 1)
+    await first.close()
+    await assert.rejects(session.call("lookup", {}, new AbortController().signal))
+    await until(() => attempts.length === firstRefusal, "listen refusal")
+    await until(() => changes === 1, "catalog invalidation after recovery")
+    assert.equal(attempts.length, firstRefusal + 1)
+    assert.ok(attempts[firstRefusal] - attempts[firstRefusal - 1] >= 1000, "honor Retry-After")
+    next.notify.toolsChanged()
+    await until(() => changes === 2, "notification on the replacement stream")
+    assert.equal(calls, 1)
+  })
+}
+
+test("closing or cancelling a session stops pending listens and auth refusals are final", { timeout: 10_000 }, async (t) => {
+  const handler = modernServer(() => [tool("lookup")])
+  const attempts: string[] = []
+  const http = await listen(async (request) => {
+    if (request.headers.get("mcp-method") !== "subscriptions/listen") return handler.fetch(request)
+    if (request.headers.get("authorization") !== "Bearer member-token") return new Response(null, { status: 401 })
+    const name = new URL(request.url).pathname
+    attempts.push(name)
+    if (name === "/mcp/active" && attempts.length > 4) return handler.fetch(request)
+    return new Response(null, { status: name === "/mcp/denied" ? 403 : 503, headers: { "Retry-After": "1" } })
+  })
+  t.after(async () => {
+    await handler.close()
+    await http.close()
+  })
+  const controller = new AbortController()
+  let resumed = false
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const waits = t.mock.method(timers, "setTimeout")
+  t.mock.method(Math, "random", () => 0.5)
+  for (const name of ["closed", "aborted", "denied", "active"]) {
+    const connect = remoteMcpConnector({ url: `${http.url}/${name}`, allowlist: [], reservedNames: new Set() })
+    const session = await connect({
+      token: "member-token", signal: name === "aborted" ? controller.signal : new AbortController().signal,
+      onToolsChanged: () => { if (name === "active") resumed = true },
+    })
+    if (name === "closed") await session.close()
+    else t.after(() => session.close())
+    if (name === "aborted") controller.abort()
+  }
+  assert.deepEqual(waits.mock.calls.map(call => call.arguments[0]), [1250, 1250, 1250])
+  assert.deepEqual(waits.mock.calls.map(call => call.arguments[2]?.signal?.aborted), [true, true, false])
+  t.mock.timers.tick(1250)
+  waits.mock.restore()
+  t.mock.timers.reset()
+  await until(() => resumed, "the active session to reconnect")
+  assert.deepEqual(attempts, ["/mcp/closed", "/mcp/aborted", "/mcp/denied", "/mcp/active", "/mcp/active"])
 })

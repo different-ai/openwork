@@ -1,10 +1,11 @@
 "use client";
 
+import { PublicPart } from "@openwork/ui/modules";
 import { discardDomainDraft, domainDraft, saveDomainDraft } from "./organization-drafts";
 import { dashboardHost, dashboardLocation } from "../../_lib/dashboard-host";
 import { Check, ChevronRight, Copy, Pencil, SlidersHorizontal, Trash2 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { normalizeAllowedEmailDomainsInput, refreshedDraft, sameStringSet, settingsDraftChanged } from "./page-consistency-state";
 import { getErrorMessage, requestJson } from "../../_lib/den-flow";
 import {
@@ -179,6 +180,7 @@ export function OrgSettingsScreen() {
     deleteOrganization,
     refreshOrgData,
   } = useOrgDashboard();
+  const saveFormId = useId();
   const [managedUpdatesDraft, setManagedUpdatesDraft] = useState(false);
   const [orgNameDraft, setOrgNameDraft] = useState("");
   const visit = dashboardHost()?.invitationVisit;
@@ -225,18 +227,20 @@ export function OrgSettingsScreen() {
 
   const currentAllowedDomains =
     orgContext?.organization.allowedEmailDomains ?? null;
-  const previousSettings = useRef<{ orgId: string; name: string; domains: string; restricted: boolean; managedUpdates: boolean } | null>(null);
-  const previousVersions = useRef<{ orgId: string; versions: string[] } | null>(null);
+  const switching = mutationBusy === "switch-organization" || Boolean(activeOrg && orgContext && activeOrg.id !== orgContext.organization.id);
+  const editorScope = JSON.stringify([orgContext?.organization.id, orgContext?.currentMember.id, orgContext?.currentMember.userId]);
+  const previousSettings = useRef<{ scope: string; name: string; domains: string; restricted: boolean; managedUpdates: boolean } | null>(null);
+  const previousVersions = useRef<{ scope: string; versions: string[] } | null>(null);
   const access = getOrgAccessFlags(
     orgContext?.currentMember.role ?? "member",
     orgContext?.currentMember.isOwner ?? false,
     orgContext?.currentMember.permissions,
   );
-  const canManageSettings = access.canManageSettings;
+  const canManageSettings = Boolean(activeOrg && !switching && access.canManageSettings);
   const canManageDesktopUpdates = canManageSettings && access.isAdmin;
   const savedManagedUpdates = parseOrganizationMetadata(orgContext?.organization.metadata ?? null)?.desktopUpdateMode === "managed";
 
-  const canManageDesktopVersions = access.canManageSettings;
+  const canManageDesktopVersions = canManageSettings;
   const canDeleteOrganization = access.canDeleteOrganization;
   const showNavigation = orgFeatureEnabled(orgContext, "orgSettingsNavigation");
   const computers = orgFeatureEnabled(orgContext, "computers");
@@ -331,36 +335,41 @@ export function OrgSettingsScreen() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!orgContext) {
-      return;
-    }
+  useLayoutEffect(() => {
+    if (!orgContext || switching) return;
 
     const next = {
-      orgId: orgContext.organization.id,
+      scope: editorScope,
       name: orgContext.organization.name,
       domains: (orgContext.organization.allowedEmailDomains ?? []).join("\n"),
       managedUpdates: savedManagedUpdates,
       restricted: (orgContext.organization.allowedEmailDomains?.length ?? 0) > 0,
     };
     const previous = previousSettings.current;
-    const sameOrganization = previous?.orgId === next.orgId;
-    setManagedUpdatesDraft((current) => refreshedDraft(current, previous?.managedUpdates, next.managedUpdates, sameOrganization));
-    setOrgNameDraft((current) => refreshedDraft(current, previous?.name, next.name, sameOrganization));
-    setAllowedDomainsDraft((current) => refreshedDraft(current, previous?.domains, next.domains, sameOrganization,
+    const sameEditor = previous?.scope === next.scope;
+    setManagedUpdatesDraft((current) => refreshedDraft(current, previous?.managedUpdates, next.managedUpdates, sameEditor));
+    setOrgNameDraft((current) => refreshedDraft(current, previous?.name, next.name, sameEditor));
+    setAllowedDomainsDraft((current) => refreshedDraft(current, previous?.domains, next.domains, sameEditor,
       (left, right) => sameStringSet(normalizeAllowedEmailDomainsInput(left) ?? [], normalizeAllowedEmailDomainsInput(right) ?? [])));
-    setDomainRestrictionsEnabled((current) => refreshedDraft(current, previous?.restricted, next.restricted, sameOrganization));
-    if (!sameOrganization) {
+    setDomainRestrictionsEnabled((current) => refreshedDraft(current, previous?.restricted, next.restricted, sameEditor));
+    if (!sameEditor) {
       const draft = canManageSettings && domainDraft(visit, next.domains);
       if (draft) {
         setAllowedDomainsDraft(draft.text);
         setDomainRestrictionsEnabled(draft.enabled);
       }
+      if (previous) setInterrupted(null);
       setDomainEditModeEnabled(Boolean(draft && draft.enabled));
+      setCopiedOrgId(false);
       setPageError(null);
     }
+    if (!sameEditor || !canDeleteOrganization) {
+      setDeleteDialogOpen(false);
+      setDeleteConfirmationName("");
+      setDeleteError(null);
+    }
     previousSettings.current = next;
-  }, [orgContext, savedManagedUpdates, visit, canManageSettings]);
+  }, [orgContext, editorScope, switching, savedManagedUpdates, visit, canManageSettings, canDeleteOrganization]);
 
   useEffect(() => {
     let cancelled = false;
@@ -423,17 +432,16 @@ export function OrgSettingsScreen() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!orgContext || supportedDesktopVersionOptions.length === 0) {
+  useLayoutEffect(() => {
+    if (!orgContext || switching || supportedDesktopVersionOptions.length === 0) {
       return;
     }
 
-    const orgId = orgContext.organization.id;
     const previous = previousVersions.current;
     setAllowedDesktopVersionsDraft((current) => refreshedDraft(current, previous?.versions, savedDesktopVersions,
-      previous?.orgId === orgId, sameStringSet));
-    previousVersions.current = { orgId, versions: savedDesktopVersions };
-  }, [orgContext, supportedDesktopVersionOptions, savedDesktopVersions]);
+      previous?.scope === editorScope, sameStringSet));
+    previousVersions.current = { scope: editorScope, versions: savedDesktopVersions };
+  }, [orgContext, editorScope, switching, supportedDesktopVersionOptions, savedDesktopVersions]);
 
   useEffect(() => {
     if (!copiedOrgId) {
@@ -454,11 +462,13 @@ export function OrgSettingsScreen() {
 
   useWorkbotDraft(Boolean(dirty && canManageSettings), handleSaveSettings, discardChanges);
 
-  if (orgBusy && !orgContext) {
+  if ((orgBusy && !orgContext) || switching) {
     return (
       <div className={DASHBOARD_PAGE_CLASS}>
-        <DenSkeleton className="mb-6 h-6 w-32" />
-        <div className="grid gap-4"><DenSkeleton className="h-10 w-full" /><DenSkeleton className="h-10 w-full" /><DenSkeleton className="h-10 w-full" /></div>
+        <PublicPart path="dashboard.organization.loading" value={{ page: "settings" }}>
+          <DenSkeleton className="mb-6 h-6 w-32" />
+          <div className="grid gap-4"><DenSkeleton className="h-10 w-full" /><DenSkeleton className="h-10 w-full" /><DenSkeleton className="h-10 w-full" /></div>
+        </PublicPart>
       </div>
     );
   }
@@ -466,15 +476,18 @@ export function OrgSettingsScreen() {
   if (!activeOrg || !orgContext) {
     return (
       <div className={DASHBOARD_PAGE_CLASS}>
-        <div role="alert" className="text-[13px] text-[var(--ow-danger)]">
-          {orgError ?? "Workspace settings are not available right now."}
-        </div>
+        <PublicPart path="dashboard.organization.unavailable" value={{ page: "settings" }}>
+          <div role="alert" className="text-[13px] text-[var(--ow-danger)]">
+            {orgError ?? "Workspace settings are not available right now."}
+          </div>
+        </PublicPart>
       </div>
     );
   }
 
   const organizationId = orgContext.organization.id;
   const organizationName = orgContext.organization.name;
+  const saving = mutationBusy === "update-organization-settings";
 
   async function handleCopyOrgId() {
     await navigator.clipboard.writeText(organizationId);
@@ -559,7 +572,7 @@ export function OrgSettingsScreen() {
   }
 
   async function handleDeleteOrganization() {
-    if (deleteConfirmationName !== organizationName) {
+    if (!canDeleteOrganization || deleteConfirmationName !== organizationName || mutationBusy === "delete-organization") {
       return;
     }
 
@@ -582,19 +595,37 @@ export function OrgSettingsScreen() {
 
   const modelSection = showModels ? (
     <div id="models" ref={showModelOptions ? focusLinkedModels : undefined} tabIndex={-1} className="mt-6 scroll-mt-20">
-      <ItemSection variant="rule" title={focused ? "Chat models" : "Models"} meta={focused && access.canViewGatewayProviders ? (
-        <Link href={getAiGatewayProvidersRoute()} className="inline-flex items-center gap-1 font-medium hover:underline">Manage shared providers <ChevronRight size={13} aria-hidden="true" /></Link>
-      ) : null}>
-        {access.canViewModelsSettings ? <OrgDefaultModelSection embedded focused={focused} canManage={access.canManageModelsSettings} /> : null}
-        {showModelOptions ? <OrgModelSettings key={organizationId} orgId={organizationId} canManage={access.canManageDesktopPolicies} entitled={orgContext.entitlements.desktopPolicies} /> : null}
-      </ItemSection>
+      <PublicPart path="dashboard.organization.models" value={{ title: focused ? "Chat models" : "Models" }}>
+        {({ title }) => <ItemSection variant="rule" title={title} meta={focused && access.canViewGatewayProviders ? (
+          <PublicPart path="dashboard.organization.models.providers" value={{ label: "Manage shared providers", Icon: ChevronRight }}>
+            {({ label, Icon }) => <Link href={getAiGatewayProvidersRoute()} className="inline-flex items-center gap-1 font-medium hover:underline">
+              {label} <Icon size={13} aria-hidden="true" />
+            </Link>}
+          </PublicPart>
+        ) : null}>
+          {access.canViewModelsSettings ? (
+            <PublicPart path="dashboard.organization.models.defaultModel" value={{}}>
+              <OrgDefaultModelSection embedded focused={focused} canManage={access.canManageModelsSettings} />
+            </PublicPart>
+          ) : null}
+          {showModelOptions ? (
+            <PublicPart path="dashboard.organization.models.options" value={{}}>
+              <OrgModelSettings key={organizationId} orgId={organizationId} canManage={access.canManageDesktopPolicies} entitled={orgContext.entitlements.desktopPolicies} />
+            </PublicPart>
+          ) : null}
+        </ItemSection>}
+      </PublicPart>
     </div>
   ) : null;
 
   return (
     <DashboardPageTemplate
       icon={SlidersHorizontal}
-      title={focused ? "Organization settings" : "Org settings"}
+      title={
+        <PublicPart path="dashboard.organization.heading" value={{ title: focused ? "Organization settings" : "Org settings" }}>
+          {({ title }) => title}
+        </PublicPart>
+      }
       description={null}
       measure
     >
@@ -622,183 +653,228 @@ export function OrgSettingsScreen() {
         </div>
       ) : null}
 
-      {focused ? <OrgSettingsTopics {...topics} /> : showNavigation ? <OrgSettingsLinks sections={sections} computerSettings={dedicatedSettings} /> : null}
-      {topic === "computers" && showComputers ? <ComputerRulesSection key={`computers:${organizationId}`} orgId={organizationId} canEdit={canManageSettings} focused /> : null}
-      {topic === "computers" && dedicatedSettings ? <DenButton href={dedicatedSettings} variant="secondary" size="sm">Manage remote access and sandboxes</DenButton> : null}
-      <form id="identity" tabIndex={-1} className={`${topic && topic !== "organization" && topic !== "computers" && topic !== "automations" ? "hidden" : "grid"} min-w-0 scroll-mt-6 grid-cols-1 gap-6 text-[13px]`} onSubmit={handleSaveSettings}>
+      {focused || showNavigation ? (
+        <PublicPart path="dashboard.organization.navigation" value={{ selected: topic }}>
+          {focused ? <OrgSettingsTopics {...topics} /> : <OrgSettingsLinks sections={sections} computerSettings={dedicatedSettings} />}
+        </PublicPart>
+      ) : null}
+      {topic === "computers" && showComputers ? (
+        <PublicPart path="dashboard.organization.computers.rules" value={{}}>
+          <ComputerRulesSection key={`computers:${organizationId}`} orgId={organizationId} canEdit={canManageSettings} focused />
+        </PublicPart>
+      ) : null}
+      {topic === "computers" && dedicatedSettings ? (
+        <PublicPart path="dashboard.organization.computers.open" value={{ label: "Manage remote access and sandboxes" }}>
+          {({ label }) => <DenButton href={dedicatedSettings} variant="secondary" size="sm">{label}</DenButton>}
+        </PublicPart>
+      ) : null}
+      <div id="identity" tabIndex={-1} className={`${topic && topic !== "organization" && topic !== "computers" && topic !== "automations" ? "hidden" : "grid"} min-w-0 scroll-mt-6 grid-cols-1 gap-6 text-[13px]`}>
         {organizationVisible ? <>
-        <ItemSection variant="rule" title={focused ? "Organization details" : "Organization identity"}>
-          <label className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
-            <span className="font-medium text-[var(--dls-text-primary)]">Name</span>
-            <DenInput
-              type="text"
-              value={orgNameDraft}
-              onChange={(event) => changeName(event.target.value)}
-              minLength={2}
-              maxLength={120}
-              disabled={!canManageSettings}
-              required
-              className={`${COMPACT_INPUT_CLASS} w-full sm:w-80`}
-            />
-          </label>
-          <div className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
-            <span className="font-medium text-[var(--dls-text-primary)]">ID</span>
-            <div className="flex w-full items-center gap-2 sm:w-80">
-              <DenInput value={organizationId} readOnly aria-label="Organization ID" className={`${COMPACT_INPUT_CLASS} font-mono text-[12px]!`} />
-              <DenButton variant="secondary" size="sm" type="button" icon={copiedOrgId ? Check : Copy} onClick={() => void handleCopyOrgId()}>
-                {copiedOrgId ? "Copied" : "Copy"}
-              </DenButton>
-            </div>
-          </div>
-        </ItemSection>
-
-        <section id="domains" tabIndex={-1} className="scroll-mt-6" aria-label="Allowed email domains">
-          <ItemSection variant="rule" title="Allowed email domains">
-          <div className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
-            <span className="font-medium text-[var(--dls-text-primary)]">Only people with these email domains can join</span>
-            <div className="flex items-center gap-3">
-              <span className="text-[13px] text-[var(--dls-text-secondary)]">
-                {domainRestrictionsEnabled ? "On" : "Off"}
-              </span>
-              <DenSwitch
-                aria-label="Restrict allowed email domains"
-                checked={domainRestrictionsEnabled}
-                disabled={
-                  !canManageSettings || (domainRestrictionsEnabled && hasDraftDomains)
-                }
-                onChange={handleDomainRestrictionToggle}
-              />
-            </div>
-          </div>
-
-          {domainRestrictionsEnabled && domainEditModeEnabled ? (
-            <label className="grid gap-2 border-b border-[var(--den-list-line)] py-3 sm:pl-0">
-              <span className="text-[13px] font-medium text-[var(--dls-text-primary)]">Domain allowlist</span>
-              <span className="text-[12px] text-[var(--dls-text-secondary)]">One domain per line, or separated by commas.</span>
-              <DenTextarea
-                value={allowedDomainsDraft}
-                onChange={(event) => {
-                  saveDomainDraft(visit, savedDomains.join("\n"), { text: event.target.value, enabled: domainRestrictionsEnabled });
-                  setAllowedDomainsDraft(event.target.value);
-                }}
-                rows={6}
-                disabled={!canManageSettings}
-                placeholder={"company.com\npartner.org"}
-              />
-            </label>
-          ) : null}
-
-          {domainRestrictionsEnabled && !domainEditModeEnabled ? (
-            <div className="border-b border-[var(--den-list-line)] py-2">
-              <div className="flex min-h-8 items-center justify-between gap-3">
-                {currentAllowedDomains && currentAllowedDomains.length > 0 ? (
-                  <div className="flex flex-wrap w-full gap-2">
-                    {currentAllowedDomains.map((domain) => (
-                      <span
-                        key={domain}
-                        className="text-[13px] text-[var(--dls-text-secondary)]"
-                      >
-                        {domain}
-                      </span>
-                    ))}
+          <PublicPart path="dashboard.organization.identity" value={{ title: focused ? "Organization details" : "Organization identity" }}>
+            {({ title }) => <ItemSection variant="rule" title={title}>
+              <PublicPart path="dashboard.organization.identity.name" value={{ label: "Name", disabled: !canManageSettings }}>
+                {({ label }) => <label className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
+                  <span className="font-medium text-[var(--dls-text-primary)]">{label}</span>
+                  <DenInput
+                    type="text"
+                    form={saveFormId}
+                    value={orgNameDraft}
+                    onChange={(event) => changeName(event.target.value)}
+                    minLength={2}
+                    maxLength={120}
+                    disabled={!canManageSettings}
+                    required
+                    className={`${COMPACT_INPUT_CLASS} w-full sm:w-80`}
+                  />
+                </label>}
+              </PublicPart>
+              <PublicPart path="dashboard.organization.identity.identifier" value={{}}>
+                <div className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
+                  <span className="font-medium text-[var(--dls-text-primary)]">ID</span>
+                  <div className="flex w-full items-center gap-2 sm:w-80">
+                    <DenInput value={organizationId} readOnly aria-label="Organization ID" className={`${COMPACT_INPUT_CLASS} font-mono text-[12px]!`} />
+                    <PublicPart path="dashboard.organization.identity.identifier.copy" value={{ label: "Copy", Icon: Copy }}>
+                      {({ label, Icon }) => <DenButton variant="secondary" size="sm" type="button" icon={copiedOrgId ? Check : Icon} onClick={() => void handleCopyOrgId()}>
+                        {copiedOrgId ? "Copied" : label}
+                      </DenButton>}
+                    </PublicPart>
                   </div>
-                ) : (
-                  <p className="text-[13px] text-[var(--dls-text-secondary)]">
-                    No email domains are configured yet.
-                  </p>
-                )}
-                {canManageSettings ? (
-                  <DenButton
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    icon={Pencil}
-                    onClick={() => {
-                      setPageError(null);
-                      clearOrgSettingsCompletion();
-                      setDomainEditModeEnabled(true);
-                    }}
-                  >
-                    Edit
-                  </DenButton>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-          </ItemSection>
-        </section>
+                </div>
+              </PublicPart>
+            </ItemSection>}
+          </PublicPart>
 
+          <PublicPart path="dashboard.organization.domains" value={{ title: "Allowed email domains" }}>
+            {({ title }) => <section id="domains" tabIndex={-1} className="scroll-mt-6" aria-label={title}>
+              <ItemSection variant="rule" title={title}>
+                <PublicPart path="dashboard.organization.domains.restriction" value={{}}>
+                  <div className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
+                    <span className="font-medium text-[var(--dls-text-primary)]">Only people with these email domains can join</span>
+                    <div className="flex items-center gap-3">
+                      <span className="text-[13px] text-[var(--dls-text-secondary)]">
+                        {domainRestrictionsEnabled ? "On" : "Off"}
+                      </span>
+                      <DenSwitch
+                        aria-label="Restrict allowed email domains"
+                        checked={domainRestrictionsEnabled}
+                        disabled={
+                          !canManageSettings || (domainRestrictionsEnabled && hasDraftDomains)
+                        }
+                        onChange={handleDomainRestrictionToggle}
+                      />
+                    </div>
+                  </div>
+                </PublicPart>
+
+                {domainRestrictionsEnabled && domainEditModeEnabled ? (
+                  <PublicPart path="dashboard.organization.domains.editor" value={{ label: "Domain allowlist", placeholder: "company.com\npartner.org", disabled: !canManageSettings }}>
+                    {({ label, placeholder }) => <label className="grid gap-2 border-b border-[var(--den-list-line)] py-3 sm:pl-0">
+                      <span className="text-[13px] font-medium text-[var(--dls-text-primary)]">{label}</span>
+                      <span className="text-[12px] text-[var(--dls-text-secondary)]">One domain per line, or separated by commas.</span>
+                      <DenTextarea
+                        form={saveFormId}
+                        value={allowedDomainsDraft}
+                        onChange={(event) => {
+                          saveDomainDraft(visit, savedDomains.join("\n"), { text: event.target.value, enabled: domainRestrictionsEnabled });
+                          setAllowedDomainsDraft(event.target.value);
+                        }}
+                        rows={6}
+                        disabled={!canManageSettings}
+                        placeholder={placeholder}
+                      />
+                    </label>}
+                  </PublicPart>
+                ) : null}
+
+                {domainRestrictionsEnabled && !domainEditModeEnabled ? (
+                  <div className="border-b border-[var(--den-list-line)] py-2">
+                    <div className="flex min-h-8 items-center justify-between gap-3">
+                      {currentAllowedDomains && currentAllowedDomains.length > 0 ? (
+                        <div className="flex flex-wrap w-full gap-2">
+                          {currentAllowedDomains.map((domain) => (
+                            <span
+                              key={domain}
+                              className="text-[13px] text-[var(--dls-text-secondary)]"
+                            >
+                              {domain}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <PublicPart path="dashboard.organization.domains.empty" value={{ label: "No email domains are configured yet." }}>
+                          {({ label }) => <p className="text-[13px] text-[var(--dls-text-secondary)]">{label}</p>}
+                        </PublicPart>
+                      )}
+                      {canManageSettings ? (
+                        <PublicPart path="dashboard.organization.domains.edit" value={{ label: "Edit", Icon: Pencil }}>
+                          {({ label, Icon }) => <DenButton
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            icon={Icon}
+                            onClick={() => {
+                              setPageError(null);
+                              clearOrgSettingsCompletion();
+                              setDomainEditModeEnabled(true);
+                            }}
+                          >{label}</DenButton>}
+                        </PublicPart>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+              </ItemSection>
+            </section>}
+          </PublicPart>
         </> : null}
         {!topic || topic === "automations" ? <section id="automations" tabIndex={-1} className="scroll-mt-44" aria-label="Automations">
-          <OrgAutomationSettingsSection canManage={canManageSettings} focused={focused} />
+          <PublicPart path="dashboard.organization.automations" value={{}}>
+            <OrgAutomationSettingsSection canManage={canManageSettings} focused={focused} />
+          </PublicPart>
         </section> : null}
 
         {computersVisible ? <section id="desktop" tabIndex={-1} className={focused ? "mt-6 scroll-mt-44" : "scroll-mt-6"} aria-label="Desktop app">
-          <ItemSection variant="rule" title={focused ? "Desktop updates" : "Desktop app"}>
-          <div className="flex min-h-12 items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
-            <div>
-              <div className="font-medium text-[var(--dls-text-primary)]">IT-managed updates</div>
-              {focused ? <p id="managed-updates-compatibility" className="mt-1 text-xs text-[var(--dls-text-secondary)]">{access.isAdmin ? "IT distributes updates instead of OpenWork. Older versions still update automatically." : "Only admins can change how updates are distributed."}</p> : <>
-              <p className="text-[13px] text-[var(--dls-text-secondary)]">{access.isAdmin ? "When this is on, IT must distribute new versions." : "Only organization admins can change this."}</p>
-              <p id="managed-updates-compatibility" className="text-[13px] text-[var(--dls-text-secondary)]">
-                {MANAGED_UPDATES_MIN_DESKTOP_VERSION
-                  ? `Requires OpenWork Desktop ${MANAGED_UPDATES_MIN_DESKTOP_VERSION} or later.`
-                  : "Requires OpenWork Desktop with IT-managed updates support."}{" "}
-                Older desktop versions keep updating themselves.
-              </p></>}
-            </div>
-            <DenSwitch aria-label="IT-managed updates" aria-describedby="managed-updates-compatibility" checked={managedUpdatesDraft}
-              disabled={!canManageDesktopUpdates} onChange={setManagedUpdatesDraft} />
-          </div>
-          {desktopVersionOptionsError ? <p role="alert" className="border-b border-[var(--den-list-line)] py-3 text-[13px] text-[var(--ow-danger)]">{desktopVersionOptionsError}</p> : null}
-          <details className="group border-b border-[var(--den-list-line)]" data-testid="desktop-version-disclosure">
-            <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-3 py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dls-text-secondary)] [&::-webkit-details-marker]:hidden">
-              <span className="font-medium text-[var(--dls-text-primary)]">Allowed versions</span>
-              <span className="flex items-center gap-2 text-[13px] text-[var(--dls-text-secondary)]">
-                {desktopVersionOptionsBusy ? <DenSkeleton className="h-3 w-24" />
-                  : supportedDesktopVersionOptions.length === 0 ? "Not available"
-                  : allDesktopVersionsAllowed ? `All ${supportedDesktopVersionOptions.length} versions`
-                  : `${allowedDesktopVersionsDraft.length} of ${supportedDesktopVersionOptions.length} versions`}
-                <ChevronRight size={16} strokeWidth={1.5} aria-hidden="true" className="transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" />
-              </span>
-            </summary>
-            {!desktopVersionOptionsBusy && !desktopVersionOptionsError && desktopVersionOptions.length > 0 ? (
-              <div data-testid="desktop-version-list" className="grid max-h-[320px] overflow-y-auto border-t border-[var(--den-list-line)] pb-1">
-                {desktopVersionRange ? <p className="py-2 text-[12px] text-[var(--dls-text-secondary)]">This server supports v{desktopVersionRange.minVersion} to v{desktopVersionRange.maxVersion}.</p> : null}
-                {desktopVersionOptions.map((version) => {
-                  const checked = selectedDesktopVersions.has(version);
-                  const requiresServerUpgrade = desktopVersionRange !== null && compareDesktopVersions(version, desktopVersionRange.maxVersion) > 0;
-                  return (
-                    <label key={version} data-desktop-version={version} data-supported={!requiresServerUpgrade}
-                      className={`flex min-h-9 items-center gap-3 py-1 text-[13px] ${requiresServerUpgrade ? "cursor-not-allowed text-[var(--dls-text-secondary)]" : "text-[var(--dls-text-primary)]"}`}>
-                      <DenCheckbox
-                        checked={checked}
-                        disabled={!canManageDesktopVersions || requiresServerUpgrade}
-                        aria-label={`Allow desktop version v${version}`}
-                        onCheckedChange={(next) => setAllowedDesktopVersionsDraft((current) => toggleAllowedDesktopVersion(current, version, next))}
-                      />
-                      <span className="tabular-nums">v{version}</span>
-                      {requiresServerUpgrade ? <span className="text-[12px] text-[var(--dls-text-secondary)]">Upgrade the server to allow this version</span> : null}
-                    </label>
-                  );
-                })}
-              </div>
-            ) : null}
-          </details>
-          </ItemSection>
+          <PublicPart path="dashboard.organization.desktop" value={{ title: focused ? "Desktop updates" : "Desktop app" }}>
+            {({ title }) => <ItemSection variant="rule" title={title}>
+              <PublicPart path="dashboard.organization.desktop.updates" value={{ disabled: !canManageDesktopUpdates }}>
+                <div className="flex min-h-12 items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
+                  <div>
+                    <div className="font-medium text-[var(--dls-text-primary)]">IT-managed updates</div>
+                    {focused ? <p id="managed-updates-compatibility" className="mt-1 text-xs text-[var(--dls-text-secondary)]">{access.isAdmin ? "IT distributes updates instead of OpenWork. Older versions still update automatically." : "Only admins can change how updates are distributed."}</p> : <>
+                    <p className="text-[13px] text-[var(--dls-text-secondary)]">{access.isAdmin ? "When this is on, IT must distribute new versions." : "Only organization admins can change this."}</p>
+                    <p id="managed-updates-compatibility" className="text-[13px] text-[var(--dls-text-secondary)]">
+                      {MANAGED_UPDATES_MIN_DESKTOP_VERSION
+                        ? `Requires OpenWork Desktop ${MANAGED_UPDATES_MIN_DESKTOP_VERSION} or later.`
+                        : "Requires OpenWork Desktop with IT-managed updates support."}{" "}
+                      Older desktop versions keep updating themselves.
+                    </p></>}
+                  </div>
+                  <DenSwitch aria-label="IT-managed updates" aria-describedby="managed-updates-compatibility" checked={managedUpdatesDraft}
+                    disabled={!canManageDesktopUpdates} onChange={setManagedUpdatesDraft} />
+                </div>
+              </PublicPart>
+              {desktopVersionOptionsError ? <p role="alert" className="border-b border-[var(--den-list-line)] py-3 text-[13px] text-[var(--ow-danger)]">{desktopVersionOptionsError}</p> : null}
+              <PublicPart path="dashboard.organization.desktop.versions" value={{ label: "Allowed versions" }}>
+                {({ label }) => <details className="group border-b border-[var(--den-list-line)]" data-testid="desktop-version-disclosure">
+                  <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-3 py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dls-text-secondary)] [&::-webkit-details-marker]:hidden">
+                    <span className="font-medium text-[var(--dls-text-primary)]">{label}</span>
+                    <span className="flex items-center gap-2 text-[13px] text-[var(--dls-text-secondary)]">
+                      {desktopVersionOptionsBusy ? <DenSkeleton className="h-3 w-24" />
+                        : supportedDesktopVersionOptions.length === 0 ? "Not available"
+                        : allDesktopVersionsAllowed ? `All ${supportedDesktopVersionOptions.length} versions`
+                        : `${allowedDesktopVersionsDraft.length} of ${supportedDesktopVersionOptions.length} versions`}
+                      <ChevronRight size={16} strokeWidth={1.5} aria-hidden="true" className="transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" />
+                    </span>
+                  </summary>
+                  {!desktopVersionOptionsBusy && !desktopVersionOptionsError && desktopVersionOptions.length > 0 ? (
+                    <div data-testid="desktop-version-list" className="grid max-h-[320px] overflow-y-auto border-t border-[var(--den-list-line)] pb-1">
+                      {desktopVersionRange ? <p className="py-2 text-[12px] text-[var(--dls-text-secondary)]">This server supports v{desktopVersionRange.minVersion} to v{desktopVersionRange.maxVersion}.</p> : null}
+                      {desktopVersionOptions.map((version) => {
+                        const checked = selectedDesktopVersions.has(version);
+                        const requiresServerUpgrade = desktopVersionRange !== null && compareDesktopVersions(version, desktopVersionRange.maxVersion) > 0;
+                        return (
+                          <PublicPart key={version} path="dashboard.organization.desktop.versions.option" value={{ disabled: !canManageDesktopVersions || requiresServerUpgrade }}>
+                            <label data-desktop-version={version} data-supported={!requiresServerUpgrade}
+                              className={`flex min-h-9 items-center gap-3 py-1 text-[13px] ${requiresServerUpgrade ? "cursor-not-allowed text-[var(--dls-text-secondary)]" : "text-[var(--dls-text-primary)]"}`}>
+                              <DenCheckbox
+                                checked={checked}
+                                disabled={!canManageDesktopVersions || requiresServerUpgrade}
+                                aria-label={`Allow desktop version v${version}`}
+                                onCheckedChange={(next) => setAllowedDesktopVersionsDraft((current) => toggleAllowedDesktopVersion(current, version, next))}
+                              />
+                              <span className="tabular-nums">v{version}</span>
+                              {requiresServerUpgrade ? <span className="text-[12px] text-[var(--dls-text-secondary)]">Upgrade the server to allow this version</span> : null}
+                            </label>
+                          </PublicPart>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </details>}
+              </PublicPart>
+            </ItemSection>}
+          </PublicPart>
         </section> : null}
 
         {!canManageSettings && organizationVisible ? <p className="text-[12px] text-[var(--dls-text-secondary)]">{`Read only. ${permissionLockReason("organization.update")}`}</p> : null}
-      </form>
+      </div>
 
-      {organizationVisible && canManageSettings && orgFeatureEnabled(orgContext, "gatewayIpNotifications") ? (
-        <div className="mt-6"><GatewayIpNotifications key={`ip-notices:${organizationId}`} orgId={organizationId} /></div>
+      {organizationVisible && canManageSettings && orgContext?.deploymentCapabilities.deployment === "cloud" ? (
+        <PublicPart path="dashboard.organization.ipNotifications" value={{}}>
+          <div className="mt-6"><GatewayIpNotifications key={`ip-notices:${organizationId}`} orgId={organizationId} /></div>
+        </PublicPart>
       ) : null}
       {topic === "models" ? modelSection : null}
-      {!focused && showComputers ? <ComputerRulesSection key={`computers:${organizationId}`} orgId={organizationId} canEdit={canManageSettings} /> : null}
+      {!focused && showComputers ? (
+        <PublicPart path="dashboard.organization.computers.rules" value={{}}>
+          <ComputerRulesSection key={`computers:${organizationId}`} orgId={organizationId} canEdit={canManageSettings} />
+        </PublicPart>
+      ) : null}
       {computersVisible && showSandboxes ? (
         <div id="sandboxes" tabIndex={-1} className="scroll-mt-6">
-          <SandboxLinkSection key={organizationId} orgId={organizationId} canView={access.canViewComputers} canManage={canManageSettings} />
+          <PublicPart path="dashboard.organization.computers.sandboxes" value={{}}>
+            <SandboxLinkSection key={organizationId} orgId={organizationId} canView={access.canViewComputers} canManage={canManageSettings} />
+          </PublicPart>
         </div>
       ) : null}
 
@@ -806,7 +882,9 @@ export function OrgSettingsScreen() {
 
       {advancedVisible && access.canViewWebOrigins ? (
         <div id="web-origins" tabIndex={-1} className="mt-6 scroll-mt-44">
-          <OrgWebOriginsSection orgId={organizationId} canManage={access.canManageWebOrigins} focused={focused} />
+          <PublicPart path="dashboard.organization.webOrigins" value={{}}>
+            <OrgWebOriginsSection orgId={organizationId} canManage={access.canManageWebOrigins} focused={focused} />
+          </PublicPart>
         </div>
       ) : null}
 
@@ -829,15 +907,21 @@ export function OrgSettingsScreen() {
 
       {dirty && canManageSettings ? (
         <DenStickyActionBar summary="Unsaved changes" testId="org-settings-save-bar">
-          <DenButton type="button" size="sm" variant="ghost" disabled={mutationBusy === "update-organization-settings"} onClick={discardChanges}>Discard</DenButton>
-          <DenButton type="submit" form="identity" size="sm" loading={mutationBusy === "update-organization-settings"}>Save changes</DenButton>
+          <PublicPart path="dashboard.organization.changes.discard" value={{ disabled: saving }}>
+            <DenButton type="button" size="sm" variant="ghost" disabled={saving} onClick={discardChanges}>Discard</DenButton>
+          </PublicPart>
+          <PublicPart path="dashboard.organization.changes.save" value={{ disabled: saving }}>
+            <form id={saveFormId} onSubmit={handleSaveSettings}>
+              <DenButton type="submit" size="sm" loading={saving}>Save changes</DenButton>
+            </form>
+          </PublicPart>
         </DenStickyActionBar>
       ) : null}
       {advancedVisible && denVersion ? <p className="mt-8 text-[12px] tabular-nums text-[var(--dls-text-secondary)]" data-den-runtime-version={denVersion} title={`Den API version ${denVersion}`}>Den {denVersion}</p> : null}
       </div>
 
       <DeleteOrganizationDialog
-        open={deleteDialogOpen}
+        open={canDeleteOrganization && deleteDialogOpen}
         organizationName={organizationName}
         confirmationName={deleteConfirmationName}
         busy={mutationBusy === "delete-organization"}

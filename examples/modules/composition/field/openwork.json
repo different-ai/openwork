@@ -1,0 +1,7 @@
+{
+  "id": "field",
+  "name": "Customer visits",
+  "version": "2.0.1",
+  "client": "sales/index.ts",
+  "permissions": ["sales.board@1", "sales.log@1"]
+}

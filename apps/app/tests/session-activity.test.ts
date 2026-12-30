@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { SidebarSessionItem } from "../src/app/types";
 import { sessionActivityAt, sessionLastActivityAt } from "../src/react-app/domains/session/sidebar/session-activity";
 import { buildSessionFeed, type SessionFeedContext } from "../src/react-app/domains/session/sidebar/session-feed";
+import { sessionSelectionKey } from "../src/react-app/domains/session/sidebar/session-selection-store";
 import { buildCommandPaletteSessions } from "../src/react-app/shell/command-palette-sessions";
 import type { RouteSession, RouteWorkspace } from "../src/react-app/shell/route-workspaces";
 
@@ -109,6 +110,16 @@ describe("sidebar Feed", () => {
     expect(grouped.sections[1]?.entries[1]?.session.title).toBe("Automation: Weekly report");
     expect(grouped.sections[0]?.entries[0]?.rowTitle).toBeUndefined();
     expect(sections(feed(sessions, { groupBy: "none", hiddenRuns: groupedRuns }))).toEqual([["all", ["manual"]]]);
+  });
+
+  test("a chat filed in a section leaves the list, keeps the sort and stays filed while pinned or scheduled", () => {
+    const sessions = ["Alpha", "Pinned", "Run", "Loose", "Past"].map((id) => ({ id, title: id, time: { created, archived: id === "Past" ? 5 : undefined } }));
+    const result = feed(sessions, {
+      groupBy: "none", sortBy: "name", pinnedIds: new Set(["Pinned"]), hiddenRuns: new Map([["ws", new Set(["Run"])]]),
+      filedKeys: new Set(["Run", "Pinned", "Alpha", "Past"].map((sessionId) => sessionSelectionKey({ workspaceId: "ws", sessionId }))),
+    });
+    expect(sections(result)).toEqual([["all", ["Loose"]]]);
+    expect(result.filed.map(({ session }) => session.id)).toEqual(["Alpha", "Pinned", "Run"]);
   });
 
   test("a model change today leaves chats in Earlier and Yesterday based on their last turn", () => {

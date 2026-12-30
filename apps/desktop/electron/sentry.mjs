@@ -201,6 +201,19 @@ export function clearOpenworkSentrySession() {
   return true;
 }
 
+// Group across signed-in users, keeping releases and pressure types separate.
+export function captureResourcePressure(kind, fingerprint, fields) {
+  if (!initialized || !sentry || !telemetryActive) return;
+  sentry.withScope((scope) => {
+    scope.clearBreadcrumbs();
+    scope.setFingerprint(fingerprint);
+    scope.setTag("surface", "desktop_resources");
+    scope.setTag("resource", kind);
+    scope.setContext("resource_pressure", fields);
+    sentry.captureMessage(`Sustained desktop ${kind} pressure`, "warning");
+  });
+}
+
 export function captureException(error, context = {}) {
   if (!initialized || !sentry || !telemetryActive) return false;
 

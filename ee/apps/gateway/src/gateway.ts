@@ -3,7 +3,7 @@ import { applyFederatedAttribution } from "./credentials/federated-attribution.j
 import { requestOutcome } from "./request-outcome.js"
 import { isDeepStrictEqual } from "node:util"
 import { normalizeBedrockGuardrailResponse } from "@openwork-ee/gateway-protocols"
-import { applyBedrockGuardrail, hasBedrockGuardrail, hasClientBedrockGuardrail } from "@openwork-ee/gateway-upstreams"
+import { applyBedrockGuardrail, hasBedrockGuardrail, hasClientBedrockGuardrail, gatewayPersistentEndpoint, gatewayPersistentModel, supportsGatewayPersistentResponses } from "@openwork-ee/gateway-upstreams"
 import { bedrockGuardrailsEnabled, vertexAiScopeEnabled } from "./features.js"
 import { and, eq, sql } from "@openwork-ee/den-db/drizzle"
 import { GatewayProviderModelTable, GatewayProviderTable } from "@openwork-ee/den-db"
@@ -17,6 +17,7 @@ import { HEADLESS_SESSION_HEADER, parseHeadlessSessionHeader } from "@openwork/t
 import type { Context, Hono } from "hono"
 import { sanitizeIncomingHeaders } from "./inference-reporting.js"
 import { authorizeModelProgram, MODEL_PROGRAM_PROOF } from "./model-program.js"
+import { hasPersistentRequest, inlinePersistentItem, persistentHeader, persistentRevoked, readPersistentRequest, watchPersistentAccess, type PersistentAuthorization } from "./persistent-responses.js"
 import type { InferenceReporter } from "./inference-reporting.js"
 import type { GatewayContext } from "./middleware/gateway-auth.js"
 import type { InferenceAuthVariables } from "./middleware/inference-auth.js"
@@ -79,6 +80,7 @@ const loadTrueFoundryEnforcementFromPrimary: LoadTrueFoundryEnforcement = async 
 export type ContentEncodingConsistentFetch = typeof fetch
 
 export type GatewayDependencies = {
+  authorizePersistent: (input: PersistentAuthorization) => Promise<boolean>
   modelProgramGrants: ReadonlySet<string>
   modelProgramPublicKey?: string
   bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
@@ -116,6 +118,7 @@ export type GatewayRouteDependencies =
   & Partial<GatewayDependencies>
 
 type PreparedRequest = {
+  persistent: ReturnType<typeof readPersistentRequest>
   body: string | Uint8Array<ArrayBuffer> | null
   requestedModel: string | null
   stream: boolean
@@ -174,6 +177,9 @@ function gatewayError(status: number, code: string, message: string, extra: Json
 }
 
 function clientGuardrailRejection(request: Request, body: unknown): Response | null {
+  if (hasPersistentRequest(body, request.headers)) {
+    return gatewayError(403, "persistent_not_supported", "Persistent requires an approved native OpenAI Responses route.")
+  }
   return hasClientBedrockGuardrail(request.headers, body)
     ? gatewayError(400, "unsupported_gateway_resource", "Your organization's guardrail is managed by your administrator. Remove guardrail settings from the client request.")
     : null
@@ -329,7 +335,7 @@ function isInlineResponseItem(item: JsonObject) {
     && Array.isArray(item.summary) && item.summary.every((part) => isJsonObject(part) && part.type === "summary_text" && typeof part.text === "string")
 }
 
-function unsupportedGatewayPayload(body: JsonObject, family: ProtocolFamily, providerId: string): "resource" | "model" | null {
+function unsupportedGatewayPayload(body: JsonObject, family: ProtocolFamily, providerId: string, persistent: boolean): "resource" | "model" | null {
   const pending: unknown[] = [body]
   const resourceFields = new Set([
     "previousresponseid", "responseid", "conversation", "conversationid", "threadid", "assistantid",
@@ -349,12 +355,13 @@ function unsupportedGatewayPayload(body: JsonObject, family: ProtocolFamily, pro
       if (key === "prompt" && isJsonObject(child)) return "resource"
       if (key === "audio" && isJsonObject(child) && Object.hasOwn(child, "id")) return "resource"
       if (key === "input" && Array.isArray(child) && child.some((item) => isJsonObject(item) && Object.hasOwn(item, "id")
-        && !isInlineResponseItem(item))) return "resource"
+        && !isInlineResponseItem(item) && !(persistent && value === body && inlinePersistentItem(item)))) return "resource"
       if (key === "tool_choice" && isJsonObject(child) && (typeof child.type !== "string" || !["auto", "none", "required", "any", "tool", "function", "custom", "allowed_tools"].includes(child.type))) return "resource"
       if (key === "tools") {
         if (!Array.isArray(child)) return "resource"
         for (const tool of child) {
           if (!isJsonObject(tool)) return "resource"
+          if (persistent && value === body && tool.type === "clock") continue
           switch (family) {
             case "google":
             case "google_vertex":
@@ -454,14 +461,24 @@ async function prepareRequest(request: Request, upstream: ResolvedUpstream, prov
   }
   if (typeof json.model === "string" && json.model.length > 0 && json.model.length <= 255) requestedModel = json.model
   stream = json.stream === true || stream
-  const unsupported = unsupportedGatewayPayload(json, upstream.family, providerId)
+  if (upstream.protocol === "bedrock_converse" && pathModel && json.modelId === pathModel) {
+    delete json.modelId
+    bytes = new TextEncoder().encode(JSON.stringify(json))
+  }
+  const attempted = hasPersistentRequest(json, request.headers)
+  const persistent = attempted ? readPersistentRequest(json, request.headers) : null
+  if (attempted && (!persistent || upstream.family !== "openai" || upstream.protocol !== "openai_responses"
+    || rest !== "responses" || pathModel !== null || new URL(request.url).search)) {
+    return invalid(403, "persistent_not_supported", "Persistent requires a reviewed extension and a stateless native Responses request.")
+  }
+  const unsupported = unsupportedGatewayPayload(json, upstream.family, providerId, persistent !== null)
   if (unsupported === "model") return invalid(400, "unsupported_model_selection", "Alternate or nested model selection is not supported.")
   if (unsupported === "resource") return invalid(400, "unsupported_gateway_resource", "Provider-stored resources and hosted tools are not supported: Gateway model grants do not establish resource ownership. Send inline content and client-executed tools instead.")
   if (Object.hasOwn(json, "model") && (typeof json.model !== "string" || !json.model)) return invalid(400, "model_required", "model must be a nonempty string.")
   if (pathModel && typeof json.model === "string" && json.model !== pathModel) return invalid(400, "conflicting_model_selection", "Body and path must select the same model.")
   requestedModel = typeof json.model === "string" ? json.model : pathModel
   if (!requestedModel) return invalid(400, "model_required", "This operation requires a configured model.")
-  return { body: bytes, json, pathModel, requestedModel, stream, url }
+  return { body: persistent ? JSON.stringify(json) : bytes, json, pathModel, requestedModel, stream, url, persistent }
 }
 
 function rewriteSelectedModel(prepared: PreparedRequest, upstream: ResolvedUpstream, model: string | null) {
@@ -508,7 +525,7 @@ function rewriteSelectedModel(prepared: PreparedRequest, upstream: ResolvedUpstr
 function buildUpstreamHeaders(request: Request, family: ProtocolFamily, providerHeaders: readonly string[], openworkRequestId: string) {
   const headers = new Headers()
   request.headers.forEach((value, name) => {
-    if (name === MODEL_PROGRAM_PROOF || name === GATEWAY_GRANT_HEADER || name === GATEWAY_REQUEST_MODEL_HEADER) return
+    if (name === MODEL_PROGRAM_PROOF || name === persistentHeader || name === GATEWAY_GRANT_HEADER || name === GATEWAY_REQUEST_MODEL_HEADER) return
     if (isAllowedRequestHeader(family, name, providerHeaders)) headers.set(name, value)
   })
   headers.set("x-openwork-request-id", openworkRequestId)
@@ -781,6 +798,10 @@ function relayStreamResponse(
       finish(upstream.status, upstreamOutcome(upstream))
     },
     fail(reason) {
+      if (lifetime.signal.reason === persistentRevoked) {
+        finish(403, "rejected", persistentRevoked)
+        return
+      }
       if (reason instanceof GatewayUpstreamRejection) {
         finish(reason.status, "upstream_error", reason.errorCode)
         return
@@ -887,6 +908,7 @@ function restOfPath(pathname: string, inferenceProviderId: string) {
 export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRouteDependencies) {
   const learnedOutputLimits = createLearnedOutputLimits()
   const dependencies: GatewayDependencies = {
+    authorizePersistent: input.authorizePersistent ?? (async context => (await import("./persistent-authorization.js")).authorizePersistent(context)),
     modelProgramGrants: input.modelProgramGrants ?? env.modelProgramGrants,
     modelProgramPublicKey: input.modelProgramPublicKey ?? env.modelProgramPublicKey,
     bedrockGuardrailsEnabled: input.bedrockGuardrailsEnabled ?? bedrockGuardrailsEnabled,
@@ -952,7 +974,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     const catalog = dependencies.catalog.getCatalogProvider(provider.provider_id)
     const rest = target?.rest ?? restOfPath(requestUrl.pathname, inferenceProviderId)
     const scope = { ...identity, gatewayProviderId: provider.id }
-    const consistency = entraMode ? "primary" : undefined
+    const consistency = entraMode || request.headers.has(persistentHeader) ? "primary" : undefined
     const accessRows = await dependencies.loadGatewayAccess(scope, consistency)
     if (method === "GET" && /^(?:v1(?:beta|alpha)?\/)?models\/?$/.test(rest)) {
       if (!accessRows.length) return gatewayError(403, "provider_access_denied", "No current Gateway access grants.")
@@ -1091,6 +1113,29 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       return reject(gatewayError(403, selected.code, "No current grant authorizes this model and selection."), selected.code, "Gateway model access denied")
     }
     selection = selected.selection
+    const { persistent } = prepared
+    const deadlinePassed = () => persistent?.deadline != null && persistent.deadline <= dependencies.now().getTime()
+    const persistentAllowed = async (candidate: GatewayGrantSelection) => {
+      if (!persistent || identity.keySource !== "member" || candidate.upstreamModel !== gatewayPersistentModel
+        || provider.organization_id !== identity.organizationId || provider.id !== inferenceProviderId
+        || provider.status !== "active" || candidate.row.model?.gateway_provider_id !== provider.id
+        || candidate.row.group.profile != null) return false
+      const endpoint = gatewayPersistentEndpoint(provider)
+      if (!endpoint || endpoint !== prepared.url.href) return false
+      const authorized = await dependencies.authorizePersistent({
+        organizationId: identity.organizationId, orgMembershipId: identity.orgMembershipId, gatewayProviderId: provider.id,
+        modelGroupId: candidate.row.group.id, credentialSetId: candidate.row.credentialSet.id, modelId: candidate.upstreamModel,
+        grantId: candidate.row.grant.id, endpoint, pin: persistent.pin,
+      }).catch(() => false)
+      return authorized === true && supportsGatewayPersistentResponses({
+        provider, model: candidate.row.model, profile: candidate.row.group.profile, upstream: resolved,
+      }, endpoint)
+    }
+    const denyPersistent = () => reject(gatewayError(403, persistentRevoked, "Persistent is unavailable for this account, extension or model route."), persistentRevoked, "Gateway Persistent access denied")
+    if (persistent && (deadlinePassed() || !await persistentAllowed(selection))) {
+      startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+      return denyPersistent()
+    }
     if (selection.row.credentialSet.credential_mode === "org") {
       const denied = await input.fundedModelGuard?.(identity, { kind: "sandbox", credentialSetId: selection.row.credentialSet.id })
       if (denied) return denied
@@ -1316,13 +1361,13 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     if (usageRejection) return reject(usageRejection, usageRejection.headers.get("x-openwork-error-code") ?? "openwork_gateway_accounting_unavailable", "Gateway usage admission rejected")
     if (request.signal.aborted) return cancelBeforeDispatch()
 
-    if (entraMode) {
+    if (entraMode || persistent) {
       const currentProvider = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId, consistency: "primary" })
       if (!currentProvider || !isDeepStrictEqual(provider, currentProvider)) {
         return reject(gatewayError(503, "provider_configuration_changed", "The inference provider changed before dispatch. Retry the same selection."), "credential_changed", "Gateway provider changed")
       }
     }
-    const currentSelection = selectGatewayGrant(await dependencies.loadGatewayAccess(scope, profile ? "primary" : consistency), prepared.requestedModel, selection.row.grant.id)
+    const currentSelection = selectGatewayGrant(await dependencies.loadGatewayAccess(scope, profile || persistent ? "primary" : consistency), prepared.requestedModel, selection.row.grant.id)
     if (currentSelection.kind !== "selected" || !sameGatewaySelection(selection, currentSelection.selection)) {
       return reject(gatewayError(403, "gateway_selection_revoked", "The selected Gateway access is no longer available."), "gateway_selection_revoked", "Gateway selection revoked")
     }
@@ -1330,7 +1375,17 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       return reject(gatewayError(503, "provider_credential_retry", "The selected credential changed before dispatch. Retry the same selection."), "credential_changed", "Gateway credential changed")
     }
 
-    const lifetime = upstreamLifetime(request.signal, env.upstreamTimeoutMs)
+    if (persistent && (deadlinePassed() || !await persistentAllowed(currentSelection.selection))) return denyPersistent()
+    if (request.signal.aborted) return cancelBeforeDispatch()
+    if (deadlinePassed()) return denyPersistent()
+    const upstreamControl = upstreamLifetime(request.signal, persistent ? env.persistentUpstreamTimeoutMs : env.upstreamTimeoutMs)
+    const lifetime = persistent ? watchPersistentAccess(upstreamControl, async () => {
+      const current = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId, consistency: "primary" })
+      if (!current || !isDeepStrictEqual(provider, current)) return false
+      const refreshed = selectGatewayGrant(await dependencies.loadGatewayAccess(scope, "primary"), prepared.requestedModel, selection.row.grant.id)
+      return refreshed.kind === "selected" && sameGatewaySelection(selection, refreshed.selection)
+        && await credential.isCurrent() && await persistentAllowed(refreshed.selection)
+    }) : upstreamControl
     let committedEarly = false
     const relayKeepaliveMs = dependencies.relayKeepaliveMs ?? dependencies.responseHeartbeatMs ?? env.relayKeepaliveMs
     const dispatch = async (): Promise<Response> => {
@@ -1340,7 +1395,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         lifetime.signal.throwIfAborted()
         upstream = await dependencies.fetch(prepared.url, { method, headers, body: prepared.body, signal: lifetime.signal, redirect: "error" })
         const requestedCap = prepared.json ? requestedOutputCap(prepared.json, resolved.protocol) : null
-        if (prepared.json && requestedCap !== null && (upstream.status === 400 || upstream.status === 422)
+        if (!persistent && prepared.json && requestedCap !== null && (upstream.status === 400 || upstream.status === 422)
           && !responseTransformationError(upstream.headers)) {
           let refusal: Uint8Array<ArrayBuffer>
           try {
@@ -1369,6 +1424,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
           }
         }
       } catch (error) {
+        if (lifetime.signal.reason === persistentRevoked) return denyPersistent()
         const failure = describeUpstreamFetchFailure(error, {
           clientAborted: request.signal.aborted || (lifetime.signal.aborted && !lifetime.timedOut),
           timedOut: lifetime.timedOut,

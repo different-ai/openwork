@@ -1,6 +1,7 @@
 import { anthropicSafeToolSchema } from "@openwork/agent-rules/models/anthropic-tool-schema"
 import { providerSchemaProblems } from "@openwork/agent-rules/models/provider-safe-tool-schema"
 import { fromJSONSchema } from "zod"
+import { cloudAgentHost } from "./agent-host.mjs"
 import { assertConnectorApproval } from "./connector-approval.mjs"
 import { callbackHeaders } from "./den-callback.mjs"
 
@@ -133,7 +134,20 @@ function display(value) {
     char.split("").map(unit => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""))
 }
 
-function toolDetail(tool, args) {
+function toolDetail(tool, args, skillName) {
+  if (tool.name === "create_skill" || tool.name === "update_skill") {
+    const create = tool.name === "create_skill"
+    const target = create ? args.pluginName : skillName
+    if (!nonempty(target) || (args.files !== undefined && !Array.isArray(args.files))) {
+      throw new Error("Specify the skill and its supporting files before asking for approval.")
+    }
+    const count = args.files?.length ?? 0
+    const files = `${count} supporting file${count === 1 ? "" : "s"}`
+    if (create) return `Create a private skill in ${display(target)}\nSave the instructions${count ? ` and ${files}` : " without supporting files"}.`
+    const change = args.files === undefined ? "Keep the existing supporting files."
+      : count ? `Replace all supporting files with ${count} new file${count === 1 ? "" : "s"}.` : "Remove all supporting files."
+    return `Update skill ${display(target)}\nPublish new instructions for everyone with access.\n${change}`
+  }
   const changingArtifact = tool.name === "create_app" || tool.name === "update_app"
   const title = nonempty(args.title) ? args.title : tool.name === "update_app" ? args.appId : undefined
   const label = tool.name === "create_app" ? "Create an artifact" : tool.name === "update_app" ? "Update an artifact" : tool.title
@@ -158,6 +172,9 @@ export function createAgentTools(env, owner, storage, fetcher = globalThis.fetch
   if (!headers) return null
   const base = `${new URL(env.OPENWORK_CHAT_DEN_URL).origin}/v1/internal/cloud-chats/agent`
   const snapshotKey = `cloud-chat:agent-manifest:${owner}`
+  const library = cloudAgentHost(env, owner, { fetcher })
+  // The registry passes the same frozen arguments to describe and execute.
+  const skillNames = new WeakMap()
 
   async function loadManifest() {
     const manifest = await withDeadline(async signal => {
@@ -229,14 +246,22 @@ export function createAgentTools(env, owner, storage, fetcher = globalThis.fetch
           name: tool.name, description: tool.description, input: tool.inputSchema,
           permission: agentToolPermission, effect: tool.effect === "write" ? "external" : "read", target: "none",
           planReadOnly: "Plan is read-only. Switch to Build to make changes.",
-          describe(args) {
+          async describe(args, context) {
             if (!record(args)) throw new Error("OpenWork tool arguments must be a JSON object.")
-            const detail = toolDetail(tool, args)
+            if (tool.name === "update_skill") {
+              if (!nonempty(args.skillId)) throw new Error("Choose a Library skill to update.")
+              const query = args.skillId.trim()
+              const skills = await library.listSkills({ query }, context.signal)
+              const target = skills.find(skill => skill.capability.startsWith("plugin:") && skill.capability.endsWith(`:${query}`))
+              if (!target) throw new Error("Choose a skill you can access in the Library.")
+              skillNames.set(args, target.title ?? target.name)
+            }
+            const detail = toolDetail(tool, args, skillNames.get(args))
             return { resources: [tool.name], metadata: { description: detail }, detail }
           },
           async execute(args, context) {
             const wire = { name: tool.name, arguments: args, agent: context.agent }
-            if (tool.effect === "write") return write(wire, toolDetail(tool, args), context)
+            if (tool.effect === "write") return write(wire, toolDetail(tool, args, skillNames.get(args)), context)
             const outcome = callOutcome(await request(wire, context.signal))
             context.signal.throwIfAborted()
             if (outcome.state === "done") return outcome.output

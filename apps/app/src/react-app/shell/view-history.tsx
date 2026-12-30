@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useNavigationType } from "react-router";
 import { useRemoteHelperScope } from "../domains/session/remote-threads/use-remote-helper-scope";
+import { organizationModuleRoute } from "./workspace-routes";
 
 type Visit = { key: string; pathname: string };
 type Trail = { visits: Visit[]; index: number };
@@ -14,14 +15,15 @@ export function recordView(trail: Trail, { key, pathname, search }: Visit & { se
   const { visits, index } = trail;
   const cloud = /^\/cloud-chats\/?$/i.test(pathname);
   const params = cloud ? new URLSearchParams(search) : null;
-  const visit = { key, pathname: params ? `/cloud-chats/${JSON.stringify([params.get("chat"), params.get("task")])}` : pathname };
+  const visit = { key, pathname: params ? `/cloud-chats/${JSON.stringify([params.get("chat"), params.get("task")])}` : organizationModuleRoute({ pathname, search }) ?? pathname };
   if (visits[index]?.key === key && visits[index].pathname === visit.pathname) return trail;
   if (!cloud && !/^\/(?:workspace\/[^/]+\/)?(?:session|settings|extensions|activity|automations|apps|dashboard)(?:\/|$)/.test(pathname)) {
     return visits.length ? { visits: [], index: -1 } : trail;
   }
   if (action === "POP") {
     const target = visits.findIndex(entry => entry.key === key);
-    return target < 0 ? { visits: [visit], index: 0 } : { visits, index: target };
+    if (target < 0) return { visits: [visit], index: 0 };
+    return { visits: visits[target].pathname === visit.pathname ? visits : visits.map((entry, i) => i === target ? visit : entry), index: target };
   }
   if (action === "REPLACE" && index >= 0) {
     return { visits: visits.map((entry, i) => i === index ? visit : entry), index };

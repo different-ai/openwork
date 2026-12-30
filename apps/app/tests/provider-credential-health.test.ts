@@ -10,7 +10,7 @@ import { dispatchDenSessionUpdated } from "../src/app/lib/den-session-events";
 
 const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
-const { credentialHealthKey, useProviderCredentialHealth } = await import("../src/react-app/domains/connections/provider-auth/credential-health");
+const { credentialHealthKey, recentProviderRejection, useProviderCredentialHealth } = await import("../src/react-app/domains/connections/provider-auth/credential-health");
 const { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest, observeProviderCredentialMessages, trackWorkspaceSessionSync, transcriptKey } = await import("../src/react-app/domains/session/sync/session-sync");
 const { taskTurns, taskTurnScope, trackTaskTurn } = await import("../src/react-app/domains/session/sync/task-turn-analytics");
 const { useSessionActivityStore } = await import("../src/react-app/domains/session/status/session-activity-store");
@@ -40,7 +40,7 @@ beforeEach(() => {
     setItem: (_key, value) => { stored = value; },
     removeItem: () => { stored = ""; },
   })) });
-  useProviderCredentialHealth.setState({ entries: {}, revisions: {}, configurations: {}, workspaceScopes: {} });
+  useProviderCredentialHealth.setState({ entries: {}, modelDenials: {}, revisions: {}, configurations: {}, workspaceScopes: {} });
 });
 afterEach(() => { mock.restore(); });
 
@@ -97,7 +97,7 @@ test("a changed organization configuration clears evidence, but refresh does not
 test("rejection survives a reload without storing any raw error or credential", async () => {
   useProviderCredentialHealth.getState().observe(workspace, provider, "rejected", now);
   const snapshot = stored;
-  useProviderCredentialHealth.setState({ entries: {}, revisions: {}, configurations: {}, workspaceScopes: {} });
+  useProviderCredentialHealth.setState({ entries: {}, modelDenials: {}, revisions: {}, configurations: {}, workspaceScopes: {} });
   stored = snapshot;
   await useProviderCredentialHealth.persist.rehydrate();
   expect(health()).toBe("rejected");
@@ -128,6 +128,55 @@ for (const error of [
   { name: "APIError", data: { message: "An unrelated error mentioning an invalid API key in prose" } },
 ]) test(`not upstream credential rejection: ${JSON.stringify(error)}`, () => {
   expect(isProviderCredentialRejection(error)).toBe(false);
+});
+
+for (const native of [false, true]) test(`a live ${native ? "v2" : "v1"} denial only warns about the model that ran`, () => {
+  const sync = { workspaceId: workspace, baseUrl: `http://127.0.0.1:9/w/fixture/opencode${native ? "2" : ""}`, openworkToken: "synthetic-local-token" };
+  spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ data: [] }));
+  const dispose = __createWorkspaceSessionSyncForTest(sync);
+  const sessionID = "denied-model";
+  try {
+    if (native) {
+      __applySessionSyncEventForTest(sync, { type: "session.execution.started", properties: { sessionID, timestamp: now, model: { providerID: provider, id: "restricted" } } });
+    } else {
+      __applySessionSyncEventForTest(sync, { type: "session.status", properties: { sessionID, status: { type: "busy" } } });
+      __applySessionSyncEventForTest(sync, { type: "message.updated", properties: { info: { id: "message", sessionID, role: "assistant", providerID: provider, modelID: "restricted", time: { created: now } } } });
+    }
+    const error = { name: "APIError", data: { statusCode: 403, message: "Access denied" } };
+    __applySessionSyncEventForTest(sync, { type: native ? "session.execution.failed" : "session.error", properties: { sessionID, error } });
+    expect(health()).toBe("unverified");
+    expect(recentProviderRejection(workspace, provider, "restricted")).toBeDefined();
+    expect(recentProviderRejection(workspace, provider, "other")).toBeUndefined();
+    expect(recentProviderRejection("other", provider, "restricted")).toBeUndefined();
+    expect(stored).not.toContain("restricted");
+    now++;
+    const state = useProviderCredentialHealth.getState();
+    state.observe(workspace, provider, "verified", now, now, "other");
+    expect(recentProviderRejection(workspace, provider, "restricted")).toBeDefined();
+    state.observe(workspace, provider, "verified", now, now, "restricted");
+    expect(recentProviderRejection(workspace, provider, "restricted")).toBeUndefined();
+  } finally { dispose(); }
+});
+
+test("warnings expire and ignore future timestamps, changed keys and previous hosts", () => {
+  const state = useProviderCredentialHealth.getState();
+  const check = () => recentProviderRejection(workspace, provider, "restricted");
+  state.bindWorkspace(workspace, "device");
+  state.observe(workspace, provider, "rejected", now);
+  expect(check()).toBeDefined();
+  now--;
+  expect(check()).toBeUndefined();
+  now += 300_001;
+  expect(check()).toBeUndefined();
+  state.denyModel(workspace, provider, "restricted", now);
+  expect(check()).toBeDefined();
+  state.changed(workspace, provider);
+  state.denyModel(workspace, provider, "restricted", now - 1);
+  expect(check()).toBeUndefined();
+  now++;
+  state.denyModel(workspace, provider, "restricted", now);
+  state.bindWorkspace(workspace, "remote");
+  expect(check()).toBeUndefined();
 });
 
 for (const providerId of ["openrouter", "ipr_fixture"]) test(`native lifecycle updates only the provider that actually ran: ${providerId}`, () => {

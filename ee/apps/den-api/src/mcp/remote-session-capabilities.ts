@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
+import { allowStructuredAttachments } from "@openwork/types/modules"
 import { createHeadlessThreadClient, isRunning, toTranscript, type AgentSessionClient, type HeadlessThreadClient, type HeadlessThreadModel } from "@openwork/headless-threads"
 import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
 import { MemberTable } from "@openwork-ee/den-db/schema/org"
@@ -58,6 +59,7 @@ import {
 } from "../openwork-web-runtime-access.js"
 import { automationRepository, automationRunnerRowId } from "../automations/repository.js"
 import { COMPUTER_DISCONNECTED_SESSION_MESSAGE, computerDisconnected, runnerDisconnected } from "../computer-disconnect.js"
+import { workerWorkspaceId } from "../workers/worker-workspace.js"
 import { cloudHostingAvailable } from "../capability-sources/cloud-hosting.js"
 import {
   COMPUTER_SESSION_ACCESS_DENIED_MESSAGE,
@@ -629,10 +631,8 @@ export async function resolveRemoteSessionWorkspace(
       signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
     })
     if (!response.ok) return null
-    const payload: unknown = await response.json()
-    if (isRecord(payload) && typeof payload.activeId === "string" && payload.activeId) {
-      return { baseUrl: access.url, workspaceId: payload.activeId }
-    }
+    const workspaceId = workerWorkspaceId(await response.json())
+    if (workspaceId) return { baseUrl: access.url, workspaceId }
   } catch {
     return null
   }
@@ -1528,6 +1528,9 @@ async function sendCloudChatTurn(input: RemoteSessionExecuteInput, body: unknown
   }
   const { sessionId, messageId } = parsed.data
   const identity = { target: "cloud", sessionId, messageId }
+  if (parsed.data.files?.length && !allowStructuredAttachments(process.env.OPENWORK_REQUIRED_ATTACHMENT_RULES, organizationId)) {
+    return errorResult({ ...identity, error: "attachments_denied", message: "Your organization does not allow attachments here.", retryable: false })
+  }
   if (!deps.sendCloudChatTurn) {
     return errorResult({ ...identity, error: "cloud_not_available", message: "Cloud chats are not configured on this deployment.", retryable: false })
   }
@@ -1562,7 +1565,8 @@ async function sendCloudChatTurn(input: RemoteSessionExecuteInput, body: unknown
     const rawReceipt: unknown = await response.json().catch(() => null)
     if (response.status === 202) {
       const delivery = cloudChatDeliveryReceiptSchema.safeParse(rawReceipt)
-      if (delivery.success && delivery.data.messageId === messageId && parsed.data.delivery === ("queued" in delivery.data ? "queue" : "steer")) {
+      if (delivery.success && delivery.data.messageId === messageId && parsed.data.delivery !== undefined
+        && ("queued" in delivery.data || (parsed.data.delivery === "steer" && !parsed.data.model?.variant))) {
         return jsonResult(delivery.data)
       }
     }

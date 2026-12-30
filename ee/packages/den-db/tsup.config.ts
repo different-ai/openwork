@@ -19,6 +19,7 @@ export default defineConfig({
     "gateway-usage-limits": "src/gateway-usage-limits.ts",
     "audit-log": "src/audit-log.ts",
     "organization-features": "src/organization-features.ts",
+    "persistent-approval": "src/persistent-approval.ts",
     "audit-accounting": "src/audit-accounting.ts",
     permissions: "src/permissions.ts",
     "permission-states": "src/permission-states.ts",

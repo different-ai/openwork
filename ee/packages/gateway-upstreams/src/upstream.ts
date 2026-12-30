@@ -103,6 +103,36 @@ export function resolveUpstream(provider: UpstreamProvider, catalog: CatalogProv
   return { family, protocol, url, regionDerived: isAwsFamily(family) && awsOperatorOverride(provider.settings) === undefined }
 }
 
+export const gatewayPersistentModel = "gpt-6.3-astra"
+const openaiResponses = "https://api.openai.com/v1/responses"
+
+export function gatewayPersistentEndpoint(provider: UpstreamProvider): string | null {
+  if (provider.provider_id !== "openai" || provider.provider_config.npm !== "@ai-sdk/openai") return null
+  const upstream = resolveUpstream(provider, { npm: "@ai-sdk/openai", api: null, env: [] }, "responses", "")
+  if ("error" in upstream) return null
+  const { url } = upstream
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) return null
+  if (url.hostname === "api.openai.com" && url.href !== openaiResponses) return null
+  return url.href
+}
+
+export function supportsGatewayPersistentResponses(input: {
+  provider: UpstreamProvider
+  model: { model_id: string; model_config: Record<string, unknown> } | null
+  profile: unknown
+  upstream?: ResolvedUpstream
+}, approvedUrl = openaiResponses): boolean {
+  const { provider, model, profile, upstream } = input
+  if (profile != null || model?.model_id !== gatewayPersistentModel) return false
+  const config = model.model_config
+  if (config.reasoning === false || config.tool_call === false) return false
+  const modelProvider = isJsonObject(config.provider) ? config.provider : {}
+  if ([config.npm, modelProvider.npm].some((npm) => npm !== undefined && npm !== "@ai-sdk/openai")) return false
+  const endpoint = gatewayPersistentEndpoint(provider)
+  if (!endpoint || endpoint !== approvedUrl) return false
+  return !upstream || (upstream.family === "openai" && upstream.protocol === "openai_responses" && upstream.url.href === endpoint)
+}
+
 export function materializeAuth(credential: UpstreamCredential, provider: UpstreamProvider, family: ProtocolFamily, now: Date): UpstreamAuth | { error: string } {
   if (!isAwsFamily(family)) {
     if (credential.kind === "aws_keys") return { error: `AWS credentials are only supported for Amazon Bedrock providers, not ${provider.provider_id}.` }

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { PublicPart, useLayoutProtection } from "@openwork/ui/modules";
 import { Blocks } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,9 +22,9 @@ export function BuiltAppShareButton({ appId, pluginId, title }: BuiltAppShareTar
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
-        Share
-      </Button>
+      <PublicPart path="catalog.preview.share" value={{ label: "Share", disabled: false }}>
+        {({ label }) => <Button variant="outline" size="sm" onClick={() => setOpen(true)}>{label}</Button>}
+      </PublicPart>
       <BuiltAppShareDialog appId={appId} pluginId={pluginId} title={title} open={open} onOpenChange={setOpen} />
     </>
   );
@@ -40,18 +41,23 @@ export function BuiltAppShareDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const context = useAppsClient();
+  useLayoutProtection(open);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
-        <DialogHeader>
-          <DialogTitle>Share {title}</DialogTitle>
-        </DialogHeader>
+        <PublicPart path="catalog.sharing.heading" value={{ signedIn: Boolean(context.client && context.orgId && context.identityVerified) }}>
+          <DialogHeader>
+            <DialogTitle>Share {title}</DialogTitle>
+          </DialogHeader>
+        </PublicPart>
         {open && (context.client && context.orgId && context.identityVerified ? (
           <Tabs key={JSON.stringify([...context.scope, appId, pluginId])} defaultValue="organization">
-            <TabsList aria-label="Sharing audience" variant="line">
-              <TabsTrigger value="organization">Within your organization</TabsTrigger>
-              <TabsTrigger value="public">Public link</TabsTrigger>
-            </TabsList>
+            <PublicPart path="catalog.sharing.audience" value={{}}>
+              <TabsList aria-label="Sharing audience" variant="line">
+                <TabsTrigger value="organization">Within your organization</TabsTrigger>
+                <TabsTrigger value="public">Public link</TabsTrigger>
+              </TabsList>
+            </PublicPart>
             <TabsContent value="organization" keepMounted className="space-y-4 pt-2">
               <BuiltAppShareLink client={context.client} orgId={context.orgId} appId={appId} scope={context.scope} />
               <AppSharing context={context} pluginId={pluginId} title={title} onClose={() => onOpenChange(false)} />
@@ -61,9 +67,11 @@ export function BuiltAppShareDialog({
             </TabsContent>
           </Tabs>
         ) : (
-          <p role="status" className="text-sm">
-            Sign in to share this artifact.
-          </p>
+          <PublicPart path="catalog.sharing.signedOut" value={{}}>
+            <p role="status" className="text-sm">
+              Sign in to share this artifact.
+            </p>
+          </PublicPart>
         ))}
       </DialogContent>
     </Dialog>
@@ -95,9 +103,9 @@ function AppSharing({
         <p role="alert" className="text-sm">
           Sharing could not be loaded.
         </p>
-        <Button variant="outline" onClick={() => void library.refresh()}>
-          Try again
-        </Button>
+        <PublicPart path="catalog.sharing.organization.retry" value={{ label: "Try again" }}>
+          {({ label }) => <Button variant="outline" onClick={() => void library.refresh()}>{label}</Button>}
+        </PublicPart>
       </div>
     );
   if (!library.ready || !library.directory)
@@ -110,9 +118,11 @@ function AppSharing({
   const plugin = library.pluginById.get(pluginId);
   if (!plugin || !library.ownedPluginIds.has(pluginId))
     return (
-      <p role="status" className="text-sm">
-        Only this artifact's owner can share it. Ask them for access.
-      </p>
+      <PublicPart path="catalog.sharing.organization.restricted" value={{}}>
+        <p role="status" className="text-sm">
+          Only this artifact's owner can share it. Ask them for access.
+        </p>
+      </PublicPart>
     );
   if (!library.grantsReadyFor(pluginId))
     return <Skeleton className="h-40 w-full" />;

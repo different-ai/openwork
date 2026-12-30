@@ -4,6 +4,7 @@ import { PRIVATE_VALUE_MEMBER_DIALS, PRIVATE_VALUE_MEMBER_DIAL_LABELS, type Priv
 import type { DesktopCommandArgs, PrivateValueSettings } from "@openwork/types/desktop-ipc";
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { LayoutSectionItemDescription, LayoutSectionItemTitle } from "../settings-layout";
 import { currentLocale } from "@/i18n";
 
@@ -24,27 +25,31 @@ export function PrivateValueAsk({ ask, busy, onChoose }: {
   const selected = available.includes(ask.dial) ? ask.dial : ask.max;
   return (
     <div className="flex w-full flex-col gap-2" data-testid="settings-private-values-ask">
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        <LayoutSectionItemTitle>{ASK_TITLE}</LayoutSectionItemTitle>
-        <ToggleGroup aria-label={ASK_TITLE} aria-describedby={`${id}-meaning${ask.lockedReason ? ` ${id}-lock` : ""}`} variant="segmented" size="sm" spacing={1}
-          className="max-w-full flex-wrap" disabled={busy} value={[selected]} onValueChange={([value]) => {
-            const next = available.find((choice) => choice === value);
-            if (next && next !== selected) onChoose(next);
-          }}>
-          {PRIVATE_VALUE_MEMBER_DIALS.map((choice) => (
-            <ToggleGroupItem key={choice} value={choice} data-value={choice} data-testid="settings-private-values-ask-option" disabled={!available.includes(choice)}
-              className="text-xs disabled:opacity-100">
-              {PRIVATE_VALUE_MEMBER_DIAL_LABELS[choice]}
-              {!available.includes(choice) ? <Lock aria-hidden className="size-3" /> : null}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-      </div>
-      <p id={`${id}-meaning`} className="text-sm text-muted-foreground">{ASK_MEANING[selected]}</p>
+      <PublicPart path="settings.environment.privateValues.ask" value={{ disabled: busy }}>
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <LayoutSectionItemTitle>{ASK_TITLE}</LayoutSectionItemTitle>
+          <ToggleGroup aria-label={ASK_TITLE} aria-describedby={`${id}-meaning${ask.lockedReason ? ` ${id}-lock` : ""}`} variant="segmented" size="sm" spacing={1}
+            className="max-w-full flex-wrap" disabled={busy} value={[selected]} onValueChange={([value]) => {
+              const next = available.find((choice) => choice === value);
+              if (next && next !== selected) onChoose(next);
+            }}>
+            {PRIVATE_VALUE_MEMBER_DIALS.map((choice) => (
+              <ToggleGroupItem key={choice} value={choice} data-value={choice} data-testid="settings-private-values-ask-option" disabled={!available.includes(choice)}
+                className="text-xs disabled:opacity-100">
+                {PRIVATE_VALUE_MEMBER_DIAL_LABELS[choice]}
+                {!available.includes(choice) ? <Lock aria-hidden className="size-3" /> : null}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </div>
+        <p id={`${id}-meaning`} className="text-sm text-muted-foreground">{ASK_MEANING[selected]}</p>
+      </PublicPart>
       {ask.lockedReason ? (
-        <p id={`${id}-lock`} data-testid="settings-private-values-ask-lock" className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Lock aria-hidden className="size-3 shrink-0" />{ask.lockedReason}
-        </p>
+        <PublicPart path="settings.environment.privateValues.ask.policy" value={{}}>
+          <p id={`${id}-lock`} data-testid="settings-private-values-ask-lock" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Lock aria-hidden className="size-3 shrink-0" />{ask.lockedReason}
+          </p>
+        </PublicPart>
       ) : null}
     </div>
   );
@@ -67,10 +72,12 @@ export function PrivateValueSecretRow({ secret, changing, remove }: {
 }) {
   return (
     <li className="flex min-w-0 flex-col gap-1 py-3" data-testid="settings-private-values-secret">
-      <LayoutSectionItemTitle className="flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <bdi className="break-all font-mono">{secret.name}</bdi>
-        <span className="break-words text-xs font-normal text-muted-foreground">Source: {secret.source}</span>
-      </LayoutSectionItemTitle>
+      <PublicPart path="settings.environment.privateValues.secret" value={{}}>
+        <LayoutSectionItemTitle className="flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <bdi className="break-all font-mono">{secret.name}</bdi>
+          <span className="break-words text-xs font-normal text-muted-foreground">Source: {secret.source}</span>
+        </LayoutSectionItemTitle>
+      </PublicPart>
       <ul className="flex flex-col gap-1 ps-3">
         {secret.uses.map((use) => {
           const forget = use.kind === "kept" || use.kind === "remembered";
@@ -78,14 +85,18 @@ export function PrivateValueSecretRow({ secret, changing, remove }: {
           const kind = use.kind !== "organization" && use.removable ? REMOVE_KIND[use.kind] : null;
           return (
             <li key={`${use.kind}:${use.sessionId ?? ""}:${use.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" data-testid="settings-private-values-secret-use" data-kind={use.kind}>
-              <div className="flex min-w-0 flex-1 basis-48 flex-col">
-                <span className="break-words">{use.place}</span>
-                {use.blocked ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><Lock aria-hidden className="size-3 shrink-0" />Not in force: blocked by your organization</span> : null}
-              </div>
-              <span className="min-w-0 break-words text-xs text-muted-foreground">{use.by} {USE_ATTRIBUTION[use.kind]}</span>
+              <PublicPart path="settings.environment.privateValues.secret.use" value={{}}>
+                <div className="flex min-w-0 flex-1 basis-48 flex-col">
+                  <span className="break-words">{use.place}</span>
+                  {use.blocked ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><Lock aria-hidden className="size-3 shrink-0" />Not in force: blocked by your organization</span> : null}
+                </div>
+                <span className="min-w-0 break-words text-xs text-muted-foreground">{use.by} {USE_ATTRIBUTION[use.kind]}</span>
+              </PublicPart>
               {kind ? (
-                <Button size="xs" variant="outline" disabled={changing !== null} aria-busy={changing === use.id} aria-label={`${action} ${secret.name} for ${use.place}`}
-                  data-testid="settings-private-values-secret-remove" onClick={() => remove(kind, use.id)}>{action}</Button>
+                <PublicPart path="settings.environment.privateValues.secret.remove" value={{ disabled: changing !== null }}>
+                  <Button size="xs" variant="outline" disabled={changing !== null} aria-busy={changing === use.id} aria-label={`${action} ${secret.name} for ${use.place}`}
+                    data-testid="settings-private-values-secret-remove" onClick={() => remove(kind, use.id)}>{action}</Button>
+                </PublicPart>
               ) : null}
             </li>
           );
@@ -94,8 +105,10 @@ export function PrivateValueSecretRow({ secret, changing, remove }: {
       {secret.askAnyway ? (
         <div className="flex flex-wrap items-center justify-between gap-2 ps-3">
           <LayoutSectionItemDescription className="text-xs">You chose to be asked every time</LayoutSectionItemDescription>
-          <Button size="xs" variant="outline" disabled={changing !== null} aria-busy={changing === secret.id} aria-label={`Stop asking every time for ${secret.name}`}
-            data-testid="settings-private-values-secret-remove" onClick={() => remove("ask_anyway", secret.id)}>Stop asking every time</Button>
+          <PublicPart path="settings.environment.privateValues.secret.stopAsking" value={{ disabled: changing !== null }}>
+            <Button size="xs" variant="outline" disabled={changing !== null} aria-busy={changing === secret.id} aria-label={`Stop asking every time for ${secret.name}`}
+              data-testid="settings-private-values-secret-remove" onClick={() => remove("ask_anyway", secret.id)}>Stop asking every time</Button>
+          </PublicPart>
         </div>
       ) : null}
     </li>
@@ -109,17 +122,19 @@ export function PrivateValueActivityRow({ entry }: { entry: Activity }) {
   const at = new Date(entry.at);
   return (
     <li data-testid="settings-private-values-activity-row" data-result={entry.result} className="flex min-h-11 flex-wrap items-center gap-x-4 gap-y-1 py-2 text-sm">
-      <time dateTime={at.toISOString()} title={at.toLocaleString(currentLocale())} className="w-16 shrink-0 text-xs tabular-nums text-muted-foreground">{at.toLocaleTimeString(currentLocale(), { hour: "numeric", minute: "2-digit" })}</time>
-      <div className="flex min-w-0 flex-1 basis-40 flex-col">
-        <bdi className="break-all font-mono font-medium">{entry.secret}</bdi>
-        <span className="break-words text-xs text-muted-foreground">{entry.place}</span>
-      </div>
-      <div className="ml-auto min-w-0 text-end">
-        <div className="inline-flex items-center gap-1">{entry.result === "blocked" ? <Lock aria-hidden className="size-3" /> : null}{RESULT[entry.result]}{entry.automatic ? " without asking" : ""}</div>
-        {entry.result !== "declined" || entry.by !== "You" ? (
-          <div className="break-words text-xs text-muted-foreground">{entry.result === "used" ? `${entry.by} allowed this` : `Decision: ${entry.by}`}</div>
-        ) : null}
-      </div>
+      <PublicPart path="settings.environment.privateValues.activity" value={{}}>
+        <time dateTime={at.toISOString()} title={at.toLocaleString(currentLocale())} className="w-16 shrink-0 text-xs tabular-nums text-muted-foreground">{at.toLocaleTimeString(currentLocale(), { hour: "numeric", minute: "2-digit" })}</time>
+        <div className="flex min-w-0 flex-1 basis-40 flex-col">
+          <bdi className="break-all font-mono font-medium">{entry.secret}</bdi>
+          <span className="break-words text-xs text-muted-foreground">{entry.place}</span>
+        </div>
+        <div className="ml-auto min-w-0 text-end">
+          <div className="inline-flex items-center gap-1">{entry.result === "blocked" ? <Lock aria-hidden className="size-3" /> : null}{RESULT[entry.result]}{entry.automatic ? " without asking" : ""}</div>
+          {entry.result !== "declined" || entry.by !== "You" ? (
+            <div className="break-words text-xs text-muted-foreground">{entry.result === "used" ? `${entry.by} allowed this` : `Decision: ${entry.by}`}</div>
+          ) : null}
+        </div>
+      </PublicPart>
     </li>
   );
 }

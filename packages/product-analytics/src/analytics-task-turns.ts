@@ -24,13 +24,22 @@ type Turn = {
   messageId: string;
   marker: Marker;
   routeModel: TaskTurnModel | undefined;
+  dispatchedMs?: number;
+  acceptedMs?: number;
+  firstAssistantMs?: number;
+  firstVisiblePartMs?: number;
+  firstToolMs?: number;
+  firstToolResultMs?: number;
+  firstTextMs?: number;
   accepted: boolean;
   hasText: boolean;
+  ownOutput: { visible: boolean; text: boolean };
   assistantIds: Set<string>;
   executionOwner?: string;
   intent?: { outcome: Intent };
   earlyFailure?: TaskTurnProperties;
   admissionTimedOut?: boolean;
+  observedRetry?: boolean;
 };
 
 function sendFailure(stage: TaskSendFailureStage, details: TaskTurnProperties = {}): TaskTurnProperties {
@@ -77,6 +86,8 @@ export function createTaskTurnTracker(input: {
   storage: () => StorageAccess | undefined;
   persistEnabled: () => boolean;
   capture: (event: string, properties: TaskTurnProperties) => void;
+  onOutput?: (turnId: string, firstOutput: boolean, firstText: boolean) => void;
+  onCompleted?: (scope: string, assistantIds: readonly string[], turnId: string) => void;
   now?: () => number;
   uuid?: () => string;
 }) {
@@ -90,8 +101,9 @@ export function createTaskTurnTracker(input: {
   const all = (scope: string) => [...(byScope.get(scope)?.values() ?? [])];
   const current = (scope: string) => turns.get(active.get(scope) ?? "");
   const execution = (turn: Turn) => [turn, ...all(turn.scope).filter((other) => other.executionOwner === turn.marker.turn_id)];
+  const assistantTurn = (scope: string, assistantId: string) => all(scope).find((turn) => turn.assistantIds.has(assistantId));
   const signal = (scope: string, messageId?: string) => messageId
-    ? byScope.get(scope)?.get(messageId) ?? all(scope).find((turn) => turn.assistantIds.has(messageId))
+    ? byScope.get(scope)?.get(messageId) ?? assistantTurn(scope, messageId)
     : current(scope);
   const persist = () => {
     try {
@@ -124,9 +136,11 @@ export function createTaskTurnTracker(input: {
       turn.marker.model_id = analyticsModelId(model.modelId) ?? turn.marker.model_id;
     }
   };
-  const accept = (turn: Turn) => {
+  const elapsed = (turn: Turn) => Math.max(0, now() - turn.marker.startedAt);
+  const accept = (turn: Turn, observed = true) => {
     if (turn.accepted) return;
     turn.accepted = true;
+    if (observed) turn.acceptedMs = elapsed(turn);
     input.capture("task_message_accepted", properties(turn.marker));
     if (turn.earlyFailure) finish(turn, "errored", turn.earlyFailure);
   };
@@ -144,22 +158,33 @@ export function createTaskTurnTracker(input: {
     if (!turns.has(turn.marker.turn_id)) return null;
     delete turn.earlyFailure;
     delete turn.intent;
-    if (outcome === "completed") accept(turn);
+    if (outcome === "completed") accept(turn, false);
     remove(turn);
     const failures = input.quality.toolFailures(turn.marker.turn_id);
     const quality = input.quality.finish(turn.marker.turn_id, outcome === "completed");
-    const duration = Math.max(0, now() - turn.marker.startedAt);
+    const duration = elapsed(turn);
     for (const failure of failures) {
       input.capture("tool_call_failed", { ...failure, turn_id: turn.marker.turn_id, origin: turn.marker.origin,
         provider_id: turn.marker.provider_id, model_id: turn.marker.model_id, turn_outcome: outcome });
     }
     input.capture(outcome === "send_failed" ? "task_send_failed" : `task_run_${outcome}`, {
       ...quality, ...properties(turn.marker), duration_ms: duration,
+      time_to_dispatch_ms: turn.dispatchedMs ?? null,
+      time_to_acceptance_ms: turn.acceptedMs ?? null,
+      time_to_first_assistant_ms: turn.firstAssistantMs ?? null,
+      time_to_first_visible_part_ms: turn.firstVisiblePartMs ?? null,
+      time_to_first_tool_ms: turn.firstToolMs ?? null,
+      time_to_first_tool_result_ms: turn.firstToolResultMs ?? null,
+      time_to_first_text_ms: turn.firstTextMs ?? null,
       ...(outcome === "completed" ? { has_text_output: turn.hasText } : {}),
       ...(outcome === "stopped" || outcome === "superseded" ? { reason: outcome, responsible: "user_action" } : {}),
       ...details,
+      ...(outcome === "errored" && !details?.reason ? { reason: "unknown", reason_source: "none" } : {}),
     });
-    return { outcome, duration };
+    if (outcome === "completed" && turn.ownOutput.text) {
+      input.onCompleted?.(turn.scope, [...turn.assistantIds], turn.marker.turn_id);
+    }
+    return { outcome, duration, turnId: turn.marker.turn_id };
   };
   return {
     recover,
@@ -174,7 +199,8 @@ export function createTaskTurnTracker(input: {
       if (!session) byScope.set(scope, session = new Map());
       const prior = session.get(messageId);
       if (prior) return prior.marker.turn_id;
-      const turn: Turn = { scope, messageId, marker, routeModel: model, accepted: false, hasText: false, assistantIds: new Set() };
+      const turn: Turn = { scope, messageId, marker, routeModel: model, accepted: false, hasText: false,
+        ownOutput: { visible: false, text: false }, assistantIds: new Set() };
       turns.set(turnId, turn);
       session.set(messageId, turn);
       input.quality.start(turnId);
@@ -182,6 +208,10 @@ export function createTaskTurnTracker(input: {
       if (input.persistEnabled()) persisted.set(turnId, marker);
       persist();
       return turnId;
+    },
+    dispatch(turnId: string) {
+      const turn = turns.get(turnId);
+      if (turn) turn.dispatchedMs ??= elapsed(turn);
     },
     accept(turnId: string) { const turn = turns.get(turnId); if (turn) accept(turn); },
     reject(turnId: string, stage: TaskSendFailureStage, details: TaskTurnProperties) {
@@ -215,6 +245,12 @@ export function createTaskTurnTracker(input: {
         { ...turn.earlyFailure, admission_verified_absent: true },
       ));
     },
+    automaticRetry(scope: string) {
+      const turn = current(scope);
+      if (!turn || turn.observedRetry || !input.persistEnabled()) return;
+      turn.observedRetry = true;
+      input.capture("task_turn_retry", { turn_id: turn.marker.turn_id, retry_kind: "automatic" });
+    },
     running(scope: string, model?: TaskTurnModel, messageId?: string) {
       const turn = signal(scope, messageId) ?? (!messageId ? all(scope)[0] : undefined);
       if (!turn) return;
@@ -222,30 +258,47 @@ export function createTaskTurnTracker(input: {
       updateModel(turn, model);
     },
     assistant(scope: string, assistantId: string, parentId?: string, model?: TaskTurnModel) {
-      const turn = parentId ? byScope.get(scope)?.get(parentId) : current(scope);
+      const turn = parentId ? byScope.get(scope)?.get(parentId) : assistantTurn(scope, assistantId) ?? current(scope);
       if (!turn) return;
       turn.assistantIds.add(assistantId);
       active.set(scope, turn.executionOwner ?? turn.marker.turn_id);
       if (parentId) accept(turn);
-      for (const participant of execution(turn)) updateModel(participant, model);
+      for (const participant of execution(turn)) {
+        participant.firstAssistantMs ??= elapsed(participant);
+        updateModel(participant, model);
+      }
     },
-    output(scope: string, assistantId: string, text: boolean) {
-      const turn = all(scope).find((candidate) => candidate.assistantIds.has(assistantId));
+    output(scope: string, assistantId: string, text: boolean, visibilityConfirmed = true) {
+      const turn = assistantTurn(scope, assistantId);
       if (!turn) return false;
+      const firstOutput = visibilityConfirmed && !turn.ownOutput.visible;
+      const firstText = visibilityConfirmed && text && !turn.ownOutput.text;
+      if (firstOutput) turn.ownOutput.visible = true;
+      if (firstText) turn.ownOutput.text = true;
       let first = false;
       for (const participant of execution(turn)) {
+        if (visibilityConfirmed) {
+          participant.firstVisiblePartMs ??= elapsed(participant);
+          if (text) participant.firstTextMs ??= elapsed(participant);
+        }
         if (text) participant.hasText = true;
         first = input.quality.output(participant.marker.turn_id) || first;
       }
+      if (turn.marker.is_first_run_on_install && (firstOutput || firstText)) input.onOutput?.(turn.marker.turn_id, firstOutput, firstText);
       return first;
     },
     tool(scope: string, assistantId: string, toolId: string) {
       const turn = all(scope).find((candidate) => candidate.assistantIds.has(assistantId));
-      if (turn) for (const participant of execution(turn)) input.quality.tool(participant.marker.turn_id, toolId);
+      if (turn) for (const participant of execution(turn)) {
+        participant.firstToolMs ??= elapsed(participant);
+        input.quality.tool(participant.marker.turn_id, toolId);
+      }
     },
     toolResult(scope: string, assistantId: string, outcome: ToolCallOutcome) {
       const turn = all(scope).find((candidate) => candidate.assistantIds.has(assistantId));
-      if (turn) input.quality.toolResult(turn.marker.turn_id, outcome);
+      if (!turn) return;
+      for (const participant of execution(turn)) participant.firstToolResultMs ??= elapsed(participant);
+      input.quality.toolResult(turn.marker.turn_id, outcome);
     },
     permission(scope: string, permissionId: string) {
       const turn = current(scope);

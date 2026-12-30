@@ -1,6 +1,9 @@
 /** @jsxImportSource react */
 import { ChevronRight, Lock, RefreshCcw, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Fragment, useId, useMemo } from "react";
+import { z } from "zod";
+import { NativeCommandDecision } from "../surface/composer/native-command-access";
+import type { SessionComputerTarget } from "../surface/composer/use-session-computer";
 import type { RemoteSessionPending } from "@openwork/types/automations";
 import { computerToolCallSchema, type ComputerToolCall } from "@openwork/types/den/computers";
 
@@ -33,6 +36,7 @@ type PermissionApprovalModalProps = {
   busy?: boolean;
 } & ({
   permission: PendingPermission;
+  computerTarget?: SessionComputerTarget;
   sourceTitle?: string;
   permissionScope?: "once";
   respondPermission?: (requestID: string, reply: "once" | "always" | "reject", remember?: "always") => void;
@@ -93,6 +97,8 @@ function fileSendScope(metadata: Record<string, unknown>, kind: string): string 
 }
 
 function readablePermissionLabel(permission: string): string {
+  if (permission === "switch_computer") return t("session.permission_switch_kind");
+  if (permission === "rename_computer") return t("session.permission_rename_kind");
   if (permission === "bash") return "Bash";
   if (permission === "drive_upload_file") return t("session.permission_kind_drive_upload");
   if (permission === "edit") return t("session.permission_kind_edit");
@@ -106,6 +112,8 @@ function readablePermissionLabel(permission: string): string {
 }
 
 function permissionCopy(permission: string): Pick<PermissionPresentation, "title" | "message"> {
+  if (permission === "switch_computer") return { title: t("session.permission_switch_kind"), message: t("composer.computer_picker_native_risk") };
+  if (permission === "rename_computer") return { title: t("session.permission_rename_kind"), message: t("session.permission_rename_computer_detail") };
   if (permission === "drive_upload_file") {
     return { title: t("session.permission_title_drive_upload"), message: t("session.permission_message_drive_upload") };
   }
@@ -150,6 +158,8 @@ function permissionTitle(permission: PendingPermission, title: string): string {
   const computer = typeof name === "string" ? name.trim() : "";
   if (!computer) return title;
   switch (permission.permission) {
+    case "switch_computer": return t("session.permission_switch_computer", { computer });
+    case "rename_computer": return t("session.permission_rename_computer", { computer });
     case "bash":
     case "shell": return t("session.permission_title_shell_on_computer", { computer });
     case "edit": return t("session.permission_title_edit_on_computer", { computer });
@@ -245,11 +255,12 @@ function describePermissionRequest(permission: PendingPermission): PermissionPre
     };
   }
   const copy = permissionCopy(permission.permission);
+  const native = permission.permission === "shell" && permission.metadata?.nativeShell === true;
   const uploadPath = permission.permission === "drive_upload_file" && typeof permission.metadata?.path === "string"
     ? permission.metadata.path : null;
   return {
     title: copy.title,
-    message: copy.message,
+    message: native ? t(permission.metadata?.oneOff ? "session.permission_native_once" : "session.permission_native_shell") : copy.message,
     permissionLabel: readablePermissionLabel(permission.permission),
     scopeLabel: t("session.scope_label"),
     scopeValue: uploadPath
@@ -325,16 +336,43 @@ function cloudComputerApproval(permission: PendingPermission) {
   };
 }
 
+const cloudToolActions = new Map([
+  ["create_app", "Create an artifact"],
+  ["update_app", "Update an artifact"],
+  ["create_skill", "Create a private skill"],
+  ["update_skill", "Publish a new skill version"],
+]);
+
 function cloudAgentToolApproval(permission: PendingPermission) {
   if (permission.permission !== "openwork.cloud.agent_tool") return null;
   const name = permission.patterns.length === 1 ? permission.patterns[0] : null;
-  const action = name === "create_app" ? "Create an artifact" : name === "update_app" ? "Update an artifact" : null;
+  const action = name && cloudToolActions.get(name);
   const title = action ? `${action}?` : "Allow this OpenWork request?";
   const description = permission.metadata?.description;
   if (typeof description !== "string" || !description.trim() || description.length >= 2000) {
     return { title, message: "The full action isn’t available. Deny it and ask for a more specific request.", incomplete: true };
   }
   return { title, message: description, incomplete: false };
+}
+
+const nativeApprovalRequest = z.object({ version: z.string().min(1), nonce: z.uuid(), inspection: z.literal(true).optional() });
+
+function inspectionTitle(resources: string[], computer: string) {
+  const programs = new Set(resources.map(resource => resource.trim().split(/\s+/)[0]?.split("/").pop()?.toLowerCase()));
+  programs.delete("echo");
+  if (!programs.size) return null;
+  if (programs.size === 2 && programs.has("hostname") && programs.has("date")) return t("composer.native_name_time", { computer });
+  if (programs.size !== 1) return null;
+  const [program] = programs;
+  switch (program) {
+    case "hostname": return t("composer.native_hostname", { computer });
+    case "date": return t("composer.native_date", { computer });
+    case "ls": case "dir": return t("composer.native_list", { computer });
+    case "pwd": case "cd": case "chdir": return t("composer.native_folder", { computer });
+    case "id": case "whoami": return t("composer.native_user", { computer });
+    case "uname": case "ver": return t("composer.native_inspect", { computer });
+    default: return null;
+  }
 }
 
 export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
@@ -359,12 +397,41 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
   const titleId = useId();
   const title = connector?.title ?? computerApproval?.title ?? agentTool?.title ?? (permission && presentation ? permissionTitle(permission, presentation.title) : remote?.remotePermission.title);
   const Icon = incomplete ? Lock : connector?.external ? ShieldAlert : presentation?.isDoomLoop ? RefreshCcw : ShieldCheck;
-  const disabled = props.busy || !(remote || local?.respondPermission);
+  const native = !onceOnly && permission?.permission === "shell" && metadata.nativeShell === true;
+  const request = native ? nativeApprovalRequest.safeParse(metadata.nativeApproval).data : undefined;
+  const disabled = props.busy || !(remote || local?.respondPermission) || (native && local?.computerTarget?.pending);
   const respond = (decision: "once" | "reject") => {
     if (decision === "once" && incomplete) return;
     if (remote) remote.onDecision(decision);
     else if (local) local.respondPermission?.(local.permission.id, decision);
   };
+
+  if (native && permission && presentation && typeof metadata.command === "string" && permission.patterns.includes(metadata.command)) {
+    const computer = typeof metadata.computer === "string" ? metadata.computer.replace(/ · Native shell$/, "") : "";
+    const inspection = request?.inspection && computer && !metadata.cwd ? inspectionTitle(permission.patterns, computer) : null;
+    const question = inspection ?? (computer ? t("composer.native_run", { computer }) : title);
+    const command = <pre tabIndex={0} dir="ltr" className="max-h-40 overflow-auto rounded-lg bg-background/80 px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere ring-1 ring-border">{revealHidden(metadata.command).parts}</pre>;
+    return <ComposerApprovalPanel data-permission-approval="" role="group" aria-labelledby={titleId}>
+      <div className="max-h-[55dvh] space-y-2 overflow-y-auto px-3 py-3">
+        <div className="flex items-center gap-2 text-sm font-medium text-dls-text" id={titleId}>
+          <ShieldCheck aria-hidden="true" size={16} className="shrink-0 text-muted-foreground" /><span className="wrap-anywhere">{question}</span>
+        </div>
+        {local?.sourceTitle ? <div className="text-xs text-amber-11">{t("session.permission_requested_by", { session: local.sourceTitle })}</div> : null}
+        {inspection ? <details className="group">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-xs text-muted-foreground hover:text-foreground group-open:mb-2">
+            {t("composer.native_show")}<ChevronRight size={12} className="group-open:rotate-90" />
+          </summary>{command}
+        </details> : <>
+          {command}
+          {permission.patterns.length > 1 ? <div className="max-h-24 overflow-auto text-xs whitespace-pre-wrap wrap-anywhere text-muted-foreground">
+            {permission.patterns.filter(item => item !== metadata.command).map((item, i) => <div key={i}>{revealHidden(item).parts}</div>)}
+          </div> : null}
+          <p className="text-xs leading-4 text-muted-foreground">{presentation.message}</p>
+        </>}
+        <NativeCommandDecision target={local?.computerTarget} request={request} disabled={disabled} respond={respond} />
+      </div>
+    </ComposerApprovalPanel>;
+  }
 
   return (
     <ComposerApprovalPanel data-permission-approval="" role={onceOnly ? "group" : undefined} aria-labelledby={onceOnly ? titleId : undefined}>

@@ -70,7 +70,7 @@ export function connectPollOutcome(
 ): ConnectPollOutcome {
   if (!match) return { kind: "waiting" };
   if (match.connectedForMe && !options.reconnectPending && typeof match.connectedAt === "string"
-    && match.connectedAt.length > 0 && match.connectedAt !== options.previousConnectedAt) {
+    && match.connectedAt.length > 0 && (!options.previousConnectedAt || match.connectedAt > options.previousConnectedAt)) {
     return { kind: "connected" };
   }
   const readiness = match.readiness;

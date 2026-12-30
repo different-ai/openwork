@@ -1,6 +1,7 @@
 "use client";
 
 import { Popover } from "@base-ui/react/popover";
+import { PublicPart } from "@openwork/ui/modules";
 import { gatewayExternalBudgetLabel, type GatewayExternalBudget } from "@openwork/types/den/gateway-usage-limits";
 import { gatewaySpendCoverage, type GatewayUsageGroupBy, type GatewayUsageResponse } from "@openwork/types/den/gateway-usage";
 import { Filter, Search } from "lucide-react";
@@ -34,6 +35,12 @@ export function ExternalBudgetRows({ budgets, inactiveIds = [], inset = false }:
 
 export function initialUsageMetric(usage: Pick<GatewayUsageResponse["usage"], "totalCostMicroUsd">): "tokens" | "cost" {
   return usage.totalCostMicroUsd > 0 ? "cost" : "tokens";
+}
+
+export function GatewayCostGuide() {
+  return <PublicPart path="dashboard.usage.costGuide" value={{ label: "How costs are recorded" }}>
+    {({ label }) => <a href="https://openworklabs.com/docs/ai-gateway/token-costs" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-[color:var(--dls-text-primary)]">{label}</a>}
+  </PublicPart>;
 }
 
 export function GatewayUsageSection({ orgId }: { orgId: string }) {
@@ -76,7 +83,9 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
   return (
     <section aria-labelledby={`${id}-heading`} className="mb-10 min-w-0" data-testid="gateway-usage">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id={`${id}-heading`} className={SECTION_TITLE_CLASS}>Usage</h2>
+        <PublicPart path="dashboard.usage.gateway.heading" value={{ label: "Usage" }}>
+          {({ label }) => <h2 id={`${id}-heading`} className={SECTION_TITLE_CLASS}>{label}</h2>}
+        </PublicPart>
         <p className="text-[12px] text-[color:var(--dls-text-secondary)]">Last 31 days (UTC)</p>
       </div>
       <div className={`${AUTOMATION_CARD_CLASS} min-w-0 p-4`}>
@@ -84,38 +93,48 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
           <div className="min-w-0">
             <p className="text-[12px] text-[color:var(--dls-text-secondary)]">{valueLabel}</p>
             {usage ? <p className="mt-1 break-words text-3xl font-semibold tracking-tight text-[color:var(--dls-text-primary)] tabular-nums">{noTeams ? "Not available" : isCost ? (unknownCost ? "Unknown" : formatUsageCost(usage.totalCostMicroUsd)) : usage.totalTokens.toLocaleString()}{partialCost && !noTeams ? <DenBadge className="ml-2 align-middle">Partial</DenBadge> : null}</p>
-              : loading ? <div role="status" aria-label="Loading usage"><DenSkeleton className="mt-1 h-8 w-28" /></div> : <p role="status" className="mt-2 text-[13px] text-[color:var(--dls-text-secondary)]">Usage unavailable</p>}
+              : loading ? <PublicPart path="dashboard.usage.gateway.loading" value={{ label: "Loading usage" }}>
+                {({ label }) => <div role="status" aria-label={label}><DenSkeleton className="mt-1 h-8 w-28" /></div>}
+              </PublicPart> : <p role="status" className="mt-2 text-[13px] text-[color:var(--dls-text-secondary)]">Usage unavailable</p>}
             {partialCost && !noTeams ? <p data-testid="gateway-usage-partial-cost" className="mt-1 text-[12px] text-[color:var(--dls-text-secondary)]">{usage?.unpricedRequests ? `Leaves out ${usage.unpricedRequests.toLocaleString()} ${usage.unpricedRequests === 1 ? "request" : "requests"} without a price.` : "Leaves out requests without a price."}</p> : null}
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2">
               <span id={`${id}-metric-label`} className="text-[12px] text-[color:var(--dls-text-secondary)]">Show</span>
               <div role="group" aria-labelledby={`${id}-metric-label`} className="flex h-8 items-center gap-0.5 rounded-lg bg-[var(--dls-hover)] p-0.5">
-                <button type="button" aria-pressed={!isCost} onClick={() => setMetric("tokens")} className={`h-full rounded-md px-3 text-[12px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--dls-text-secondary)] ${!isCost ? "bg-[var(--dls-surface)] text-[color:var(--dls-text-primary)]" : "text-[color:var(--dls-text-secondary)] hover:text-[color:var(--dls-text-primary)]"}`}>Tokens</button>
-                <button type="button" aria-pressed={isCost} onClick={() => setMetric("cost")} className={`h-full rounded-md px-3 text-[12px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--dls-text-secondary)] ${isCost ? "bg-[var(--dls-surface)] text-[color:var(--dls-text-primary)]" : "text-[color:var(--dls-text-secondary)] hover:text-[color:var(--dls-text-primary)]"}`}>Cost</button>
+                <PublicPart path="dashboard.usage.gateway.tokens" value={{ label: "Tokens", selected: !isCost }}>
+                  {({ label }) => <button type="button" aria-pressed={!isCost} onClick={() => setMetric("tokens")} className={`h-full rounded-md px-3 text-[12px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--dls-text-secondary)] ${!isCost ? "bg-[var(--dls-surface)] text-[color:var(--dls-text-primary)]" : "text-[color:var(--dls-text-secondary)] hover:text-[color:var(--dls-text-primary)]"}`}>{label}</button>}
+                </PublicPart>
+                <PublicPart path="dashboard.usage.gateway.cost" value={{ label: "Cost", selected: isCost }}>
+                  {({ label }) => <button type="button" aria-pressed={isCost} onClick={() => setMetric("cost")} className={`h-full rounded-md px-3 text-[12px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--dls-text-secondary)] ${isCost ? "bg-[var(--dls-surface)] text-[color:var(--dls-text-primary)]" : "text-[color:var(--dls-text-secondary)] hover:text-[color:var(--dls-text-primary)]"}`}>{label}</button>}
+                </PublicPart>
               </div>
             </div>
-            <div className="flex items-center gap-2">
-              <label htmlFor={`${id}-group`} className="text-[12px] text-[color:var(--dls-text-secondary)]">Group By</label>
-              <DenSelect id={`${id}-group`} aria-label="Group By" size="sm" className="w-32" value={groupBy} onChange={(event) => {
-                const value = event.target.value;
-                if (value !== "model" && value !== "team" && value !== "person") return;
-                setGroupBy(value);
-                setFilterIds([]);
-                setSearch("");
-                setFilterOpen(false);
-              }}>
-                <option value="model">Model</option>
-                <option value="team">Team</option>
-                <option value="person">Person</option>
-              </DenSelect>
-            </div>
+            <PublicPart path="dashboard.usage.gateway.group" value={{ label: "Group By", group: groupBy }}>
+              {({ label }) => <div className="flex items-center gap-2">
+                <label htmlFor={`${id}-group`} className="text-[12px] text-[color:var(--dls-text-secondary)]">{label}</label>
+                <DenSelect id={`${id}-group`} aria-label={label} size="sm" className="w-32" value={groupBy} onChange={(event) => {
+                  const value = event.target.value;
+                  if (value !== "model" && value !== "team" && value !== "person") return;
+                  setGroupBy(value);
+                  setFilterIds([]);
+                  setSearch("");
+                  setFilterOpen(false);
+                }}>
+                  <option value="model">Model</option>
+                  <option value="team">Team</option>
+                  <option value="person">Person</option>
+                </DenSelect>
+              </div>}
+            </PublicPart>
             <Popover.Root open={filterOpen} onOpenChange={(open) => { setFilterOpen(open); if (!open) setSearch(""); }}>
-              <Popover.Trigger disabled={noTeams} className={buttonVariants({ variant: "secondary", size: "sm", className: "focus-visible:outline-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-50" })} aria-label={`Filter by ${filterKind}${filterIds.length ? `, ${filterIds.length} selected` : ", all included"}`}>
-                <Filter className="size-3.5" aria-hidden="true" />
-                Filter
-                {!noTeams && filterIds.length > 0 ? <DenBadge>{filterIds.length}</DenBadge> : null}
-              </Popover.Trigger>
+              <PublicPart path="dashboard.usage.gateway.filter" value={{ label: "Filter", Icon: Filter, disabled: noTeams }}>
+                {({ label, Icon }) => <Popover.Trigger type="button" disabled={noTeams} className={buttonVariants({ variant: "secondary", size: "sm", className: "focus-visible:outline-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-50" })} aria-label={`${label} by ${filterKind}${filterIds.length ? `, ${filterIds.length} selected` : ", all included"}`}>
+                  <Icon className="size-3.5" aria-hidden="true" />
+                  {label}
+                  {!noTeams && filterIds.length > 0 ? <DenBadge>{filterIds.length}</DenBadge> : null}
+                </Popover.Trigger>}
+              </PublicPart>
               <Popover.Portal>
                 <Popover.Positioner side="bottom" align="end" sideOffset={8} className="z-50">
                   <Popover.Popup className="max-h-[calc(100dvh-2rem)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-gray-200 bg-white p-4 text-gray-900 outline-none">
@@ -124,7 +143,9 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
                       <DenButton variant="ghost" size="sm" disabled={!filterIds.length} onClick={() => setFilterIds([])}>Clear</DenButton>
                     </div>
                     <Popover.Description className="mb-3 text-xs text-gray-500">Select one or more {filterKind}. No selection includes all.</Popover.Description>
-                    <DenInput type="search" icon={Search} aria-label={`Search ${filterKind}`} placeholder={`Search ${filterKind}...`} value={search} onChange={(event) => setSearch(event.target.value)} />
+                    <PublicPart path="dashboard.usage.gateway.search" value={{ placeholder: `Search ${filterKind}...` }}>
+                      {({ placeholder }) => <DenInput type="search" icon={Search} aria-label={`Search ${filterKind}`} placeholder={placeholder} value={search} onChange={(event) => setSearch(event.target.value)} />}
+                    </PublicPart>
                     <fieldset className="mt-3 max-h-64 overflow-y-auto">
                       <legend className="sr-only">Included {filterKind}</legend>
                       {matches?.map((option) => <label key={option.id} className="flex cursor-pointer items-start gap-3 rounded-lg px-2 py-2.5 text-sm hover:bg-gray-50">
@@ -153,7 +174,9 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
         {groupBy === "team" && !noTeams ? <p className="mt-2 max-w-3xl text-[12px] leading-5 text-[color:var(--dls-text-secondary)]">Usage is grouped by current team membership. People in multiple teams are counted in each, so team totals can exceed model or person totals.</p> : null}
 
         <div className="mt-6" aria-busy={loading}>
-          {loading ? <div role="status" aria-label="Loading daily usage"><DenSkeleton className="min-h-64 w-full" /></div>
+          {loading ? <PublicPart path="dashboard.usage.gateway.chartLoading" value={{ label: "Loading daily usage" }}>
+            {({ label }) => <div role="status" aria-label={label}><DenSkeleton className="min-h-64 w-full" /></div>}
+          </PublicPart>
             : query.isError ? <div className="grid min-h-64 content-center justify-items-start gap-4">
               <DenNotice tone="error" message={query.error.message} />
               <DenButton variant="secondary" size="sm" onClick={() => void query.refetch()}>Retry usage</DenButton>
@@ -162,11 +185,13 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
                 <p className="text-[14px] font-medium text-[color:var(--dls-text-primary)]">No teams yet</p>
                 <p className="max-w-md text-[13px] text-[color:var(--dls-text-secondary)]">Create a team to view usage grouped by team, or switch Group By to Model or Person.</p>
               </div>
-                : usage && chartDays ? <StackedDailyChart daily={chartDays} series={chartSeries} colors={colors} valueLabel={valueLabel} valueFormat={isCost ? "usd" : "tokens"} emptyLabel={isCost ? (unknownCost ? "Cost estimates are not available for these requests yet." : "No recorded cost in this period for the selected filters.") : filterIds.length ? "No reported tokens match these filters." : "No reported Gateway tokens in this period."} /> : null}
+                : usage && chartDays ? <PublicPart path="dashboard.usage.gateway.chart" value={{ group: groupBy, metric: isCost ? "cost" : "tokens" }}>
+                  <StackedDailyChart daily={chartDays} series={chartSeries} colors={colors} valueLabel={valueLabel} valueFormat={isCost ? "usd" : "tokens"} emptyLabel={isCost ? (unknownCost ? "Cost estimates are not available for these requests yet." : "No recorded cost in this period for the selected filters.") : filterIds.length ? "No reported tokens match these filters." : "No reported Gateway tokens in this period."} />
+                </PublicPart> : null}
         </div>
         {usage && !noTeams && !isCost ? <GatewayUsageCoverageNotice usage={usage} /> : null}
         {isCost ? <div role="note" className="mt-5 text-[12px] leading-5 text-[color:var(--dls-text-secondary)]">
-          <p><a href="https://openworklabs.com/docs/ai-gateway/token-costs" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-[color:var(--dls-text-primary)]">How costs are recorded</a></p>
+          <p><GatewayCostGuide /></p>
         </div> : null}
       </div>
     </section>
