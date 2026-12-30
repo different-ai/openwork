@@ -8,6 +8,7 @@
 
 export const FLOATING_VIEW_PREFIX = "openwork-floating-";
 export const BROWSER_POPOUT_NAME = `${FLOATING_VIEW_PREFIX}browser`;
+export const ACTIVITY_POPOUT_NAME = `${FLOATING_VIEW_PREFIX}activity`;
 export const ARTIFACT_POPOUT_NAME = /^openwork-floating-artifact-[1-9]\d*$/;
 // Must match COMPUTER_POPOUT_PREFIX in the app's computer-popout.ts.
 export const COMPUTER_POPOUT_NAME = /^openwork-computer-view-\d+$/;
@@ -37,6 +38,15 @@ function localPortalPopoutWebPreferences(extra = {}) {
  */
 export function floatingViewWindowOptions({ url, frameName, dark = false, platform = process.platform }) {
   if (url !== "about:blank" || typeof frameName !== "string") return null;
+  if (platform === "darwin" && frameName === ACTIVITY_POPOUT_NAME) {
+    return {
+      show: false, frame: false, skipTaskbar: true, resizable: false,
+      fullscreenable: false, maximizable: false, minimizable: false,
+      width: 284, height: 64, minWidth: 284, minHeight: 64, maxWidth: 284, maxHeight: 64,
+      backgroundColor: "#1b1c1f",
+      webPreferences: localPortalPopoutWebPreferences({ backgroundThrottling: false }),
+    };
+  }
   const browser = frameName === BROWSER_POPOUT_NAME;
   const artifact = platform === "darwin" && ARTIFACT_POPOUT_NAME.test(frameName);
   if (!browser && !artifact) return null;

@@ -134,6 +134,7 @@ import {
 import { createQuitSequencer } from "./quit-sequence.mjs";
 import { createKeepAwake } from "./keep-awake.mjs";
 import {
+  ACTIVITY_POPOUT_NAME,
   attachComputerPopoutWindow,
   attachFloatingViewWindow,
   BROWSER_POPOUT_NAME,
@@ -3324,7 +3325,7 @@ async function createMainWindowInner() {
 
   mainWindow.webContents.on("did-create-window", (child, { frameName }) => {
     if (!floatingViewWindowOptions({ url: "about:blank", frameName })) return;
-    const kind = frameName === BROWSER_POPOUT_NAME ? "browser" : "artifact";
+    const kind = frameName === BROWSER_POPOUT_NAME ? "browser" : frameName === ACTIVITY_POPOUT_NAME ? "activity" : "artifact";
     attachFloatingViewWindow(child, kind);
     applicationMenu.applyVisibility(child);
     if (kind === "browser") browserPanel.adoptPopOutWindow(child);

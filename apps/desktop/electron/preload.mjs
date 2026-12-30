@@ -207,7 +207,7 @@ function openDesktopFetchStream(url, init, notify) {
 }
 
 contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
-  ...(process.isMainFrame ? { openFetchStream: openDesktopFetchStream } : {}),
+  ...(process.isMainFrame ? { openFetchStream: openDesktopFetchStream, activityWindow: process.platform === "darwin" } : {}),
   invokeDesktop(command, ...args) {
     return ipcRenderer.invoke("openwork:desktop", command, ...args);
   },

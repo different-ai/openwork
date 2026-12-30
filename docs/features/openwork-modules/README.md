@@ -20,6 +20,14 @@ The rest of this guide covers the existing declarative path. It uses its own sch
 
 See [Extending the composer and launching independent apps](EXTENDING.md) for editable controls, speech bindings, scoped rewrites, layered previews and the [Workbench](../../../examples/modules/workbench/README.md). The independent [Artifact shelf](../../../examples/modules/artifact-shelf/README.md) adds a note store, a create-only agent operation and a guest reader.
 
+## Keep controls visible on macOS
+
+A trusted extension can offer a compact activity panel on supported Desktop builds. Open it from a user action when `window.__OPENWORK_ELECTRON__?.activityWindow` is true. Use `window.open("about:blank", "openwork-floating-activity", "popup,width=284,height=64")` and render into the returned document with a React portal. If the window is unavailable, keep the controls in the app. Never load a remote URL into the panel.
+
+![An example activity panel with elapsed time, pause, stop and dock controls](activity-panel.png)
+
+The panel stays above other windows without taking focus when it opens. Provide a drag region and keep controls outside that region. Keep sensitive content out of the panel. The opener owns the activity: closing the panel should restore in-app controls, and ending the activity should close the panel. A separate window does not by itself keep an unmounted page or a recording alive.
+
 ## Try Quiet from a local JSON file
 
 Quiet can hide successful text reads from grouped chat activity. The native tool group still shows errors, approvals, unfinished reads and images. This path is for a signed-out local development workspace. It needs neither Den nor a client bundle. It does not change organization installs or permissions.

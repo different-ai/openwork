@@ -46,6 +46,30 @@ describe("floatingViewWindowOptions", () => {
     });
   });
 
+  it("keeps the Mac activity panel small, local and without an app bridge", () => {
+    const frameName = "openwork-floating-activity";
+    const request = { url: "about:blank", frameName, platform: "darwin" };
+    const options = floatingViewWindowOptions(request);
+    assert.ok(options);
+    assert.equal(options.frame, false);
+    assert.equal(options.resizable, false);
+    assert.equal(options.width, 284);
+    assert.equal(options.height, 64);
+    assert.equal(options.webPreferences.nodeIntegration, false);
+    assert.equal(options.webPreferences.preload, undefined);
+    assert.equal(options.webPreferences.contextIsolation, true);
+    assert.equal(floatingViewWindowOptions({ ...request, url: "https://example.org" }), null);
+    assert.equal(floatingViewWindowOptions({ ...request, frameName: frameName + "-extra" }), null);
+    assert.equal(floatingViewWindowOptions({ ...request, platform: "linux" }), null);
+    const child = fakeChildWindow();
+    attachFloatingViewWindow(child, "activity");
+    assert.deepEqual(child.calls[0], ["setAlwaysOnTop", true, "floating"]);
+    assert.deepEqual(child.getWindowOpenHandler()({}), { action: "deny" });
+    let denied = false;
+    child.listeners.get("will-navigate")({ preventDefault: () => { denied = true; } });
+    assert.ok(denied);
+  });
+
   it("reserves artifact portal windows for Mac", () => {
     const frameName = "openwork-floating-artifact-1";
     const request = { url: "about:blank", frameName };
