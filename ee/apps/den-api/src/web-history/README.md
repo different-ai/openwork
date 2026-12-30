@@ -8,7 +8,9 @@ The Den transfer job calls `transferWebHistory` for one verified organization an
 
 The digest covers the owner, titles, dates, parent links, usage, ordered messages and original attachment contents. An interrupted copy can resume from the same snapshot. A changed, deleted or conflicting chat stops the transfer. No history is overwritten. The receipt excludes titles, IDs, message bodies and file names.
 
-When both generations of a chat exist, the current transcript must include the legacy messages and files in order. The receipt counts these as `reconciled`. The job merges extra selection events by time. If the two transcripts diverge, inspection stops unless the caller explicitly requests `divergentHistory: "preserve"`. That mode copies both revisions, giving the earlier branch a separate title and stable IDs for the whole private thread. The `legacyBranches` count records those extra sessions. Conflicts within one generation always stop the transfer.
+When both generations of a chat exist, the current transcript must include the legacy messages and files in order. The receipt counts these as `reconciled`. The job merges extra selection events by time. Some upgrades assigned new IDs to synthetic attachment context. Those records must still follow the matching prompt and keep identical timestamps and content. For equivalent replies, the native error remains visible and earlier diagnostic details stay in private metadata.
+
+If the two transcripts diverge, inspection stops unless the caller explicitly requests `divergentHistory: "preserve"`. That mode copies both revisions, giving the earlier branch a separate title and stable IDs for the whole private thread. The `legacyBranches` count records those extra sessions. Conflicts within one generation always stop the transfer.
 
 For a stopped source, pass the provider-confirmed Unix stop time in milliseconds as `stoppedAtMs`. A reply or tool without a terminal record keeps its partial content and reports an interruption only if the last recorded write was at least an hour before the stop. Recent activity or missing timestamps still stop the transfer.
 

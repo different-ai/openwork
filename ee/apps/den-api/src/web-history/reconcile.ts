@@ -2,10 +2,11 @@ import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import type { WebHistoryChat } from "@openwork/types/den/web-history"
 import { decode, fail, object } from "./error.js"
+import { syntheticId } from "./legacy.js"
 import type { ReadChat } from "./source.js"
 
 type Message = WebHistoryChat["messages"][number]
-type Snapshot = { read: ReadChat; parent?: string; hasSummary: boolean }
+type Snapshot = { read: ReadChat; parent?: string; hasDetails: boolean }
 type Versions = { legacy?: Snapshot; current?: Snapshot; supplemental?: Snapshot }
 
 function projected(message: Message) {
@@ -15,6 +16,18 @@ function projected(message: Message) {
     model.variant ??= "default"
     delete object(value.time).completed
     delete value.snapshot
+    if (value.error) delete object(value.error).type
+    if (!Array.isArray(value.content)) fail("invalid_record")
+    for (const item of value.content) {
+      const part = object(item)
+      if (part.type !== "tool") continue
+      const state = object(part.state)
+      if (state.status !== "error" || !state.error) continue
+      const error = object(state.error)
+      if (error.type !== "tool.interrupted") continue
+      delete error.message
+      delete object(part.time).completed
+    }
   }
   if (message.type === "compaction" && message.status === "completed") {
     return { id: message.id, type: message.type, time: message.time, reason: message.reason, status: message.status, summary: message.summary }
@@ -27,7 +40,13 @@ function covered(legacy: WebHistoryChat, current: WebHistoryChat) {
     legacy.time.created !== current.time.created || legacy.time.archived !== current.time.archived ||
     !isDeepStrictEqual(legacy.revert, current.revert)) return false
   let index = 0
-  for (const message of legacy.messages) {
+  for (const [position, message] of legacy.messages.entries()) {
+    const prompt = legacy.messages[position - 1]
+    if (message.type === "synthetic" && prompt?.type === "user" && message.id === syntheticId(prompt.id)) {
+      const context = current.messages[index++]
+      if (!context || !isDeepStrictEqual({ ...projected(message), id: context.id }, projected(context))) return false
+      continue
+    }
     while (index < current.messages.length && current.messages[index].id !== message.id) index++
     if (index === current.messages.length || !isDeepStrictEqual(projected(message), projected(current.messages[index]))) return false
     index++
@@ -81,20 +100,30 @@ function branch(read: ReadChat, sessions: Map<string, string>, messages: Map<str
   }
 }
 
-function withSummaries(primary: ReadChat, legacy?: Snapshot): ReadChat {
-  if (!legacy?.hasSummary) return primary
+function diagnostics(message: Message) {
+  if (message.type !== "assistant") return
+  const tools = message.content.flatMap(tool => tool.type === "tool" && tool.state.status === "error"
+    ? [{ id: tool.id, time: tool.time, error: tool.state.error }]
+    : [])
+  if (message.error || tools.length) return { error: message.error, time: message.time, tools }
+}
+
+function withLegacyDetails(primary: ReadChat, legacy?: Snapshot): ReadChat {
+  if (!legacy?.hasDetails) return primary
   return () => {
     const result = primary()
     const current = new Map(result.chat.messages.map(message => [message.id, message]))
     for (const message of legacy.read().chat.messages) {
-      if (message.type !== "compaction" || !message.metadata) continue
+      if (message.type !== "compaction" && message.type !== "assistant") continue
       const target = current.get(message.id)
-      const detail = object(message.metadata).openworkHistorySummary
-      if (!detail) continue
-      if (target?.type !== "compaction") fail("source_conflict")
+      if (!target || target.type !== message.type) fail("source_conflict")
+      const summary = message.type === "compaction"
+      const detail = summary ? object(message.metadata ?? {}).openworkHistorySummary : diagnostics(message)
+      if (!detail || (!summary && isDeepStrictEqual(detail, diagnostics(target)))) continue
+      const key = summary ? "openworkHistorySummary" : "openworkHistoryDiagnostics"
       const metadata = object(target.metadata ?? {})
-      if (metadata.openworkHistorySummary && !isDeepStrictEqual(metadata.openworkHistorySummary, detail)) fail("source_conflict")
-      target.metadata = { ...metadata, openworkHistorySummary: detail }
+      if (metadata[key] && !isDeepStrictEqual(metadata[key], detail)) fail("source_conflict")
+      target.metadata = { ...metadata, [key]: detail }
     }
     return result
   }
@@ -135,7 +164,7 @@ export function reconcile(readers: ReadChat[], owner: string, preserve: boolean)
     const key = supplemental ? "supplemental" : v2 ? "current" : "legacy"
     const seen = group[key]
     if (seen && !isDeepStrictEqual(seen.read().chat, chat)) fail("source_conflict")
-    group[key] = { read, parent: chat.parentID, hasSummary: chat.messages.some(m => m.type === "compaction") }
+    group[key] = { read, parent: chat.parentID, hasDetails: !v2 && chat.messages.some(m => m.type === "compaction" || diagnostics(m)) }
     groups.set(chat.id, group)
   }
   const divergent = new Set<string>()
@@ -155,7 +184,7 @@ export function reconcile(readers: ReadChat[], owner: string, preserve: boolean)
   let reconciled = 0
   for (const [id, { legacy, current, supplemental }] of groups) {
     if (current) {
-      const copy = withSummaries(current.read, sessions.has(id) ? undefined : legacy)
+      const copy = withLegacyDetails(current.read, sessions.has(id) ? undefined : legacy)
       selected.push(withSwitches(copy, supplemental))
     }
     if (!legacy && !current) fail("orphan_message")

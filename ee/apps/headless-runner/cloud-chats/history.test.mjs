@@ -12,7 +12,7 @@ const chat = {
   messages: [{ id: "msg_original", type: "user", text: "Hello", time: { created: 15 } }],
 }
 
-function fixture() {
+function fixture({ changedBeforeRestore = false, writes = 1 } = {}) {
   const kv = new Map()
   const sessions = new Map()
   const storage = {
@@ -26,12 +26,17 @@ function fixture() {
           return { one: () => ({ total: sessions.get(params[0]).messages.length }) }
         }
         if (statement.startsWith("UPDATE session_v2")) {
+          assert.match(statement, /WHERE id = \? AND time_updated = \? RETURNING id$/)
           const [updated, revert, id, original] = params
           const info = sessions.get(id).info
           assert.equal(info.time.updated, original)
+          if (changedBeforeRestore) {
+            info.time.updated = original + 1
+            return { rowsWritten: 0, toArray: () => [] }
+          }
           info.time.updated = updated
           if (revert) info.revert = JSON.parse(revert)
-          return { rowsWritten: 1 }
+          return { rowsWritten: writes, toArray: () => [{ id }] }
         }
         throw new Error("Unexpected statement")
       },
@@ -135,4 +140,14 @@ test("does not turn a staged revert back into visible messages", async () => {
   const result = await send({ ...copy, digest: hash, chat: source })
   assert.equal(result.status, 200)
   assert.deepEqual(sessions.get(sessionId).info.revert, source.revert)
+})
+
+test("chronology restoration checks the matched row despite index writes and refuses a concurrent revision", async () => {
+  const indexed = fixture({ writes: 3 })
+  assert.equal((await indexed.send(copy)).status, 200)
+  assert.equal(indexed.sessions.get(sessionId).info.time.updated, chat.time.updated)
+  const changed = fixture({ changedBeforeRestore: true })
+  assert.equal((await changed.send(copy)).status, 409)
+  assert.equal(await changed.conversations.find(sessionId), null)
+  assert.equal(changed.sessions.get(sessionId).info.time.updated, 12346)
 })

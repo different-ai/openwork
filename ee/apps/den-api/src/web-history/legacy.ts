@@ -65,6 +65,10 @@ function assistant(data: Fields, parts: Fields[]) {
   }
 }
 
+export function syntheticId(id: string) {
+  return "msg_" + createHash("sha256").update(`web-synthetic:${id}`).digest("hex")
+}
+
 function user(id: string, created: number, parts: Fields[]) {
   const messages: Fields[] = []
   const ordinary: string[] = []
@@ -84,8 +88,7 @@ function user(id: string, created: number, parts: Fields[]) {
       files: files.length ? files : undefined, agents: agents.length ? agents : undefined })
   }
   if (synthetic.length) {
-    const extra = "msg_" + createHash("sha256").update(`web-synthetic:${id}`).digest("hex")
-    messages.push({ id: messages.length ? extra : id, type: "synthetic", time: { created }, text: synthetic.join("\n\n") })
+    messages.push({ id: messages.length ? syntheticId(id) : id, type: "synthetic", time: { created }, text: synthetic.join("\n\n") })
   }
   return messages
 }

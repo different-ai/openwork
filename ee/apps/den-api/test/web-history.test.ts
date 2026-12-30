@@ -214,7 +214,7 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
       state: { status: "running", input: { path: "example.txt" }, time: { start: 1500 } },
     }
     db.prepare("INSERT INTO part VALUES (?,?,?,?)").run("prt_5", "msg_oldResponse", root, JSON.stringify(partialTool))
-    const file = { type: "file", filename: "another.txt", mime: "text/plain", url: "data:text/plain;base64," + large.toString("base64") }
+    const file = { type: "file", filename: "../another.txt", mime: "text/plain", url: "data:text/plain;base64," + large.toString("base64") }
     db.prepare("INSERT INTO part VALUES (?,?,?,?)").run("prt_4", "msg_oldPrompt", root, JSON.stringify(file))
   })
   const input = { ...owner, databases: [database, fixture(t, v2)], stoppedAtMs: 1_700_000_000_000 }
@@ -227,10 +227,6 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
     return response.json()
   }
   const path = `/api/session/${root}`
-  assert.equal((await fetch(host.url + "/internal/history", { method: "POST", body: "{}" })).status, 401)
-  for (const route of ["/internal/history", "/api/experimental/session/import"]) {
-    assert.equal((await fetch(host.url + route, { headers: member, method: "POST", body: "{}" })).status, 404)
-  }
   const nativeSource = { ...headers, "x-openwork-chat-owner": "org_example:usr_native" }
   const local = { ...owner, userId: "usr_another" }
   const nativeId = "ses_71234abedab1c23d0aca124c38892984"
@@ -238,12 +234,21 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
   const snapshots = () => readdirSync(disk, { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.endsWith(".sqlite"))
     .map(entry => join(entry.parentPath, entry.name))
+    .filter(path => {
+      const db = new DatabaseSync(path, { readOnly: true })
+      try { return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_v2'").get() }
+      finally { db.close() }
+    })
   assert.deepEqual((await get("/api/session", nativeSource)).data, [])
   await host.restart()
   const sourceFiles = snapshots()
   assert.equal(sourceFiles.length, 1)
   const empty = await transferWebHistory({ ...local, mode: "inspect", databases: sourceFiles })
   assert.equal(empty.sessions, 0)
+  assert.equal((await fetch(host.url + "/internal/history", { method: "POST", body: "{}" })).status, 401)
+  for (const route of ["/internal/history", "/api/experimental/session/import"]) {
+    assert.equal((await fetch(host.url + route, { headers: member, method: "POST", body: "{}" })).status, 404)
+  }
   const nativePost = async (route: string, body: unknown) => {
     const response = await fetch(host.url + route, { method: "POST", headers: nativeSource, body: JSON.stringify(body) })
     await response.body?.cancel()
@@ -276,7 +281,9 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
   assert.equal(info.title, sensitive)
   assert.equal(info.time.updated, 2100)
   assert.equal(info.outcome, "interrupted")
-  const historical = (await get(path + "/message?order=asc")).data[1]
+  const [promptMessage, historical] = (await get(path + "/message?order=asc")).data
+  assert.equal(promptMessage.files[1].name, "another.txt")
+  assert.equal(promptMessage.metadata?.openworkHistoryFileNames, undefined)
   assert.equal(historical.error.type, "aborted")
   assert.equal(historical.content[0].text, "I read this.")
   assert.equal(historical.content[1].state.error.type, "tool.interrupted")
@@ -653,4 +660,62 @@ test("a legacy compaction keeps its summary message and reasoning alongside an e
   assert.equal(summary.summary, "Summary text.")
   assert.equal(summary.metadata.openworkHistorySummary.id, "msg_summary")
   assert.equal(summary.metadata.openworkHistorySummary.content[0].text, "Earlier context.")
+})
+
+test("native diagnostics stay visible while alternate legacy error types and interrupted tool details stay private", async t => {
+  const legacy = fixture(t, db => {
+    v1(db)
+    db.exec(`
+      UPDATE message SET data=json_set(data,'$.error',json('{"name":"ProviderAuthError","data":{"message":"Connection stopped"}}')) WHERE id='msg_oldResponse';
+      INSERT INTO part VALUES ('prt_tool','msg_oldResponse','ses_oldChat','{"type":"tool","callID":"call_recovered","tool":"read","state":{"status":"running","input":{},"time":{"start":1600}}}');
+    `)
+  })
+  const current = fixture(t, db => {
+    upgraded(db)
+    db.exec(`UPDATE session_message SET data=json_set(data,'$.finish','error','$.error',json('{"type":"provider.auth","message":"Connection stopped"}'),
+      '$.content[1]',json('{"type":"tool","name":"read","id":"call_recovered","time":{"created":1600},"state":{"status":"error","input":{},"error":{"type":"tool.interrupted","message":"Tool execution was interrupted before V2 migration"}}}'))
+      WHERE id='msg_oldResponse'`)
+  })
+  const sent = []
+  configure(t)
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const { digest, chat } = JSON.parse(init.body)
+    sent.push(chat)
+    return Response.json({ digest, imported: true })
+  })
+  const receipt = await transferWebHistory({ ...owner, mode: "copy", databases: [legacy, current], stoppedAtMs: 1_700_000_000_000 })
+  assert.equal(receipt.reconciled, 1)
+  assert.equal(receipt.sessions, 2)
+  const assistant = sent[0].messages[1]
+  assert.equal(assistant.error.type, "provider.auth")
+  assert.equal(assistant.content[1].state.error.message, "Tool execution was interrupted before V2 migration")
+  const diagnostics = assistant.metadata.openworkHistoryDiagnostics
+  assert.equal(diagnostics.error.type, "aborted")
+  assert.equal(diagnostics.tools[0].time.completed, 2050)
+  assert.equal(diagnostics.tools[0].error.message, "This tool was interrupted on the original computer.")
+})
+
+test("only generated synthetic context can reconcile under a different native ID when its source, position, time and text match", async t => {
+  const legacy = fixture(t, db => {
+    v1(db)
+    db.exec(`INSERT INTO part VALUES ('prt_context','msg_oldPrompt','ses_oldChat','{"type":"text","synthetic":true,"text":"Attached context"}')`)
+  })
+  const current = (change = "") => fixture(t, db => {
+    upgraded(db)
+    db.exec(`UPDATE session_message SET seq=seq+1 WHERE session_id='ses_oldChat' AND seq>1;
+      INSERT INTO session_message VALUES ('msg_nativeExtra','ses_oldChat','synthetic',2,'{"text":"Attached context","time":{"created":1100}}');` + change)
+  })
+  const databases = [legacy, current()]
+  const receipt = await transferWebHistory({ ...owner, mode: "inspect", databases })
+  assert.equal(receipt.reconciled, 1)
+  assert.equal(receipt.sessions, 2)
+  assert.equal(receipt.messages, 7)
+  for (const change of [
+    "UPDATE session_message SET data=json_set(data,'$.text','Different') WHERE type='synthetic'",
+    "UPDATE session_message SET data=json_set(data,'$.time.created',1101) WHERE type='synthetic'",
+    "UPDATE session_message SET seq=8 WHERE type='synthetic'",
+    "UPDATE session_message SET id='msg_different' WHERE id='msg_oldPrompt'",
+  ]) {
+    await assert.rejects(transferWebHistory({ ...owner, mode: "inspect", databases: [legacy, current(change)] }), { code: "web_history_source_conflict" })
+  }
 })
