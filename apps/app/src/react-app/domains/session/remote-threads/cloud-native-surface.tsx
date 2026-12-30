@@ -94,17 +94,17 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
     <div ref={mount} className={openFile || artifactOpen ? "hidden h-full min-h-0 min-w-0 flex-1 flex-col md:flex" : "flex h-full min-h-0 min-w-0 flex-1 flex-col"} data-cloud-native-surface={sessionId}>
       <CloudCopyDestination.Provider value={cloudCopyTarget(selection)}>
         <CloudFileRenderer.Provider value={CloudFileChip}>
-        <SessionHeaderComputerContent>
-          <CloudChatComputerPicker selection={selection} busy={busy} unreachable={unavailable} />
-        </SessionHeaderComputerContent>
-        {fileReview ? <ConfirmCloudFiles paths={fileReview.paths} close={() => finishReview(false)} send={() => finishReview(true)} /> : null}
-        {folderDialog}
-        <ReactSessionRuntime workspaceId={workspaceId} sessionId={sessionId} opencodeBaseUrl={baseUrl} openworkToken={token} onSessionUpdated={props.onSessionUpdated} />
-        <PanelSessionProvider value={panelSessionForChat}>
-          <SessionSurface client={null} permissionScope="once" cloudRunModeControl={<CloudChatApprovalMenu selection={selection} />} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
-            opencodeBaseUrl={baseUrl} openworkToken={token} {...surface} {...interactions} computerFiles={files} onOpenTarget={openTarget} />
-        </PanelSessionProvider>
-          </CloudFileRenderer.Provider>
+          <SessionHeaderComputerContent>
+            <CloudChatComputerPicker selection={selection} busy={busy} unreachable={unavailable} />
+          </SessionHeaderComputerContent>
+          {fileReview ? <ConfirmCloudFiles paths={fileReview.paths} close={() => finishReview(false)} send={() => finishReview(true)} /> : null}
+          {folderDialog}
+          <ReactSessionRuntime workspaceId={workspaceId} sessionId={sessionId} opencodeBaseUrl={baseUrl} openworkToken={token} onSessionUpdated={props.onSessionUpdated} />
+          <PanelSessionProvider value={panelSessionForChat}>
+            <SessionSurface client={null} permissionScope="once" cloudRunModeControl={<CloudChatApprovalMenu selection={selection} />} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
+              opencodeBaseUrl={baseUrl} openworkToken={token} {...surface} {...interactions} computerFiles={files} onOpenTarget={openTarget} />
+          </PanelSessionProvider>
+        </CloudFileRenderer.Provider>
       </CloudCopyDestination.Provider>
     </div>
     {artifactOpen ? (

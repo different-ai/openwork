@@ -4578,7 +4578,7 @@ export function SessionRoute() {
     <ComputerAccessBridge>
     {cloudEngine || projects.active ? cloudFolder.dialog : null}
     <CloudCopyDestination.Provider value={cloudCopyTarget(selection)}>
-    <CloudFileRenderer.Provider value={cloudEngine ? CloudFileChip : null}>
+      <CloudFileRenderer.Provider value={cloudEngine ? CloudFileChip : null}>
     <CloudEngineCatalogContext.Provider value={engineCatalog}>
     <ArtifactWindowHost>
     <SessionPage
@@ -5001,7 +5001,7 @@ export function SessionRoute() {
     />
     </ArtifactWindowHost>
     </CloudEngineCatalogContext.Provider>
-    </CloudFileRenderer.Provider>
+      </CloudFileRenderer.Provider>
     </CloudCopyDestination.Provider>
     </ComputerAccessBridge>
     </SessionExtensionsProvider>
