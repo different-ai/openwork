@@ -40,8 +40,7 @@ const registration = actorSchema.extend({
 type Registration = z.infer<typeof registration>
 type DeviceId = DenTypeId<"remoteDevice">
 const prefix = "headless-computer:"
-// Resolve the TIMESTAMP ceiling in the database's time zone, even on self-hosted servers.
-const permanentLease = sql`FROM_UNIXTIME(2147483647)`
+const maxDatabaseTimestamp = sql`FROM_UNIXTIME(2147483647)`
 const temporaryLease = () => new Date(Date.now() + 90_000)
 const identifier = (owner: Owner) => `${prefix}${owner.organizationId}:${owner.memberId}`
 const ticketId = (challenge: string) => createHash("sha256").update(prefix + challenge).digest("hex")
@@ -185,7 +184,7 @@ async function activateHost({ grant, runner, row }: VerifiedHost) {
       organizationId, deviceId, actorId: memberId, actor: "device", type: "registered", now,
       message: "Enrolled a computer from the command line",
     })
-    await tx.update(tickets).set({ value, expiresAt: grant.temporary ? temporaryLease() : permanentLease }).where(eq(tickets.id, row.id))
+    await tx.update(tickets).set({ value, expiresAt: grant.temporary ? temporaryLease() : maxDatabaseTimestamp }).where(eq(tickets.id, row.id))
     return true
   })
   if (!activated) return false
