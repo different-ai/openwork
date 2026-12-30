@@ -1869,6 +1869,11 @@ export type UI = {
       fallbackHeading?: PartChange<Parts["session.question.fallbackHeading"], false>
       progress?: PartChange<Parts["session.question.progress"], false>
     }
+    selection?: {
+      when?: PartCondition
+      addToChat?: PartChange<Parts["session.selection.addToChat"], false>
+      askInSideChat?: PartChange<Parts["session.selection.askInSideChat"], false>
+    }
   }
   settings?: {
     when?: PartCondition
@@ -4478,6 +4483,8 @@ export const partDefinitions = {
   "session.header.startSideChat": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
   "session.header.maximize": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
   "session.header.archive": { fields: ["icon","label"], data: ["Icon","archived","label"], preserve: true },
+  "session.selection.addToChat": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "session.selection.askInSideChat": { fields: ["label","visible"], data: ["label"], preserve: false },
   "session.header.panel": { fields: ["action","icon","label","visible"], data: ["Icon","invoke","label","pressed"], preserve: false },
   "session.header.closeSettings": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
   "session.navigation.sidebar": { fields: ["label"], data: ["expanded","label"], preserve: true },

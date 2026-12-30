@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent } from "@/components/ui/popover";
 import { t } from "@/i18n";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { replySelection } from "./selection-quote";
 
 const actionClass = "h-auto min-h-7 shrink rounded-none border-0 px-2 text-[13px] font-normal whitespace-normal hover:bg-muted focus-visible:bg-muted";
@@ -71,16 +72,14 @@ export function SelectionSideChat({ scope, onStart, onAdd }: {
         className="w-max flex-row gap-0 overflow-hidden rounded-[10px] p-0 shadow-md data-open:animate-none data-closed:animate-none"
       >
         {onAdd ? (
-          <>
-            <Button variant="ghost" size="xs" className={actionClass} onClick={() => apply(onAdd)}>
-              {t("session_tree.add_to_chat")}
-            </Button>
-            <span aria-hidden="true" className="w-px shrink-0 bg-border" />
-          </>
+          <PublicPart path="session.selection.addToChat" value={{ label: t("session_tree.add_to_chat") }}>
+            {({ label }) => <Button variant="ghost" size="xs" className={actionClass} onClick={() => apply(onAdd)}>{label}</Button>}
+          </PublicPart>
         ) : null}
-        <Button variant="ghost" size="xs" className={actionClass} onClick={() => apply(onStart)}>
-          {t("session_tree.ask_in_side_chat")}
-        </Button>
+        {onAdd ? <span aria-hidden="true" className="w-px shrink-0 bg-border" /> : null}
+        <PublicPart path="session.selection.askInSideChat" value={{ label: t("session_tree.ask_in_side_chat") }}>
+          {({ label }) => <Button variant="ghost" size="xs" className={actionClass} onClick={() => apply(onStart)}>{label}</Button>}
+        </PublicPart>
       </PopoverContent>
     </Popover>
   );
