@@ -87,6 +87,7 @@ jobs:
         env:
           OPENWORK_CHAT_CELL_TOKEN: ${{ secrets.WORKERD_CHAT_CELL_TOKEN }}
           OPENWORK_CHAT_ORG_ID: ${{ vars.WORKERD_CHAT_ORG_ID }}
+          OPENWORK_CHAT_MEMBER_HASHES: ${{ vars.WORKERD_CHAT_MEMBER_HASHES }}
           OPENWORK_CHAT_MODEL_ID: ${{ vars.WORKERD_CHAT_MODEL_ID }}
           AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
@@ -106,6 +107,7 @@ jobs:
           OPENWORK_CHAT_DEN_TOKEN: ${{ secrets.WORKERD_CHAT_DEN_TOKEN }}
           OPENWORK_CHAT_CELL_TOKEN: ${{ inputs.action == 'connect' && secrets.WORKERD_CHAT_CELL_TOKEN || '' }}
           OPENWORK_CHAT_ORG_ID: ${{ vars.WORKERD_CHAT_ORG_ID }}
+          OPENWORK_CHAT_MEMBER_HASHES: ${{ vars.WORKERD_CHAT_MEMBER_HASHES }}
           OPENWORK_CHAT_MODEL_ID: ${{ vars.WORKERD_CHAT_MODEL_ID }}
           AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}

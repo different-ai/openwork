@@ -1,3 +1,4 @@
+import { memberHashes } from "./admission.mjs"
 import { execFileSync } from "node:child_process"
 import { setTimeout as delay } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
@@ -54,7 +55,8 @@ export function provisionSpec(den, env, gateway) {
       envSpecificDetails: { buildCommand, startCommand },
     },
     envVars: variables({ NODE_VERSION: "24.24.0", PORT: "10000", WORKERD_BIN: ".render-bin/workerd", CHAT_DEN_ADDRESS: details.url, CHAT_GATEWAY_ADDRESS: gatewayDetails.url,
-      CELL_HOST_BUCKET, AWS_REGION: "auto", AWS_ENDPOINT_URL, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, WORKERD_CLUSTER_KEY, OPENWORK_CHAT_DEN_TOKEN, OPENWORK_CHAT_ORG_ID }),
+      CELL_HOST_BUCKET, AWS_REGION: "auto", AWS_ENDPOINT_URL, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, WORKERD_CLUSTER_KEY, OPENWORK_CHAT_DEN_TOKEN, OPENWORK_CHAT_ORG_ID,
+      OPENWORK_CHAT_MEMBER_HASHES: memberHashes(env.OPENWORK_CHAT_MEMBER_HASHES) || "none" }),
   }
 }
 
@@ -136,6 +138,8 @@ async function main(mode) {
   }
   if (mode === "roll") {
     if ((await deployments(service.id)).some(d => RENDER_ACTIVE.has(d.status))) throw new Error("A fleet deployment is already in progress")
+    const members = memberHashes(process.env.OPENWORK_CHAT_MEMBER_HASHES)
+    await render(`services/${service.id}/env-vars/OPENWORK_CHAT_MEMBER_HASHES`, "PUT", { value: members || "none" })
     await render(`services/${service.id}/env-vars/CHAT_GATEWAY_ADDRESS`, "PUT", { value: gateway.serviceDetails.url })
     const next = await render(`services/${service.id}/deploys`, "POST", { commitId: sha })
     await awaitLive(service.id, next.id)

@@ -1,5 +1,6 @@
 import { WEB_HISTORY_REQUEST_BYTES, webHistoryRequestSchema } from "@openwork/types/den/web-history"
 import { transferHistory } from "./history.mjs"
+import { admitsOwner } from "./fleet/admission.mjs"
 import { cloudChatInterruptRequestSchema } from "@openwork/types/den/remote-sessions"
 import { createQueueAlarm } from "./queue-alarm.mjs"
 import { createQueueEvents, drainQueuedTurns, inboxEvent, inboxItem, reconcileQueuedTurns } from "./turn-queue.mjs"
@@ -41,7 +42,7 @@ async function authorizedOwner(request, env) {
   const owner = request.headers.get("x-openwork-chat-owner")
   if (!value?.startsWith("Bearer ") || !isChatOwner(owner)) return null
   const digest = env.OPENWORK_CHAT_CELL_DIGEST
-  if (digest && (token || !/^[0-9a-f]{64}$/.test(digest) || !env.OPENWORK_CHAT_ORG_ID || owner.split(":")[0] !== env.OPENWORK_CHAT_ORG_ID)) return null
+  if (digest && (token || !/^[0-9a-f]{64}$/.test(digest) || !env.OPENWORK_CHAT_ORG_ID || !await admitsOwner(owner, env.OPENWORK_CHAT_ORG_ID, env.OPENWORK_CHAT_MEMBER_HASHES))) return null
   if (!digest && !token) return null
   const received = await crypto.subtle.digest("SHA-256", encoder.encode(value.slice(7)))
   const expected = digest ? Uint8Array.from(digest.match(/../g), byte => parseInt(byte, 16))

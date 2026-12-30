@@ -1,3 +1,4 @@
+import { admitsOwner, memberHashes } from "./admission.mjs"
 import { createServer } from "node:http"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
@@ -58,14 +59,15 @@ function buildGatewayRequestHeaders(req) {
   return headers
 }
 
-export function callbackRelay({ origin, gatewayOrigin: gateway, token, org, request = fetch }) {
+export function callbackRelay({ origin, gatewayOrigin: gateway, token, org, memberHashes: members, request = fetch }) {
   if (!/^org_[0-9a-z]{26}$/.test(org ?? "") || !/^[0-9a-f]{64}$/.test(token ?? "")) throw new Error("Invalid Cloud chat service configuration.")
+  const hashes = memberHashes(members)
   return createServer({ maxHeaderSize: 8192 }, async (req, res) => {
     const owner = req.headers["x-openwork-chat-owner"]
     const validBase = req.socket.remoteAddress === "127.0.0.1" &&
       req.headers.origin === undefined && req.headers.cookie === undefined &&
       req.headers["x-openwork-chat-relay"] === "1" &&
-      typeof owner === "string" && owner.startsWith(`${org}:`) && /^org_[0-9a-z]{26}:usr_[0-9a-z]{26}$/.test(owner)
+      await admitsOwner(owner, org, hashes)
 
     if (!validBase) {
       res.writeHead(403).end()

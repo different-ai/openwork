@@ -20,7 +20,7 @@ try {
   ip = socket.address().address
 } finally { socket.close() }
 if (!ip || ip.startsWith("127.") || ip === "0.0.0.0") throw new Error("The instance needs a private network address.")
-const relay = callbackRelay({ origin, gatewayOrigin: gateway, token: process.env.OPENWORK_CHAT_DEN_TOKEN, org: process.env.OPENWORK_CHAT_ORG_ID })
+const relay = callbackRelay({ origin, gatewayOrigin: gateway, token: process.env.OPENWORK_CHAT_DEN_TOKEN, org: process.env.OPENWORK_CHAT_ORG_ID, memberHashes: process.env.OPENWORK_CHAT_MEMBER_HASHES })
 relay.listen(Number(new URL(relayOrigin).port), "127.0.0.1")
 await once(relay, "listening")
 const env = {}
