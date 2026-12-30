@@ -1,4 +1,4 @@
-import { and, asc, count, eq, gt, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
+import { and, asc, count, eq, gt, inArray, isNotNull, isNull, or, sql } from "@openwork-ee/den-db/drizzle"
 import { customerModelRoute, persistentApproval, requestBehaviorApprovals } from "@openwork-ee/den-db/persistent-approval"
 import { lockFeatureForMutation } from "@openwork-ee/den-db/organization-features"
 import { AuthSessionTable, ExtensionInstallationsTable as installs, ExtensionWriteReservationsTable as reservations, MemberTable, OrganizationTable } from "@openwork-ee/den-db/schema"
@@ -95,7 +95,8 @@ export async function listInstallations(principal: Principal, source = false) {
     try {
       const pin = pinFor(actor.organizationId, { id, digest, revision }, parsed.data, Boolean(client), source)
       const { permissions, requiredPermissions, workspacePermissions } = parsed.data
-      const entry = source ? { ...pin, audience, audienceRevision, permissions, requiredPermissions, workspacePermissions } : pin
+      const entry = source ? { ...pin, audience, audienceRevision, permissions, requiredPermissions, workspacePermissions,
+        servicePermissions: parsed.data.servicePermissions, provides: parsed.data.backend?.provides } : pin
       installations.push(entry)
     } catch (error) {
       if (!(error instanceof InstallationError)) throw error
@@ -141,23 +142,40 @@ export function atPin(actor: Actor, ref: Reference) {
   )
 }
 
-async function currentPin(actor: Actor, ref: Reference) {
-  const [row] = await db.$primary.select({ audience: installs.audience }).from(installs).where(atPin(actor, ref)).limit(1)
-  if (row && !extensionAssigned(row.audience, actor.memberId)) throw new InstallationError(403, "forbidden")
-  return Boolean(row)
+export async function currentPin(actor: Actor, first: Reference, second?: Reference) {
+  const refs = second ? [first, second] : [first]
+  const rows = await db.$primary.select({ audience: installs.audience }).from(installs)
+    .where(or(...refs.map(ref => atPin(actor, ref))))
+  if (rows.some(row => !extensionAssigned(row.audience, actor.memberId))) throw new InstallationError(403, "forbidden")
+  return rows.length === refs.length
 }
 
-async function loadInstallation(principal: Principal, ref: Reference, activate?: AbortSignal): Promise<ExtensionSnapshot> {
+// Share one fresh session and permission lookup within this read only. A linked
+// service must still reauthorize both installations at each dispatch boundary.
+async function snapshots(principal: Principal, first: Reference, second?: Reference) {
+  const refs = second ? [first, second] : [first]
   const { actor } = principal
   const allowed = await access(principal)
-  const [row] = await db.$primary.select({ manifest: installs.manifest, client: installs.client, audience: installs.audience })
-    .from(installs).where(atPin(actor, ref)).limit(1)
-  if (!row) throw new InstallationError(409, "revision_conflict")
-  if (!extensionAssigned(row.audience, actor.memberId)) throw new InstallationError(403, "forbidden")
-  const manifest = extensionManifest.parse(row.manifest)
-  if (!await allowed(manifest)) throw new InstallationError(403, "forbidden")
-  const release = await verifyExtensionRelease({ ...manifest, client: row.client ?? undefined }, ref.digest)
-  const pin = pinFor(actor.organizationId, ref, release, Boolean(release.client))
+  const rows = await db.$primary.select({
+    id: installs.extensionId, manifest: installs.manifest, client: installs.client, audience: installs.audience,
+  }).from(installs).where(or(...refs.map(ref => atPin(actor, ref))))
+  if (rows.length !== refs.length) throw new InstallationError(409, "revision_conflict")
+  return async (ref: Reference): Promise<ExtensionSnapshot> => {
+    const row = rows.find(item => item.id === ref.id)
+    if (!row || !extensionAssigned(row.audience, actor.memberId)) throw new InstallationError(403, "forbidden")
+    const manifest = extensionManifest.parse(row.manifest)
+    if (!await allowed(manifest)) throw new InstallationError(403, "forbidden")
+    const release = await verifyExtensionRelease({ ...manifest, client: row.client ?? undefined }, ref.digest)
+    const pin = pinFor(actor.organizationId, ref, release, Boolean(release.client))
+    return { ...actor, release, pin }
+  }
+}
+
+async function loadInstallation(principal: Principal, ref: Reference, activate?: AbortSignal) {
+  const { actor } = principal
+  const load = await snapshots(principal, ref)
+  const snapshot = await load(ref)
+  const { release } = snapshot
   if (activate) {
     if (release.client && release.backend) {
       await validateBackend(release, actor.organizationId, activate).catch(() => {
@@ -168,7 +186,7 @@ async function loadInstallation(principal: Principal, ref: Reference, activate?:
     if (!await authorized(release)) throw new InstallationError(403, "forbidden")
   }
   if (!await currentPin(actor, ref)) throw new InstallationError(409, "revision_conflict")
-  return { ...actor, release, pin }
+  return snapshot
 }
 
 export function readInstallation(principal: Principal, ref: Reference, signal: AbortSignal) {
@@ -201,28 +219,50 @@ async function reserveWrite(principal: Principal, ref: Reference, call: Extensio
   }
 }
 
+export async function linkedInstallations(principal: Principal, ref: Reference, target: Reference) {
+  const load = await snapshots(principal, ref, target)
+  const consumer = await load(ref)
+  const provider = await load(target)
+  return {
+    consumer, provider,
+    async current() {
+      const allowed = await access(principal)
+      return await allowed(consumer.release) && await allowed(provider.release) && await currentPin(principal.actor, ref, target)
+    },
+    invoke(call: ExtensionInvocation, signal: AbortSignal, recheck: () => Promise<boolean>) {
+      return dispatch(principal, provider, call, signal, recheck)
+    },
+  }
+}
+
 export async function callInstallation(principal: Principal, ref: Reference, call: ExtensionInvocation, signal: AbortSignal) {
-  const { release, pin } = await loadInstallation(principal, ref)
-  if (!pin.actions.includes(call.action)) throw new InstallationError(403, "forbidden")
+  const snapshot = await loadInstallation(principal, ref)
   const { actor } = principal
-  const recheck = async () => {
+  const { release } = snapshot
+  return dispatch(principal, snapshot, call, signal, async () => {
     if (signal.aborted) return false
     const allowed = await access(principal)
     if (!await allowed(release) || !backendActions(release, actor.organizationId).includes(call.action)) return false
     return await currentPin(actor, ref) && !signal.aborted
-  }
+  })
+}
+
+async function dispatch(principal: Principal, { release, pin }: ExtensionSnapshot, call: ExtensionInvocation,
+  signal: AbortSignal, recheck: () => Promise<boolean>) {
+  if (!pin.actions.includes(call.action)) throw new InstallationError(403, "forbidden")
+  const { actor } = principal
   const active = () => recheck().catch(error => {
     if (error instanceof InstallationError) throw error
     throw new InstallationError(503, "extension_unavailable")
   })
-  const reserve = () => reserveWrite(principal, ref, call)
+  const reserve = () => reserveWrite(principal, pin, call)
   const result = await invokeBackend({ release, pin, actor, call, signal, recheck: active, reserve }).catch(async error => {
     if (error instanceof InstallationError) throw error
     if (error instanceof InvalidExtensionInput) throw new InstallationError(400, "invalid_request")
     if (!await active()) throw new InstallationError(403, "forbidden")
     throw new InstallationError(502, "backend_unavailable")
   })
-  if (!await active()) throw new InstallationError(403, "forbidden")
+  // invokeBackend rechecks after the response and validates the output synchronously.
   return { result }
 }
 

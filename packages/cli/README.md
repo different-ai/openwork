@@ -815,6 +815,8 @@ Members can run `extensions why` to check their own access. Restart Desktop or r
 
 ### Author a model behavior
 
+Use `openwork extensions client ./provider --shared --out ./client/provider.d.ts` to type another installed extension’s published functions. The [browser walkthrough](../docs/extensions/live-services.mdx) connects a live view and a read-only Cloud chat computer. It requires a reviewed private operator binding.
+
 The alpha CLI can [build typed model behaviors](../docs/extensions/model-behaviors.mdx) outside the OpenWork repository. Generate type declarations in your extension directory with `openwork extensions sdk --out openwork.d.ts`. Build and inspect a portable release before choosing an audience.
 
 ```sh

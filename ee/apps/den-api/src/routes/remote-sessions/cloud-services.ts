@@ -115,7 +115,12 @@ export function registerCloudServices<T extends Env>(app: Hono<T>) {
   internal.get("/computers", describeRoute({ hide: true }), requireCloudActor("GET", "/computers", true), async (c) => {
     const actor = c.get("cloudActor")
     try {
-      return json(await listChatComputers(actor, c.req.header("x-openwork-chat-sandboxes") === "1"))
+      const directory = await listChatComputers(actor, c.req.header("x-openwork-chat-sandboxes") === "1")
+      // Old chat runners reject the entire directory on an unfamiliar sandbox ID.
+      if (c.req.header("x-openwork-chat-machines") !== "1") {
+        directory.computers = directory.computers.filter(item => !item.id.endsWith("_ext"))
+      }
+      return json(directory)
     } catch (error) {
       reportFailure("/computers", actor, error, "cloud_chat_unavailable")
       return unavailable()
