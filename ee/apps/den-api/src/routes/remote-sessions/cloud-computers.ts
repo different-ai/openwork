@@ -83,7 +83,6 @@ async function listComputers(context: OrganizationContext | undefined, signal: A
     route: computersRoute, error_code, organization_id: organizationId,
   })
   const directory = async (computers: CloudChatComputers["computers"]) => {
-    // Only Den can grant file access. Older cells can still supply the ordinary picker entries.
     const allowed = computers.some(availableWebWorkspace) && await canUseWorkbotComputer(context).catch(() => {
       logFailure("workbot_access_unavailable")
       return false
