@@ -26,6 +26,12 @@
     "reason": "The detached view must revalidate the exact catalog item before rendering a tile and withdraw the popup on access loss. Its tile content keeps the normal gallery parts."
   },
   {
+    "file": "apps/app/src/react-app/kernel/modules/media-consent.tsx",
+    "owner": "MediaConsent",
+    "reviewer": "Extensions platform",
+    "reason": "The host must identify the requesting extension and media scope, and own approval, denial and system settings recovery. A requesting extension cannot replace these controls."
+  },
+  {
     "file": "packages/module-host/runtime/guest-page.mjs",
     "owner": "renderGuestPage",
     "reviewer": "Extensions platform",
