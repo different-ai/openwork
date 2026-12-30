@@ -1615,6 +1615,9 @@ export function McpView(props: McpViewProps) {
       {detailPluginFile ? (() => {
         const { plugin, file } = detailPluginFile;
         const kind = libraryPluginFileKind(file.objectType);
+        const skill = kind === "skill" && file.skillOrigin === "openwork-connect"
+          ? installedSkills.find((item) => item.origin === "openwork-connect" && item.path === file.path)
+          : undefined;
         const chat = pluginChat([file], installedAgents);
         const agent = file.agentId ? installedAgents.find(item => item.name === file.agentId) : undefined;
         const taxonomy = kind === "skill" || kind === "command" || kind === "agent" || kind === "mcp" || kind === "app"
@@ -1628,8 +1631,8 @@ export function McpView(props: McpViewProps) {
             breadcrumbs={detailBreadcrumbs}
             backLabel={plugin.name}
             name={libraryPluginFileDisplayName(file)}
-            description={file.description ?? (file.connectCapabilityName ? `Provided by ${plugin.name}.` : `From ${plugin.name}.`)}
-            contentPreview={file.agentInstructions}
+            description={file.description ?? skill?.description ?? (file.connectCapabilityName ? `Provided by ${plugin.name}.` : `From ${plugin.name}.`)}
+            contentPreview={skill?.content ?? file.agentInstructions}
             taxonomy={taxonomy}
             connected={kind !== "agent" || Boolean(chat.agent)}
             disconnectedLabel={agent?.mode === "subagent" ? t("extensions.detail_subagent") : t("extensions.detail_agent_unavailable")}

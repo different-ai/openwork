@@ -85,8 +85,8 @@ Cloud chats get OpenWork tools from the same server code as Desktop. Each tool i
 | `create_app` | Shared | Create a private artifact from a chat. |
 | `update_app` | Shared | Save a new revision of an artifact from a chat. |
 | `list_skills`, `get_skill` | Covered by `cloud_skill_list`, `cloud_skill_get` | Cloud chats use their own Library tools to list and read skills. |
-| `create_skill` | Excluded | Creating skills from a Cloud chat is not available yet. |
-| `update_skill` | Excluded | Publishing new skill versions from a Cloud chat is not available yet. |
+| `create_skill` | Shared | Save a private Library skill in a new plugin after approval. |
+| `update_skill` | Shared | Publish a new version of a skill you can edit after approval. |
 | `execute_capability_script` | Excluded | Cloud chats do not run capability scripts that compose multiple actions. |
 | `harness_feedback` | Excluded | Reporting harness problems is outside the artifact tool bridge. |
 | `agent_remember`, `agent_note_progress`, `agent_update_self` | Excluded | Saving personal agent state requires an active personal agent run. |
@@ -111,7 +111,12 @@ Cloud chats get OpenWork tools from the same server code as Desktop. Each tool i
 - Creating or updating an artifact always asks for approval first, and the card names what the artifact can use.
 - Make an artifact public from the Artifacts page. A public artifact cannot be updated from a Cloud chat.
 - An artifact made in a Cloud chat cannot load a tool without a click.
-- Creating skills from a Cloud chat is not available yet.
+
+### Saving skills
+
+In Build, ask the chat to save instructions as a private Library skill or edit an existing skill. Each save needs **Allow once**, even in Auto. Plan stays read-only. No Computer is required.
+
+Creating a skill creates a private plugin. Updates publish a new version immediately for everyone who already has access. Earlier versions and sharing permissions stay intact. An edit keeps supporting files by default. Sending a replacement list replaces them all, and an empty list removes them. The Cloud chat request, including the instructions and any encoded files, must fit in 256 KiB.
 
 ## Shared server behavior
 

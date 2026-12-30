@@ -156,6 +156,8 @@ const connectorCard = (request: PendingPermission) => renderToStaticMarkup(
 test.each([
   ["create_app", "Create an artifact"],
   ["update_app", "Update an artifact"],
+  ["create_skill", "Create a private skill"],
+  ["update_skill", "Publish a new skill version"],
 ])("%s uses the engine description and only the one-time decisions", (name, title) => {
   const request = { ...permission(["*"], "openwork.cloud.agent_tool"), patterns: [name],
     metadata: { description: `${title}: "Team tracker"` } };
@@ -164,7 +166,7 @@ test.each([
   expect(html).toContain(`${title}: &quot;Team tracker&quot;`);
   expect(html).toContain("Allow once");
   expect(html).toContain("Deny");
-  expect(html).not.toMatch(/create_app|update_app|openwork\.cloud\.agent_tool|Allow for session|Always allow/);
+  expect(html).not.toMatch(/create_app|update_app|create_skill|update_skill|openwork\.cloud\.agent_tool|Allow for session|Always allow/);
   const incomplete = connectorCard({ ...request, metadata: {} });
   expect(incomplete).not.toContain("Allow once");
   expect(incomplete).toContain("Deny");

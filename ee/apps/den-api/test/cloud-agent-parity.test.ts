@@ -195,7 +195,7 @@ test("Cloud tool policy has explicit effects, real replacements, and fail-closed
     for (const replacement of policy.coveredBy ?? []) assert.ok(toolNames.has(replacement), `${name} refers to missing Cloud tool ${replacement}`)
     if (name.endsWith("*")) assert.deepEqual(classifyCloudAgentTool(name.replace("*", `arv_${"0".repeat(26)}`)), policy, name)
   }
-  assert.deepEqual(writes.sort(), ["create_app", "update_app"])
+  assert.deepEqual(writes.sort(), ["create_app", "create_skill", "update_app", "update_skill"])
   assert.deepEqual(reads.sort(), ["execute_capability", "prepare_app", "read_app", "search_capabilities"])
   for (const name of ["unknown_tool", "constructor", "__proto__", "run_artifact_unknown"]) {
     assert.deepEqual(classifyCloudAgentTool(name), { exposure: "excluded", reason: "unclassified" }, name)
