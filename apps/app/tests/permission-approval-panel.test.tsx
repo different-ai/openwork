@@ -153,6 +153,18 @@ const connectorCard = (request: PendingPermission) => renderToStaticMarkup(
   <PermissionApprovalPanel permission={request} permissionScope="once" respondPermission={() => {}} />,
 );
 
+test("a My Drive action names the change and file and cannot be remembered", () => {
+  const request = { ...permission(["*"], "openwork.cloud.agent_tool"), patterns: ["use_personal_drive"],
+    metadata: { description: "Replace file in My Drive: Notes/brief.txt" } };
+  const html = connectorCard(request);
+  expect(html).toContain("Allow this My Drive action?");
+  expect(html).toContain("Replace file in My Drive: Notes/brief.txt");
+  expect(html).toContain("Allow once");
+  expect(html).toContain("Deny");
+  expect(html).not.toMatch(/use_personal_drive|Allow for session|Always allow/);
+  expect(connectorCard({ ...request, metadata: {} })).not.toContain("Allow once");
+});
+
 test.each([
   ["create_app", "Create an artifact"],
   ["update_app", "Update an artifact"],

@@ -3,6 +3,7 @@ import { MCP_APP_STORAGE_TABLE, type StorageDatabaseRef } from "./backend.js"
 import { buildMcpAppStorageCsv, csvRowSchema, type CsvRow } from "./csv.js"
 import { getMcpAppStorageHosts } from "./index.js"
 import { resolveStorageBackend } from "./placement.js"
+import { driveStorage } from "../drives/artifact-storage.js"
 import { readMcpAppStorageRecord } from "./registry.js"
 
 const PAGE_SIZE = 500
@@ -13,6 +14,8 @@ export { buildMcpAppStorageCsv } from "./csv.js"
 export class McpAppStorageCsvLimitError extends Error {}
 
 async function liveDatabase(ref: StorageDatabaseRef) {
+  const drive = await driveStorage(ref, getMcpAppStorageHosts())
+  if (drive) return drive
   const record = await readMcpAppStorageRecord(ref)
   if (!record || record.deletedAt) return null
   return { backend: resolveStorageBackend(getMcpAppStorageHosts(), ref, record.backend), record }

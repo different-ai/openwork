@@ -69,6 +69,7 @@ function buildInternalRequest(input: {
   principal: McpPrincipal
   nativeConnectionId?: string
   runAgentId?: string | null
+  conversationId?: string
 }) {
   const path = buildPath(input.operation.path, input.toolInput.path ?? {})
   const origin = "http://den-api.local"
@@ -89,7 +90,9 @@ function buildInternalRequest(input: {
     "x-den-internal-mcp-principal": createInternalMcpPrincipalHeader({
       userId: input.principal.userId,
       organizationId: input.principal.organizationId,
-      credentialId: mcpPrincipalCredentialId(input.principal),
+      credentialId: input.conversationId && path === "/v1/drive/access"
+        ? `agent_conversation:${input.conversationId}`
+        : mcpPrincipalCredentialId(input.principal),
       agentId: input.runAgentId,
     }),
   })
@@ -130,7 +133,7 @@ export async function invokeMcpOperation(input: {
   toolInput: ToolInput
   includePayload?: boolean
 }): Promise<McpOperationResult> {
-  const { refusal, agentId: runAgentId } = await personalAgentOperationGate({
+  const { refusal, agentId: runAgentId, conversationId } = await personalAgentOperationGate({
     scopes: input.principal.scopes,
     organizationId: input.principal.organizationId,
     userId: input.principal.userId,
@@ -149,7 +152,7 @@ export async function invokeMcpOperation(input: {
 
   let request: Request
   try {
-    request = buildInternalRequest({ ...input, runAgentId })
+    request = buildInternalRequest({ ...input, runAgentId, conversationId })
   } catch (error) {
     return {
       isError: true,
