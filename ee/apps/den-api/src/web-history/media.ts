@@ -15,12 +15,33 @@ function media(db: DatabaseSync, uri: unknown) {
   return Buffer.from(bytes).toString("base64")
 }
 
+function downloadInfo(file: Fields, index: number, originals: Record<string, string>) {
+  const name = file.name ?? `attachment-${index + 1}`
+  const mime = file.mime
+  const info = cloudChatStoredFileInfoSchema.safeParse({ name, mime })
+  if (info.success) return info.data
+  if (typeof name !== "string") fail("invalid_attachment")
+  const leaf = name.replaceAll("\\", "/").split("/").at(-1) ?? ""
+  const suffix = /\.[A-Za-z0-9]{1,16}$/.exec(leaf)?.[0] ?? ""
+  const safe = leaf.replace(/[^A-Za-z0-9._-]/g, "_")
+  const fallback = safe && safe.length <= 230 && ![".", ".."].includes(safe) ? safe : `attachment-${index + 1}${suffix}`
+  originals[index] = name
+  return cloudChatStoredFileInfoSchema.parse({ name: fallback, mime })
+}
+
+function keepNames(record: Fields, originals: Record<string, string>) {
+  if (Object.keys(originals).length) {
+    record.metadata = { ...object(record.metadata ?? {}), openworkHistoryFileNames: originals }
+  }
+}
+
 function userFiles(db: DatabaseSync, message: Fields) {
   const files = message.files
   if (!Array.isArray(files)) fail("invalid_attachment")
+  const originals: Record<string, string> = {}
   const contents = files.map((entry, i) => {
     const file = object(entry)
-    const info = cloudChatStoredFileInfoSchema.parse({ name: file.name ?? `attachment-${i + 1}`, mime: file.mime })
+    const info = downloadInfo(file, i, originals)
     const data = file.uri !== undefined ? media(db, file.uri) : file.data
     return { ...info, data }
   })
@@ -28,6 +49,7 @@ function userFiles(db: DatabaseSync, message: Fields) {
     const { description, mention } = object(files[i])
     return { data: file.data, mime: file.mime, name: cloudChatStoredFileName(file), description, mention, source: { type: "inline" } }
   })
+  keepNames(message, originals)
   return files.length
 }
 
@@ -35,6 +57,7 @@ function toolFiles(db: DatabaseSync, part: Fields) {
   const state = object(part.state)
   if (state.status !== "completed" && state.status !== "error") fail("busy")
   let count = 0
+  const originals: Record<string, string> = {}
   for (const raw of Array.isArray(state.content) ? state.content : []) {
     const file = object(raw)
     if (file.type !== "file") continue
@@ -42,11 +65,13 @@ function toolFiles(db: DatabaseSync, part: Fields) {
     const data = typeof file.uri === "string" && file.uri.startsWith(prefix)
       ? file.uri.slice(prefix.length)
       : media(db, file.uri)
-    const info = cloudChatStoredFileInfoSchema.parse({ name: file.name ?? "attachment", mime: file.mime })
+    const info = downloadInfo(file, count, originals)
+    if (file.name !== undefined) file.name = cloudChatStoredFileName(info)
     cloudChatFileSchema.parse({ ...info, data })
     file.uri = prefix + data
     count++
   }
+  keepNames(state, originals)
   return count
 }
 
@@ -56,6 +81,7 @@ export function materialize(db: DatabaseSync, messages: Fields[]) {
     if (message.metadata) {
       const metadata = object(message.metadata)
       if (metadata.openworkStoredFiles) fail("missing_attachment")
+      delete metadata.openworkHistoryFileNames
       delete metadata.openworkPromptContext
       delete metadata.openworkServerContext
       if (!Object.keys(metadata).length) delete message.metadata
