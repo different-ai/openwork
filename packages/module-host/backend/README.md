@@ -2,7 +2,9 @@
 
 **Experimental operator API.** These examples run locally with synthetic accounts. Running them leaves the `openworkModules` flag and live installations unchanged. For the existing alpha, see the [developer guide](../../docs/extensions/overview.mdx).
 
-An extension can expose functions from a Python process, a workerd service or a reviewed TypeScript implementation. The host speaks [two operations](CONTRACT.md) to each backend. It presents the authorized subset to OpenWork through the existing broker. The browser gets named TypeScript methods. Chat gets only the separately approved tools.
+An extension can expose functions from a Python process, a workerd service or a reviewed TypeScript implementation. The adapters in this guide use [two operations](CONTRACT.md). The host presents the authorized subset to OpenWork through the existing broker. The browser gets named TypeScript methods. Chat gets only the separately approved tools.
+
+If you run a process behind a firewall and only need workspace-scoped JSON checks, use an [outbound computer service](../../docs/extensions/computer-services.mdx) instead. Its connector polls Den over HTTPS. You can change the language or local worker transport, but the connector must still implement the exchange protocol. OpenWork neither starts that process nor chooses a separate media transport for it.
 
 ## Run the tests
 

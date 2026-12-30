@@ -12,6 +12,10 @@ The [Review browser example](https://github.com/different-ai/openwork/tree/dev/e
 
 The browser starts on an offline travel guide. Click **Take control**, follow a link and save an itinerary. **Release control** returns to watch mode. **Stop** closes the view. The service has its own browser profile for each member. It has no access to the user's local tabs or screen.
 
+<Note>
+  The live channels on this page send frames through Den. If the frames must stay out of OpenWork Cloud, use an [outbound computer service](/extensions/computer-services) for a small access check and [open a separate data connection](/extensions/computer-services#stream-data-separately). A computer service cannot publish a live channel.
+</Note>
+
 ## Choose what to publish
 
 Put a `provides` section in the provider's [portable backend](/extensions/backend) file, `backend.json`. Keep the existing `binding` and `descriptor`. Publish only functions in the reviewed descriptor.
