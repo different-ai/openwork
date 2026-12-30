@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 import type { PersistentRoute } from "@openwork/agent-rules/plugins/persistent";
 import { modelBehaviorCatalog, sha256 } from "@openwork/types/extensions";
 import { z } from "zod";
+import constants from "../../../constants.json" with { type: "json" };
 import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
 import { engineListsModel, UNSET_API_KEY, type OpencodeV2ProviderSpec } from "./managed-opencode-v2.js";
 import { isRecord } from "./workspace-kv-store.js";
@@ -82,7 +83,7 @@ async function directRoutes(host: PersistentHost, den: string, actor: Actor, { p
 
 export async function desktopRoutes(host: PersistentHost, session: CloudProviderDenSession, origin: string,
   fetcher: (url: string, init: RequestInit) => Promise<Response>, signal: AbortSignal): Promise<DesktopRoute[]> {
-  if (host.version() !== "2.4.6" || !session.orgId) return [];
+  if (host.version() !== constants.opencodeV2Version || !session.orgId) return [];
   const den = session.baseUrl.replace(/\/+$/, "");
   const response = await fetcher(den + "/v1/org/extensions/behaviors", {
     method: "GET", cache: "no-store", redirect: "error", signal,

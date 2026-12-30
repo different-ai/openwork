@@ -1,3 +1,4 @@
+import { MAX_REQUEST_BEHAVIORS } from "@openwork-ee/den-db/persistent-approval"
 import {
   CHANNEL_FRAME_TYPE, channelRequest, serviceInvocation, extensionAudienceChange, extensionCatalog, extensionChange, extensionInvocation, extensionPin,
   extensionSnapshot, extensionSourceCatalog, extensionStatus, MAX_EXTENSION_BYTES, modelBehaviorCatalog,
@@ -39,6 +40,10 @@ const pinErrors = {
   409: jsonResponse("Check the current revision or reconcile a previously reserved request before continuing.", z.object({ error: z.string() })),
   502: jsonResponse("The approved service could not be verified or did not return a valid response.", z.object({ error: z.literal("backend_unavailable") })),
 }
+const assignmentConflict = jsonResponse(
+  "Check the current revision and installation limits. For custom_model_behavior_limit, reduce the number of custom model behaviors assigned per member.",
+  z.object({ error: z.string(), message: z.string().optional() }),
+)
 
 function reference(c: Context, params: z.infer<typeof pinParams>) {
   addAuditRequestResource(c, { type: "extension_release", id: params.digest })
@@ -57,7 +62,13 @@ async function respond<T extends ModuleRouteEnv>(c: Context<T>, operation: (prin
     return result instanceof Response ? result : c.json(result)
   } catch (error) {
     if (signal.aborted) return c.json({ error: "extension_aborted" }, 504)
-    if (error instanceof InstallationError) return c.json({ error: error.code }, error.status)
+    if (error instanceof InstallationError) {
+      if (error.code === "custom_model_behavior_limit") return c.json({
+        error: error.code,
+        message: `This change would exceed the limit of ${MAX_REQUEST_BEHAVIORS} custom model behaviors per member. Narrow the audience or remove other behaviors first.`,
+      }, 409)
+      return c.json({ error: error.code }, error.status)
+    }
     return c.json({ error: "extension_unavailable" }, 503)
   }
 }
@@ -140,7 +151,7 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
   app.put("/v1/org/extensions/:id/audience", describeRoute({
     "x-mcp": false, tags, security, summary: "Change an extension's audience",
     description: "Set explicit membership IDs or everyone on a reviewed installation. This does not grant feature access or change the release revision.",
-    responses: { ...failures, ...bodyErrors, 409: pinErrors[409], 200: jsonResponse("Audience revision.", z.object({
+    responses: { ...failures, ...bodyErrors, 409: assignmentConflict, 200: jsonResponse("Audience revision.", z.object({
       revision: z.int().positive(), audienceRevision: z.int().positive(), unchanged: z.literal(true).optional(),
     })) },
   }), orgMemberRoute(), directSession, enabled, administrator, manage, paramValidator(extension),
@@ -155,7 +166,7 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
   app.put("/v1/org/extensions", describeRoute({
     "x-mcp": false, tags, security, summary: "Install or withdraw a reviewed OpenWork extension",
     description: "An organization owner or admin with Manage Agent Permissions supplies the reviewed release digest and current revision. Specify an explicit audience with revision zero. Updates require expectedAudienceRevision and retain that audience. For removal, send a null release and the installed digest without an audience revision.",
-    responses: { ...failures, ...bodyErrors, 200: jsonResponse("Installation revision.", z.object({ revision: z.int().positive(), unchanged: z.literal(true).optional() })), 409: pinErrors[409] },
+    responses: { ...failures, ...bodyErrors, 200: jsonResponse("Installation revision.", z.object({ revision: z.int().positive(), unchanged: z.literal(true).optional() })), 409: assignmentConflict },
   }), orgMemberRoute(), directSession, enabled, administrator, manage, limitJson(2 * MAX_EXTENSION_BYTES), moduleJson(extensionChange), c => {
     const input = c.req.valid("json")
     addAuditRequestResource(c, { type: "extension", id: input.id, relationship: "target" })

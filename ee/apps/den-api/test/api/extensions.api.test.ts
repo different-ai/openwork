@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
-import { test } from "node:test"
+import { after, test } from "node:test"
 import { and, eq } from "@openwork-ee/den-db/drizzle"
+import { requestBehaviorApprovals } from "@openwork-ee/den-db/persistent-approval"
 import { AuthSessionTable, ExtensionInstallationsTable as installs, MemberTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
-import { extensionDigest, extensionRelease, MAX_EXTENSIONS, sha256 } from "@openwork/types/extensions"
+import { extensionDigest, extensionRelease, MAX_EXTENSIONS, sha256, type ExtensionAudience, type ExtensionRelease } from "@openwork/types/extensions"
 import { bootDen, field, list, summary, type Call } from "./harness.js"
 
 const base = "/v1/org/extensions"
@@ -16,12 +17,13 @@ function status(response: Call, expected: number, label: string) {
   assert.equal(response.status, expected, `${label}: ${summary(response)}`)
 }
 
+const den = await bootDen({ env: {
+  DEN_DEPLOYMENT: "cloud", GATEWAY_ENABLED: "false", DEN_EXTENSION_BINDINGS_FILE: "",
+  DEN_AUDIT_CAPTURE_ENABLED: "true", DEN_AUDIT_SELF_HOSTED_ENABLED: "true",
+} })
+after(() => den.close())
+
 test("approved extension bytes, grants, tenant pins and withdrawals remain authoritative", async t => {
-  const den = await bootDen({ env: {
-    DEN_DEPLOYMENT: "cloud", GATEWAY_ENABLED: "false", DEN_EXTENSION_BINDINGS_FILE: "",
-    DEN_AUDIT_CAPTURE_ENABLED: "true", DEN_AUDIT_SELF_HOSTED_ENABLED: "true",
-  } })
-  t.after(() => den.close())
   const { owner, orgId } = await den.createOrg(await den.signUp("Extension Owner"), "Extension team")
   const admin = den.as(owner, orgId)
   const limited = den.as(await den.newMember(owner, orgId, "Extension Admin", "admin"), orgId)
@@ -247,4 +249,130 @@ test("approved extension bytes, grants, tenant pins and withdrawals remain autho
   for (const hidden of ["reviewedExtensionProof", "private-invocation-input", "untrusted-token", member.token]) {
     assert.ok(!audit.includes(hidden))
   }
+})
+
+const everyone = { mode: "everyone" } as const
+const members = (...members: string[]): ExtensionAudience => ({ mode: "members", members })
+
+function plans(id: string, count: number, version = "1.0.0") {
+  return extensionRelease.parse({
+    id, version, name: id, format: 1, permissions: [], requiredPermissions: [],
+    behaviorPermissions: ["models.request.modify"],
+    behaviors: Array.from({ length: count }, (_, n) => ({
+      id: id + "_" + n, label: id + " " + n, protocol: "openai.responses", effort: "low",
+    })),
+  })
+}
+
+function atLimit(response: Call) {
+  status(response, 409, "per-member behavior limit")
+  assert.equal(field(response.body, "error"), "custom_model_behavior_limit")
+  assert.match(String(field(response.body, "message")), /32 custom model behaviors per member.*narrow the audience/i)
+}
+
+async function behaviorTeam(name: string) {
+  const { db } = await import("../../src/db.js")
+  const { orgId, owner } = await den.createOrg(await den.signUp(name + " Owner"), name)
+  const member = await den.newMember(owner, orgId, name + " Member")
+  const admin = den.as(owner, orgId)
+  status(await den.setFeature(orgId, "openworkModules", true), 200, "enable extensions")
+  const grants = (orgMembershipId = member.memberId) => requestBehaviorApprovals(db, { deployment: "cloud", locks: {} },
+    { organizationId: orgId, orgMembershipId })
+  const install = async (release: ExtensionRelease, audience: ExtensionAudience) => admin("PUT", base, {
+    organizationId: orgId, id: release.id, expectedRevision: 0, approvedDigest: await extensionDigest(release), release, audience,
+  })
+  const update = async (release: ExtensionRelease, expectedRevision = 1) => admin("PUT", base, {
+    organizationId: orgId, id: release.id, expectedRevision, expectedAudienceRevision: 1, approvedDigest: await extensionDigest(release), release,
+  })
+  const assign = async (release: ExtensionRelease, audience: ExtensionAudience, expectedRevision = 1) =>
+    admin("PUT", base + "/" + release.id + "/audience", {
+      organizationId: orgId, expectedRevision, expectedAudienceRevision: 1, approvedDigest: await extensionDigest(release), audience,
+    })
+  for (const id of ["first", "second", "third"]) status(await install(plans(id, 8), everyone), 200, id)
+  return { db, orgId, owner, member, admin, grants, install, update, assign }
+}
+
+test("ordinary behavior installations stop at 32 plans per member and leave Persistent separate", async () => {
+  const { member, admin, grants, install } = await behaviorTeam("Install")
+  const scheduled = extensionRelease.parse({
+    id: "scheduled", name: "Scheduled", version: "1.0.0", format: 1, permissions: [], requiredPermissions: [],
+    variants: [{ id: "persistent", behavior: "openai.responses.persistent", model: "gpt-6.3-astra", deadline: "24h" }],
+    behaviorPermissions: ["models.request.modify", "sessions.schedule"],
+    behaviors: [{ id: "persistent", label: "Persistent", protocol: "openai.responses", capability: "persistent-reasoning",
+      persistent: { deadline: "24h", clock: true, sleepUntilWake: true } }],
+  })
+  status(await install(scheduled, everyone), 200, "scheduled plan")
+  status(await install(plans("fourth", 8), everyone), 200, "32 ordinary plans")
+  const before = await grants()
+  assert.equal(before.length, 32)
+  const catalog = await admin("GET", source)
+  const extra = plans("fifth", 1)
+  atLimit(await install(extra, everyone))
+  atLimit(await install(extra, members(member.memberId)))
+  assert.deepEqual((await admin("GET", source)).body, catalog.body)
+  assert.deepEqual(await grants(), before)
+  status(await install(extra, members()), 200, "empty audience")
+})
+
+test("ordinary behavior updates replace a pin and audience edits count only overlapping assignments", async () => {
+  const { owner, member, admin, grants, install, update, assign } = await behaviorTeam("Audience")
+  const pilot = members(member.memberId)
+  const extra = plans("extra", 1)
+  status(await install(plans("pilot", 7), pilot), 200, "pilot")
+  status(await install(extra, pilot), 200, "overlap at 32")
+  atLimit(await install(plans("shared", 1), everyone))
+  const other = plans("other", 8)
+  status(await install(other, members(owner.memberId)), 200, "disjoint audience")
+  status(await update(plans("pilot", 7, "2.0.0")), 200, "replace seven with seven")
+  const before = await grants()
+  assert.equal(before.length, 32)
+  assert.equal((await grants(owner.memberId)).length, 32)
+  const catalog = await admin("GET", source)
+  atLimit(await update(plans("extra", 2)))
+  atLimit(await assign(other, members(owner.memberId, member.memberId)))
+  atLimit(await assign(other, everyone))
+  assert.deepEqual((await admin("GET", source)).body, catalog.body)
+  assert.deepEqual(await grants(), before)
+  status(await assign(extra, members()), 200, "pause")
+  assert.equal((await grants()).length, 31)
+})
+
+test("ordinary behavior writes serialize two different extensions competing for the last slot", async () => {
+  const { member, install, assign, grants } = await behaviorTeam("Concurrent")
+  status(await install(plans("fourth", 7), everyone), 200, "31 plans")
+  const paused = plans("paused", 1)
+  status(await install(paused, members()), 200, "paused")
+  const race = await Promise.all([install(plans("another", 1), everyone), assign(paused, members(member.memberId))])
+  assert.deepEqual(race.map(r => r.status).sort(), [200, 409])
+  assert.equal(field(race.find(r => r.status === 409)?.body, "error"), "custom_model_behavior_limit")
+  assert.equal((await grants()).length, 32)
+})
+
+test("ordinary behavior assignments above the limit can recover in steps", async () => {
+  const { db, orgId, owner, member, admin, grants, install, update, assign } = await behaviorTeam("Recovery")
+  const pilot = members(member.memberId)
+  const fourth = plans("fourth", 8)
+  status(await install(fourth, pilot), 200, "32 plans")
+  const legacy = plans("legacy", 2)
+  await db.insert(installs).values({
+    organizationId: normalizeDenTypeId("organization", orgId), extensionId: legacy.id, manifest: legacy, audience: pilot,
+    updatedBy: normalizeDenTypeId("member", owner.memberId), digest: await extensionDigest(legacy), revision: 1,
+  })
+  assert.deepEqual(await grants(), [])
+  atLimit(await update(plans("legacy", 3)))
+  status(await update(plans("legacy", 2, "2.0.0")), 200, "replace without increasing the overage")
+  assert.deepEqual(await grants(), [])
+  status(await assign(fourth, everyone), 200, "only the newly assigned owner gains plans")
+  assert.equal((await grants(owner.memberId)).length, 32)
+  const smaller = plans("legacy", 1, "3.0.0")
+  status(await update(smaller, 2), 200, "reduce to 33")
+  assert.deepEqual(await grants(), [])
+  status(await assign(smaller, members(), 3), 200, "contract to 32")
+  assert.equal((await grants()).length, 32)
+  status(await admin("PUT", base, {
+    organizationId: orgId, id: fourth.id, expectedRevision: 1, approvedDigest: await extensionDigest(fourth), release: null,
+  }), 200, "withdraw")
+  assert.equal((await grants()).length, 24)
+  status(await install(plans("replacement", 8), everyone), 200, "withdrawn plans no longer count")
+  atLimit(await install(fourth, pilot))
 })

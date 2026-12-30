@@ -34,7 +34,7 @@ If the engine route is missing, for example an older server, the chat falls back
 
 Open the same Cloud chat in both windows. A message sent in either window and its reply appear in the other window. Unsent drafts stay on the device where you type them. Local-only sessions stay local. The member status request stays open while the chat is visible, including when idle. Den signals accepted sends, answers and stops. The worker reports native completion and permission events through the private relay. A wake-up carries only the scoped chat reference; each viewer rereads the verified conversation. Bounded status checks still recover missed events. Visible clients also read a short-lived preview of the running assistant message. OpenCode text events are coalesced in memory on the owner's cell. The gateway forwards the authenticated cursor to Den, which checks membership, feature and Web access. This view contains only assistant text and its native message ID, never reasoning, tool arguments or credentials. The view is limited to 32,768 characters, expires after two idle minutes and clears on completion. A lost preview falls back to verified history. The durable transcript remains authoritative, including for longer answers.
 
-Desktop and Web use Den's chat directory and the same native session ID. Den authenticates membership and derives the owner from the organization and user. Only the server knows the private chat cell address and service token. Each owner has a SQLite-backed Durable Object running `@opencode/sdk/workerd` 2.4.3. The `/cloud-chats` Web route skips the workspace boot path.
+Desktop and Web use Den's chat directory and the same native session ID. Den authenticates membership and derives the owner from the organization and user. Only the server knows the private chat cell address and service token. Each owner has a SQLite-backed Durable Object running `@opencode/sdk/workerd` 2.4.6. The `/cloud-chats` Web route skips the workspace boot path.
 
 With `cloudChats` enabled for the member, `remote-session:create` with the default or Cloud target creates a chat in this directory. Its `ses_owcloud` ID routes follow-ups, status and events to the same cell, even for callers that only retain the ID. Den checks access on each request. If the cell is unavailable, the handoff reports the error instead of provisioning a separate Web instance. Existing Web sessions keep their original route.
 
@@ -232,7 +232,7 @@ Requires workspace dependencies, Node 24.24.0, loopback MySQL with local test sc
 From the repo root, install isolated SDK dependencies once if not already present:
 
 ```sh
-npm install --prefix "$HOME/Library/Application Support/OpenWork Local Cloud/sdk" --ignore-scripts --no-audit --no-fund --no-package-lock --workspaces=false --save-exact @opencode/sdk@2.4.3 @opencode/plugin@2.4.3 @cloudflare/workerd-darwin-arm64@1.20261205.1
+npm install --prefix "$HOME/Library/Application Support/OpenWork Local Cloud/sdk" --ignore-scripts --no-audit --no-fund --no-package-lock --workspaces=false --save-exact @opencode/sdk@2.4.6 @opencode/plugin@2.4.6 @cloudflare/workerd-darwin-arm64@1.20261205.1
 ```
 
 Start or resume the local profile:
