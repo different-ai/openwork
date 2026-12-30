@@ -2987,6 +2987,11 @@ export type UI = {
       when?: PartCondition
       newTask?: PartChange<Parts["sidebar.groupMenu.newTask"], false>
       pin?: PartChange<Parts["sidebar.groupMenu.pin"], false>
+      remove?: {
+        when?: PartCondition
+        cancel?: PartChange<Parts["sidebar.groupMenu.remove.cancel"], true>
+        drafts?: PartChange<Parts["sidebar.groupMenu.remove.drafts"], true>
+      }
       rename?: PartChange<Parts["sidebar.groupMenu.rename"], false> & {
         cancel?: PartChange<Parts["sidebar.groupMenu.rename.cancel"], true>
         heading?: PartChange<Parts["sidebar.groupMenu.rename.heading"], true>
@@ -5075,6 +5080,8 @@ export const partDefinitions = {
   "sidebar.groupMenu.rename.name": { fields: ["label"], data: ["label"], preserve: true },
   "sidebar.groupMenu.rename.cancel": { fields: ["label"], data: ["label"], preserve: true },
   "sidebar.groupMenu.rename.save": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "sidebar.groupMenu.remove.drafts": { fields: ["label"], data: ["label"], preserve: true },
+  "sidebar.groupMenu.remove.cancel": { fields: ["label"], data: ["label"], preserve: true },
   "sidebar.workspaces.group.empty": { fields: ["label","visible"], data: ["label"], preserve: false },
   "sidebar.feed.options.groupBy": { fields: ["label"], data: ["isDefault","label","selected"], preserve: true },
   "sidebar.feed.options.groupBy.day": { fields: ["label"], data: ["label"], preserve: true },
