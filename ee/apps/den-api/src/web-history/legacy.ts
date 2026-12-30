@@ -125,8 +125,9 @@ export function legacyMessages(db: DatabaseSync, session: string, stoppedAtMs?: 
       interrupted = settleInterrupted(reply, row.time_updated, updated.get(id), stoppedAtMs)
       const summary = data.summary && typeof data.parentID === "string" ? compactions.get(data.parentID) : undefined
       if (summary) {
-        if (reply.error || blocks.some(part => !["text", "step-start", "step-finish"].includes(text(part.type)))) fail("unsupported_part")
-        summary.summary = blocks.filter(p => p.type === "text").map(p => text(p.text)).join("\n\n")
+        if (reply.error || blocks.some(part => !["text", "reasoning", "step-start", "step-finish"].includes(text(part.type)))) fail("unsupported_part")
+        summary.summary = blocks.filter(p => p.type === "text").map(p => text(p.text)).filter(Boolean).join("\n\n")
+        summary.metadata = { openworkHistorySummary: reply }
         summary.model = reply.model
         summary.cost = reply.cost
         summary.tokens = reply.tokens

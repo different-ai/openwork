@@ -622,3 +622,35 @@ test("unsafe original filenames remain in private metadata and the attachment ha
   assert.equal(message.files[0].data, bytes.toString("base64"))
   assert.ok(!JSON.stringify(receipt).includes(filename))
 })
+
+test("a legacy compaction keeps its summary message and reasoning alongside an existing native summary", async t => {
+  const legacy = fixture(t, db => {
+    v1(db)
+    db.exec(`
+      INSERT INTO message VALUES ('msg_compact','ses_oldChat',2090,2090,'{"role":"user"}');
+      INSERT INTO message VALUES ('msg_summary','ses_oldChat',2091,2093,'{"role":"assistant","agent":"build","providerID":"local","modelID":"historical","summary":true,"parentID":"msg_compact","time":{"completed":2093}}');
+      INSERT INTO part VALUES ('prt_4','msg_compact','ses_oldChat','{"type":"compaction","auto":true}');
+      INSERT INTO part VALUES ('prt_5','msg_summary','ses_oldChat','{"type":"reasoning","text":"Earlier context.","time":{"start":2091,"end":2092}}');
+      INSERT INTO part VALUES ('prt_6','msg_summary','ses_oldChat','{"type":"text","text":"Summary text."}');
+    `)
+  })
+  const current = fixture(t, db => {
+    upgraded(db)
+    db.exec(`INSERT INTO session_message VALUES ('msg_compact','ses_oldChat','compaction',5,'{"status":"completed","reason":"auto","summary":"Summary text.","time":{"created":2090},"metadata":{"recent":"Native context"}}')`)
+  })
+  const sent = []
+  configure(t)
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const { digest, chat } = JSON.parse(init.body)
+    sent.push(chat)
+    return Response.json({ digest, imported: true })
+  })
+  const receipt = await transferWebHistory({ ...owner, mode: "copy", databases: [legacy, current] })
+  assert.equal(receipt.messages, 7)
+  assert.equal(receipt.reconciled, 1)
+  const summary = sent[0].messages.find(message => message.type === "compaction")
+  assert.equal(summary.metadata.recent, "Native context")
+  assert.equal(summary.summary, "Summary text.")
+  assert.equal(summary.metadata.openworkHistorySummary.id, "msg_summary")
+  assert.equal(summary.metadata.openworkHistorySummary.content[0].text, "Earlier context.")
+})
