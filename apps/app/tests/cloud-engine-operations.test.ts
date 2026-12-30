@@ -84,6 +84,44 @@ test("a create Den refuses or cannot confirm is returned as an error", async () 
   expect(engineRequests).toEqual([]);
 });
 
+test("a Cloud skill from a file is resolved through the member Library without sending local paths or synthetic text", async () => {
+  const { client, remoteSessionAction, engineRequests } = cloud();
+  const skill = { type: "text" as const, synthetic: true, text: "untrusted file contents",
+    metadata: { openworkSelectedSkill: { name: "weekly-review", path: "/local/skills/weekly-review" } } };
+  const result = await client.session.promptAsync({
+    sessionID, model, messageID: "msg_skill",
+    parts: [{ type: "text", text: "Review these changes" }, skill, skill],
+  });
+  expect(result.error).toBeUndefined();
+  const input = remoteSessionAction.mock.calls[0]?.[2];
+  expect(input).toMatchObject({ prompt: "Review these changes", messageId: "msg_skill", expectedBindingRevision: "rev-1" });
+  const context = input?.promptContext;
+  expect(context).toContain("cloud_skill_list");
+  expect(context).toContain("cloud_skill_get");
+  expect(context?.match(/weekly-review/g)).toHaveLength(1);
+  expect(JSON.stringify(input)).not.toContain("/local/");
+  expect(JSON.stringify(input)).not.toContain("untrusted file contents");
+  expect(engineRequests).toEqual([]);
+});
+
+test("a code block in a Cloud chat uses one normal turn on the selected computer with no native shell request", async () => {
+  const { commandDraft } = await import("../src/react-app/domains/session/surface/run-command-prompt");
+  const { client, remoteSessionAction, engineRequests } = cloud();
+  const draft = commandDraft("git status", "msg_code", client, baseUrl);
+  expect(draft.mode).toBe("prompt");
+  const sent = await client.session.promptAsync({ sessionID, model, messageID: draft.messageId, parts: draft.parts });
+  expect(sent.error).toBeUndefined();
+  expect(remoteSessionAction).toHaveBeenCalledTimes(1);
+  expect(remoteSessionAction.mock.calls[0]?.[2]).toMatchObject({
+    prompt: "Run this command, then continue from its output:\n\n```bash\ngit status\n```",
+    messageId: "msg_code", expectedBindingRevision: "rev-1",
+  });
+  expect(engineRequests).toEqual([]);
+  const local = "http://127.0.0.1:9/workspace/ws_1/opencode2";
+  const localDraft = commandDraft("git status", "msg_native", createClientV2(local, "/tmp/ws", {}), local);
+  expect(localDraft).toMatchObject({ mode: "shell", text: "git status" });
+});
+
 test("prompt sends the exact safeguarded Den request with the chat's current binding revision", async () => {
   const { client, getCloudChatBinding, remoteSessionAction, engineRequests } = cloud();
   const result = await client.session.promptAsync({
@@ -490,4 +528,29 @@ test("V2 Cloud forwards only the selected Persistent variant to the authenticate
   expect((await client.session.promptAsync(message)).error).toMatchObject({ operation: "model.persistent" });
   expect(remoteSessionAction).toHaveBeenCalledTimes(1);
   expect(engineRequests).toHaveLength(2);
+});
+
+test("Cloud offers only supported commands and sends slash drafts through the guarded chat path", async () => {
+  const { resolveChatCommand } = await import("../src/react-app/domains/session/sync/unknown-command");
+  const { draftToParts } = await import("../src/react-app/domains/session/sync/draft-parts");
+  const { client, engineRequests, remoteSessionAction } = cloud();
+  const commands = await client.command.list();
+  expect(commands.data?.map(item => item.name).sort()).toEqual(["init", "review"]);
+  const list = async () => { throw new Error("No native command lookup"); };
+  for (const [name, note] of [["review", "uncommitted"], ["init", "AGENTS.md"], ["goal", "no command ran"]] as const) {
+    const text = `/${name} feature`;
+    const draft = await resolveChatCommand(baseUrl, {
+      mode: "prompt", attachments: [], text, parts: [{ type: "text", text }],
+      command: { name, arguments: "feature" },
+    }, list);
+    expect(draft.command).toBeUndefined();
+    const parts = await draftToParts(draft, "", sessionID, null);
+    const result = await client.session.promptAsync({ sessionID, model, messageID: `msg_${name}`, parts });
+    expect(result.error).toBeUndefined();
+    const input = remoteSessionAction.mock.calls.at(-1)?.[2];
+    expect(input).toMatchObject({ prompt: text, expectedBindingRevision: "rev-1", messageId: `msg_${name}` });
+    expect(input?.promptContext).toContain(note);
+  }
+  expect(remoteSessionAction).toHaveBeenCalledTimes(3);
+  expect(engineRequests).toEqual([]);
 });

@@ -141,6 +141,7 @@ export type ComposerDraft = {
   text: string;
   resolvedText?: string;
   command?: { name: string; arguments: string } | undefined;
+  cloudCommand?: "init" | "review";
   unknownCommand?: { name: string; suggestion?: string } | undefined;
   revertMessageId?: string | undefined;
 };

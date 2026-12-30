@@ -23,7 +23,7 @@ import {
   composerPillPromptParts,
   parseComposerPillToken,
 } from "../surface/composer/composer-pills";
-import { unknownCommandNoteParts } from "./unknown-command";
+import { commandNoteParts } from "./unknown-command";
 import { decodeComposerMentionValue } from "../surface/composer/mention-encoding";
 
 function pastedTextPart(text: string): TextPartInput {
@@ -201,7 +201,7 @@ export async function draftToParts(
   }
 
   parts.push(...firstLineLocalFileParts(draft.resolvedText ?? draft.text, root));
-  parts.push(...unknownCommandNoteParts(draft));
+  parts.push(...commandNoteParts(draft));
 
   return parts;
 }

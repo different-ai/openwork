@@ -75,6 +75,12 @@ export function createCloudEngineOperations(input: {
       if (response.status !== 204) throw new Error(unconfirmed)
     },
 
+    librarySkillContext: names => [
+      "The user selected the following skills by name. Use cloud_skill_list to find each exact match in their Library.",
+      "For a unique match use cloud_skill_get with its capability ID. Follow the normal approval rules.",
+      "If a skill is missing, ambiguous or unavailable, explain this and ask the user to choose a Library skill. Do not read local paths or substitute a different skill.",
+      JSON.stringify(names),
+    ].join("\n"),
     async create({ title, signal }) {
       assertActive()
       const sessionId = `ses_${crypto.randomUUID().replaceAll("-", "")}`

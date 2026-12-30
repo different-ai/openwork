@@ -1,5 +1,7 @@
 import type { TextPartInput } from "@opencode-ai/sdk/v2/client";
 import fuzzysort from "fuzzysort";
+import { cloudChatCommands } from "@/app/lib/cloud-chat-commands";
+import { isCloudEngineBaseUrl } from "@/app/lib/opencode-v2-adapter";
 import type { ComposerDraft } from "@/app/types";
 
 const COMMAND_LIST_TIMEOUT_MS = 4_000;
@@ -56,7 +58,21 @@ export async function resolveDraftCommand(
   return { ...draft, command: undefined, unknownCommand: { name, suggestion: closestCommandName(name, commands) } };
 }
 
-export function unknownCommandNoteParts(draft: ComposerDraft): Array<TextPartInput & { synthetic: true }> {
+export async function resolveChatCommand(
+  baseUrl: string,
+  draft: ComposerDraft,
+  listCommands: () => Promise<NamedCommand[]>,
+): Promise<ComposerDraft> {
+  if (!draft.command || !isCloudEngineBaseUrl(baseUrl)) return resolveDraftCommand(draft, listCommands);
+  const name = draft.command.name;
+  const command = cloudChatCommands.find(item => item.name === name);
+  if (command) return { ...draft, command: undefined, cloudCommand: command.name };
+  return resolveDraftCommand(draft, async () => [...cloudChatCommands]);
+}
+
+export function commandNoteParts(draft: ComposerDraft): Array<TextPartInput & { synthetic: true }> {
+  const command = draft.cloudCommand && cloudChatCommands.find(item => item.name === draft.cloudCommand);
+  if (command) return [{ type: "text", synthetic: true, text: command.instruction }];
   const unknown = draft.unknownCommand;
   if (!unknown) return [];
   const suggestion = unknown.suggestion ? ` The closest available name is /${unknown.suggestion}.` : "";

@@ -39,7 +39,7 @@ import { hasComposerAutoSend } from "../surface/composer-auto-send";
 import { getSessionModelSelection, useSessionModelStore } from "../surface/session-model-store";
 import { restoreSessionModel } from "../surface/use-restore-session-model";
 import { draftToParts } from "./draft-parts";
-import { resolveDraftCommand } from "./unknown-command";
+import { resolveChatCommand } from "./unknown-command";
 import { buildOpenworkSessionSystemContext } from "./env-context";
 import {
   clearQueuedSendContext,
@@ -442,7 +442,7 @@ async function attemptDrain(sessionId: string) {
       const createEngineClient = isOpencodeV2BaseUrl(context.opencodeBaseUrl) ? createClientV2 : createClient;
       const directory = context.workspaceRoot || undefined;
       const client = createEngineClient(context.opencodeBaseUrl, directory, { token: context.openworkToken, mode: "openwork" }, transport);
-      draft = { ...await resolveDraftCommand(draft, () => listCommands(client, directory)), messageId: draft.messageId };
+      draft = { ...await resolveChatCommand(context.opencodeBaseUrl, draft, () => listCommands(client, directory)), messageId: draft.messageId };
     }
     const send = () => performQueuedDraftSend(sendContext, sessionId, draft, generation, transport, Boolean(nextItem.steer));
     const outcome = await (async () => {
