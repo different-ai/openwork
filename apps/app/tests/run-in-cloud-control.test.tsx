@@ -26,6 +26,9 @@ test("new chats prefer an available choice within one account and otherwise use 
   const scope = "cloud:member:org";
   const cache = new QueryClient();
   try {
+    const extension = { ...cloud, id: cloud.id + "_ext" };
+    expect(newChatComputer([extension], scope)).toBeUndefined();
+    expect(newChatComputer([extension, cloud], scope)).toBe(cloud);
     expect(newChatComputer([tower, vm], scope)).toBeUndefined();
     expect(newChatComputer([tower, vm, cloud, managed], scope)).toBe(managed);
     const client = { listCloudChatComputers: async () => ({ computers: [tower, vm, cloud] }) };
