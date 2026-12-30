@@ -223,6 +223,26 @@ function edit(label: string) {
   };
 }
 
+test("member access and installed pins keep refreshing only while the recorder is active", async () => {
+  const state = server();
+  await show();
+  const background = () => ["module-member-access", "installed-extensions"].map(key => {
+    const match = cache.getQueryCache().find({ queryKey: ["den", key], exact: false });
+    if (!match) throw new Error("Missing query: " + key);
+    return Reflect.get(match.options, "refetchIntervalInBackground") === true;
+  });
+  expect(background()).toEqual([false, false]);
+  const recording = ui?.props(pin.id, "recorder");
+  await act(async () => recording?.reportRecording(true));
+  expect(background()).toEqual([true, true]);
+  await act(async () => recording?.reportRecording(false));
+  expect(background()).toEqual([false, false]);
+  await act(async () => recording?.reportRecording(true));
+  state.catalog = [];
+  await refresh("installed-extensions");
+  expect(background()).toEqual([false, false]);
+});
+
 test("withdrawing a sibling preserves the focused page, its original RPC and recording", async () => {
   const state = server();
   await addNotes(state);

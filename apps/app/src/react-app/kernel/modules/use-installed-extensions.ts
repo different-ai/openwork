@@ -1,3 +1,4 @@
+import { useRecordingActivity } from "./recording-activity";
 import { useMemo, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ExtensionPin } from "@openwork/types/extensions";
@@ -161,7 +162,9 @@ export function useInstalledExtensions(connection: ExtensionConnection | undefin
   const cache = useQueryClient();
   const queryKey = useMemo(() => ["den", "installed-extensions", session], [session]);
   const retired = useMemo(() => new Set<string>(), [queryKey]);
+  const recording = useRecordingActivity();
   const catalog = useQuery<Installations>({
+    refetchIntervalInBackground: recording,
     queryKey, enabled: !!connection && !!session, retry: false, gcTime: 0,
     staleTime: ({ state }) => idle(state.data) ? 90_000 : ttl,
     refetchOnWindowFocus: "always",

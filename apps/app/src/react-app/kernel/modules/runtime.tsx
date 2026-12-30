@@ -1,3 +1,4 @@
+import { useRecordingActivity } from "./recording-activity";
 import { createContext, use, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { moduleRun, moduleView, type ModuleView } from "@openwork/types/modules";
@@ -119,7 +120,9 @@ export function ModuleProvider({ children, enabled, preview }: {
   }, [verified, principal, baseUrl, apiBaseUrl, authToken, activeOrgId]);
   const sessionCurrent = useSyncExternalStore(subscribeModuleSession, () => scope?.isCurrent() === true, () => false);
   useOrgFeatureInvalidation(FEATURE_QUERY);
+  const recording = useRecordingActivity();
   const access = useQuery({
+    refetchIntervalInBackground: recording,
     queryKey: scope?.featureKey ?? FEATURE_QUERY,
     enabled: sessionCurrent,
     queryFn: async ({ signal }) => {
