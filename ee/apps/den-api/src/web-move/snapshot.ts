@@ -48,13 +48,25 @@ if (backup) {
   if (backup !== hash(JSON.stringify(files))) throw Error("changed")
   const base = join(volume, "web-history-backups")
   if (!fs.statSync(volume).isDirectory() || fs.realpathSync(volume) !== volume) throw Error("missing_volume")
-  for (const dir of [base, join(base, backup)]) {
+  function directory(dir) {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { mode: 0o700 })
-    if (fs.realpathSync(dir) !== dir) throw Error("invalid_directory")
+    if (fs.realpathSync(dir) !== dir || !fs.lstatSync(dir).isDirectory()) throw Error("invalid_directory")
+    return dir
   }
+  directory(base)
+  const first = directory(join(base, backup))
+  const partial = files.some(file => {
+    const stat = fs.lstatSync(join(first, file.name), { throwIfNoEntry: false })
+    return stat?.isFile() && stat.size === 0
+  })
+  const destination = partial ? directory(join(first, "retry")) : first
   for (const file of files) {
-    const target = join(base, backup, file.name)
-    if (!fs.existsSync(target)) fs.copyFileSync(file.path, target, fs.constants.COPYFILE_EXCL)
+    const target = join(destination, file.name)
+    if (!fs.existsSync(target)) {
+      const bytes = fs.readFileSync(file.path)
+      if (hash(bytes) !== file.sha) throw Error("changed")
+      fs.writeFileSync(target, bytes, { flag: "wx", mode: 0o600 })
+    }
     if (!fs.lstatSync(target).isFile() || hash(fs.readFileSync(target)) !== file.sha) throw Error("backup_mismatch")
   }
 }
