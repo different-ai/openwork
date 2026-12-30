@@ -199,7 +199,7 @@ export function taskRunErrorAnalytics(error: unknown, presentation: OpencodeSess
   const typeReason = provider_error_type && hasProviderTypeReason(provider_error_type)
     ? providerTypeReasons[provider_error_type] : null;
   const status = fields.status ?? Number(/\bHTTP (\d{3})\b/i.exec(fields.message ?? "")?.[1]);
-  const byStatus = presentation.kind === "generic" ? genericStatusReasons[status] : undefined;
+  const byStatus = presentation.kind === "generic" || presentation.kind === "model-unavailable" ? genericStatusReasons[status] : undefined;
   const namesModel = Boolean(byStatus?.model) && MESSAGE_NAMES_MISSING_MODEL.test([fields.message, fields.responseBody].filter(Boolean).join("\n"));
   const [reason, reason_source]: [ManagedReason, ReasonSource] = hasModelsLimit || wall?.state === "limit" ? ["allowance_exhausted", "openwork_limit"]
     : wall && !(error_code && Object.hasOwn(upstreamCodes, error_code)) ? ["auto_access_wall", "access_wall"]
@@ -208,9 +208,9 @@ export function taskRunErrorAnalytics(error: unknown, presentation: OpencodeSess
     : error_code ? [normalizedCodes[error_code], "error_code"]
     : presentation.kind === "provider-payment-required" ? [reasonsByKind[presentation.kind], "http_status"]
     : status === 504 && presentation.kind === "provider-unavailable" ? ["provider_timeout", "http_status"]
+    : byStatus && namesModel && byStatus.model ? [byStatus.model, "http_status_and_message"]
     : presentation.kind !== "generic" ? [reasonsByKind[presentation.kind], "error_kind"]
     : typeReason ? [typeReason, "provider_error_type"]
-    : byStatus && namesModel && byStatus.model ? [byStatus.model, "http_status_and_message"]
     : byStatus ? [byStatus.reason, "http_status"]
     : ["unknown", "none"];
   const responsible = hasModelsLimit || (wall && reason === "allowance_exhausted") ? "openwork"
@@ -303,6 +303,8 @@ function sessionErrorKind(
   }
   if (name === "MessageAbortedError") return "aborted";
   if (name === "TimeoutError" || code === "ETIMEDOUT" || /aborted due to timeout/i.test(searchable)) return "provider-timeout";
+  if (name === "APIError" && (status === 404 || status === 410)
+    && MESSAGE_NAMES_MISSING_MODEL.test([message, responseBody, code].filter(Boolean).join("\n"))) return "model-unavailable";
   if (name === "APIError" && status === 200) {
     if (/^No (?:output|content) generated\b/i.test(message ?? "")) return "provider-incomplete";
     if (/^(?:JSON parsing failed|Invalid JSON response|Failed to parse JSON)\b/i.test(message ?? "")) return "output-invalid";
