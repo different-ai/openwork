@@ -29,7 +29,7 @@ import { sandboxCurrentStepText, sandboxEffectiveMode, sandboxPillView } from "@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
-import { blockFirstSubmit, featureAnalytics } from "@/app/lib/analytics";
+import { blockFirstSubmit, captureTaskRetry, featureAnalytics, rememberFailedTurn } from "@/app/lib/analytics";
 import { firstSubmitErrorDetail, firstSubmitErrorReason } from "../sync/first-submit-error";
 import { taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption, type TrackedTaskTurn } from "../sync/task-turn-analytics";
 import type { TaskTurnOrigin } from "@openwork/product-analytics";
@@ -1674,7 +1674,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     nextDraft: ComposerDraft,
     itemId: string,
     onPrepared?: (text?: string) => void,
-    options: { consumeQueuedItem?: boolean; agent?: string | null; dismissQuestions?: boolean; steer?: boolean; queue?: boolean; delivery?: DurablePrompt; captureRetry?: (error: SessionErrorCardError) => DirectSessionRetry | undefined; onUnknownCommand?: () => void } = {},
+    options: { consumeQueuedItem?: boolean; agent?: string | null; dismissQuestions?: boolean; steer?: boolean; queue?: boolean; delivery?: DurablePrompt; retryFrom?: { source: object; kind: "draft" | "resume" }; captureRetry?: (error: SessionErrorCardError) => DirectSessionRetry | undefined; onUnknownCommand?: () => void } = {},
   ): Promise<CloudMcpSubmissionResult | AutoAccessBlock | { outcome: "unknown" }> => {
     const client = props.client;
     const agent = options.agent !== undefined ? options.agent : getSessionAgentSelection(props.sessionId, props.selectedAgent);
@@ -1743,7 +1743,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       const submit = async () => {
         if (getQueuedSendGeneration(props.sessionId) !== generation) return { outcome: "cancelled" as const, reason: "context_changed" as const };
         return props.onSendDraft({ ...nextDraft, messageId }, props.sessionId, onPrepared, agent,
-          origin, (tracked) => { turn = tracked; }, delivery);
+          origin, (tracked) => {
+            turn = tracked;
+            if (options.retryFrom) captureTaskRetry(options.retryFrom.source, tracked.turnId, options.retryFrom.kind);
+          }, delivery);
       };
       const directory = props.workspaceRoot.trim() || undefined;
       const submitWithoutInterrupt = () => submitAfterInterruption(props.opencodeBaseUrl, props.sessionId, submit, messageId);
@@ -1853,6 +1856,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       turn ??= trackTaskTurn({ baseUrl: props.opencodeBaseUrl, sessionId: props.sessionId, origin,
         draft: { ...nextDraft, messageId }, model: sessionModel.selectedModel,
         textLength: (nextDraft.resolvedText ?? nextDraft.text).trim().length });
+      if (parsed.retry) rememberFailedTurn(parsed.retry, turn.turnId);
       turn.reject(nextError, parsed.kind === "model-not-found" ? "model-unavailable" : parsed.presentation?.kind, sessionModel.selectedModel);
       setError(parsed);
       useSessionActivityStore.getState().setError(props.workspaceId, props.sessionId, parsed.message);
@@ -2018,6 +2022,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (sentAttachments.length) setAttachmentsUploading(true);
     try {
       const result = await sendDraft(nextDraft, nextDraft.messageId, markPrepared, { dismissQuestions, steer, queue, delivery, captureRetry: restore,
+        retryFrom: retry && { source: retry, kind: "draft" },
         onUnknownCommand: () => { sentAsCommand = false; } });
       if ((result.outcome === "sent" || result.outcome === "accepted")
         && !isDesktopRuntime() && window.matchMedia("(max-width: 1023px)").matches
@@ -2961,7 +2966,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   const resumeGuardRef = useRef(createSingleFlight());
   const [resuming, setResuming] = useState(false);
-  const handleResumeInterrupted = useCallback(async (recoveryPrompt: string, confirmedRejection?: ProviderRejection) => {
+  const handleResumeInterrupted = useCallback(async (recoveryPrompt: string, confirmedRejection?: ProviderRejection, retrySource?: object) => {
     if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
     if (warnBeforeResend({ kind: "resume", prompt: recoveryPrompt, rejection: confirmedRejection })) return;
     await resumeGuardRef.current.run(async () => {
@@ -2977,6 +2982,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           attachments: [],
           text: recoveryPrompt,
         }, messageID, undefined, {
+          retryFrom: retrySource && { source: retrySource, kind: "resume" },
           captureRetry: (failure) => failure.presentation?.recoveryPrompt === null ? undefined : { kind: "resume", prompt: recoveryPrompt },
         });
       } catch {
@@ -2993,11 +2999,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     && queuedDrainState.phase.kind !== "admission_unknown";
   const retryDirect = canRetryFailedTurn && (retryOwner === "direct" || retryOwner === "gateway-direct") && directRetry
     ? directRetry.kind === "draft" ? () => { void handleSend(undefined, false, directRetry); }
-      : () => { void handleResumeInterrupted(directRetry.prompt, directRetry.rejection); }
+      : () => { void handleResumeInterrupted(directRetry.prompt, directRetry.rejection, directRetry); }
     : undefined;
   const gatewayPrompt = usageError?.presentation?.recoveryPrompt;
   const retryGatewayError = retryOwner === "gateway-direct" ? retryDirect
-    : canRetryFailedTurn && retryOwner === "gateway-transcript" && gatewayPrompt ? () => { void handleResumeInterrupted(gatewayPrompt); } : undefined;
+    : canRetryFailedTurn && retryOwner === "gateway-transcript" && gatewayPrompt ? () => { void handleResumeInterrupted(gatewayPrompt, undefined, usageError?.message); } : undefined;
 
   const runCommandGuardRef = useRef(createSingleFlight());
   const handleRunCommand = useCallback((command: string) => {
@@ -3482,7 +3488,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       onOpenRemoteTask={props.onOpenRemoteTask ? openRemoteTask : undefined}
                       onStopSubagentSession={archived || childReadOnly ? undefined : stopSubagent}
                       composerSubagentToolCallIds={subagentTrackerToolCallIds}
-                      onResumeInterrupted={canRetryFailedTurn && retryOwner === "transcript" ? handleResumeInterrupted : undefined}
+                      onResumeInterrupted={canRetryFailedTurn && retryOwner === "transcript" ? (prompt) => handleResumeInterrupted(prompt, undefined, usageError?.message) : undefined}
                       onRunCommand={!childReadOnly && !archived && archiveStateKnown && !archiveHeld ? handleRunCommand : undefined}
                       onOpenLibraryDetail={props.onOpenLibraryDetail}
                       onMcpReconnect={handleMcpReconnect}
