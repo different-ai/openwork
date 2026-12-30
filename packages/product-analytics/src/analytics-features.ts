@@ -37,13 +37,14 @@ const automationFailureDetails = [
   "context_overflow", "output_limit", "invalid_output",
   "interrupted", "no_reply", "waiting_permission", "waiting_question", "still_working", "status_unread", "unknown",
 ] as const;
-const automationDeliveryFailures = ["rejected", "unreachable"] as const;
+const automationDeliveryFailures = ["rejected", "unreachable", "conflict", "lease_lost"] as const;
 type AutomationFailureCategory = typeof automationFailureCategories[number];
 type AutomationRunDiagnostics = {
   stage?: typeof automationFailureStages[number];
   detail?: typeof automationFailureDetails[number];
   suspended?: boolean;
   deliveryFailure?: typeof automationDeliveryFailures[number];
+  eventFailure?: typeof automationDeliveryFailures[number];
 };
 
 export function createFeatureAnalytics(capture: Capture) {
@@ -67,6 +68,7 @@ export function createFeatureAnalytics(capture: Capture) {
       ...(diagnostics.suspended === undefined ? {} : { run_suspended: diagnostics.suspended }),
       ...(delivered === undefined ? {} : { completion_acknowledged: delivered }),
       ...(diagnostics.deliveryFailure ? { completion_failure: diagnostics.deliveryFailure } : {}),
+      ...(diagnostics.eventFailure ? { event_delivery_failure: diagnostics.eventFailure } : {}),
     }),
     artifactCreated: () => capture("artifact_created", {}),
     artifactOpened: () => capture("artifact_opened", {}),
@@ -102,6 +104,7 @@ export function recordDesktopAutomationLifecycle(analytics: FeatureAnalytics, ev
         detail: "failureDetail" in event ? automationFailureDetails.find(candidate => candidate === event.failureDetail) : undefined,
         suspended: "suspended" in event && typeof event.suspended === "boolean" ? event.suspended : undefined,
         deliveryFailure: "deliveryFailure" in event ? automationDeliveryFailures.find(candidate => candidate === event.deliveryFailure) : undefined,
+        eventFailure: "eventFailure" in event ? automationDeliveryFailures.find(candidate => candidate === event.eventFailure) : undefined,
       });
   }
 }
