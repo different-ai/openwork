@@ -29,12 +29,17 @@ export function providerCredentialScope(baseUrl: string): string {
   } catch { return "unresolved"; }
 }
 
-type ModelDenial = { modelId: string; observedAt: number };
+type ModelDenial = {
+  modelId: string;
+  observedAt: number;
+  kind: "provider-access-denied" | "provider-payment-required" | "model-unavailable";
+};
+const warningDuration = 5 * 60_000;
 type ProviderRejection = ModelDenial | z.infer<typeof entrySchema>;
 
 type CredentialHealthState = {
-  modelDenials: Record<string, ModelDenial>;
-  denyModel: (workspaceId: string, providerId: string, modelId: string, startedAt: number) => void;
+  modelDenials: Record<string, ModelDenial[]>;
+  denyModel: (workspaceId: string, providerId: string, modelId: string, startedAt: number, kind?: ModelDenial["kind"]) => void;
   entries: Record<string, z.infer<typeof entrySchema>>;
   revisions: Record<string, number>;
   configurations: Record<string, string>;
@@ -87,20 +92,24 @@ export const useProviderCredentialHealth = create<CredentialHealthState>()(persi
     }
     return { modelDenials, entries, revisions };
   }),
-  denyModel: (workspaceId, providerId, modelId, startedAt) => set((state) => {
+  denyModel: (workspaceId, providerId, modelId, startedAt, kind = "provider-access-denied") => set((state) => {
     const key = credentialHealthKey(workspaceId, providerId);
     if ((state.revisions[key] ?? 0) >= startedAt) return state;
-    return { modelDenials: { ...state.modelDenials, [key]: { modelId, observedAt: Date.now() } } };
+    const observedAt = Date.now();
+    const others = (state.modelDenials[key] ?? []).filter(item =>
+      item.modelId !== modelId && observedAt - item.observedAt < warningDuration
+    );
+    return { modelDenials: { ...state.modelDenials, [key]: [...others, { modelId, observedAt, kind }] } };
   }),
   observe: (workspaceId, providerId, status, startedAt, observedAt = Date.now(), modelId) => set((state) => {
     const key = credentialHealthKey(workspaceId, providerId);
     const revision = state.revisions[key] ?? 0;
     if (revision >= startedAt) return state;
     let modelDenials = state.modelDenials;
-    const denial = modelDenials[key];
-    if (status === "verified" && denial && denial.modelId === modelId && observedAt >= denial.observedAt) {
-      modelDenials = { ...modelDenials };
-      delete modelDenials[key];
+    const denials = modelDenials[key];
+    if (status === "verified" && denials && modelId) {
+      const remaining = denials.filter(item => item.modelId !== modelId || observedAt < item.observedAt);
+      if (remaining.length !== denials.length) modelDenials = { ...modelDenials, [key]: remaining };
     }
     const current = state.entries[key];
     if (current && (current.observedAt > observedAt || (current.observedAt === observedAt && current.status === status))) {
@@ -133,9 +142,8 @@ export function recentProviderRejection(workspaceId: string, providerId: string,
   const key = credentialHealthKey(workspaceId, providerId);
   const { entries, modelDenials } = useProviderCredentialHealth.getState();
   const entry = entries[key];
-  const denial = modelDenials[key];
   const now = Date.now();
-  const recent = (at: number) => at > 0 && at <= now && now - at < 5 * 60_000;
+  const recent = (at: number) => at > 0 && at <= now && now - at < warningDuration;
   if (entry?.status === "rejected" && recent(entry.observedAt)) return entry;
-  if (denial?.modelId === modelId && recent(denial.observedAt)) return denial;
+  return modelDenials[key]?.find(item => item.modelId === modelId && recent(item.observedAt));
 }
