@@ -12,7 +12,7 @@ const chat = {
   messages: [{ id: "msg_original", type: "user", text: "Hello", time: { created: 15 } }],
 }
 
-function fixture({ changedBeforeRestore = false, writes = 1 } = {}) {
+function fixture({ changedBeforeRestore = false, writes = 1, redirect = false } = {}) {
   const kv = new Map()
   const sessions = new Map()
   const storage = {
@@ -45,7 +45,9 @@ function fixture({ changedBeforeRestore = false, writes = 1 } = {}) {
   const conversations = createConversationStore(storage, owner)
   const host = {
     async fetch(request) {
+      assert.equal(request.redirect, "manual")
       const path = new URL(request.url).pathname
+      if (redirect) return Response.redirect("https://elsewhere.invalid", 307)
       if (path === "/api/experimental/session/import") {
         const { info, messages, location } = await request.json()
         if (sessions.has(info.id)) return new Response(null, { status: 409 })
@@ -150,4 +152,11 @@ test("chronology restoration checks the matched row despite index writes and ref
   assert.equal((await changed.send(copy)).status, 409)
   assert.equal(await changed.conversations.find(sessionId), null)
   assert.equal(changed.sessions.get(sessionId).info.time.updated, 12346)
+})
+
+test("the native import refuses redirects before reserving a new chat", async () => {
+  const { send, sessions, kv } = fixture({ redirect: true })
+  await assert.rejects(send(copy), /Could not read or write a native chat/)
+  assert.equal(sessions.size, 0)
+  assert.equal(kv.size, 0)
 })
