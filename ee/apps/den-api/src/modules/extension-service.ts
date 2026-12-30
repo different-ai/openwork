@@ -1,7 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import {
-  actionFor, describeBackend, remoteBackend, reviewInstallation, validated, type Call,
+  actionFor, describeBackend, remoteBackend, reviewInstallation, validated, type Call, type WorkspaceView,
 } from "@openwork/module-host/backend"
 import {
   extensionManifest, verifyExtensionRelease, type ExtensionInvocation, type ExtensionManifest,
@@ -12,6 +12,15 @@ import { z } from "zod"
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_:-]{0,95}$/)
 const origin = z.string().max(2048).refine(value =>
   value.startsWith("https://") || /^http:\/\/(?:127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(value))
+const workspacePolicy = z.strictObject({
+  name: identifier,
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  collection: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/),
+  actions: z.array(z.enum(["read", "create", "update"])).min(1).max(3),
+  write: z.boolean().default(false),
+}).refine(rule => new Set(rule.actions).size === rule.actions.length &&
+  (!rule.actions.includes("update") || rule.actions.includes("read")))
+export type WorkspacePolicy = z.infer<typeof workspacePolicy>
 const bindings = z.array(z.strictObject({
   organizationId: identifier,
   extensionId: extensionManifest.shape.id,
@@ -23,6 +32,7 @@ const bindings = z.array(z.strictObject({
   reads: z.array(z.string().min(1).max(64)).max(128).default([]),
   permissions: extensionManifest.shape.permissions,
   requiredPermissions: extensionManifest.shape.requiredPermissions,
+  workspaces: z.array(workspacePolicy).max(128).default([]),
   publication: z.strictObject({
     digest: z.string().regex(/^[a-f0-9]{64}$/),
     consumers: z.array(z.strictObject({
@@ -41,6 +51,9 @@ type Invocation = {
   signal: AbortSignal
   recheck: () => Promise<boolean>
   reserve: () => Promise<void>
+  openWorkspace?: (id: string, policy: WorkspacePolicy, signal: AbortSignal) => Promise<{
+    snapshot: WorkspaceView; commit: (mutation: unknown) => Promise<void>
+  }>
 }
 
 function deny(): never {
@@ -101,8 +114,15 @@ function authorize(configured: ReturnType<typeof operatorPolicy>, release: Exten
     reads: selected.reads,
   })
   const names = new Set(selected.functions)
-  const required = Object.keys(review.policy.resources)
   const exposed = review.descriptor.functions.filter(fn => names.has(fn.name))
+  const required = Object.keys(review.policy.resources)
+  if (new Set(selected.workspaces.map(rule => rule.name)).size !== selected.workspaces.length) deny()
+  for (const rule of selected.workspaces) {
+    const fn = exposed.find(item => item.name === rule.name)
+    if (!fn || fn.tool || !release.workspacePermissions?.includes("workspace.read") ||
+      (rule.actions.some(action => action !== "read") && !release.workspacePermissions.includes("workspace.write")) ||
+      (rule.write && selected.reads.includes(rule.name)) || release.backend?.provides?.functions?.includes(rule.name)) deny()
+  }
   if (review.descriptor.id !== release.id || selected.descriptorDigest !== review.descriptorDigest ||
     names.size !== selected.functions.length || exposed.length !== names.size ||
     selected.reads.some(key => !names.has(key)) ||
@@ -169,10 +189,25 @@ export function extensionServices(file: string | undefined) {
       await options.reserve()
       await current()
     }
-    const result = await auth.service.invoke(request, { signal })
+    const policy = auth.selected.workspaces.find(rule => rule.name === fn.name)
+    async function open(rule: WorkspacePolicy) {
+      const id = z.uuidv4().safeParse(data.workspaceId)
+      if (!options.openWorkspace || rule.digest !== pin.digest || !id.success) return deny()
+      return options.openWorkspace(id.data, rule, signal)
+    }
+    const room = policy ? await open(policy) : undefined
+    if (room) await current()
+    const { result, mutation } = room
+      ? await auth.service.invokeWorkspace(request, room.snapshot, { signal })
+      : { result: await auth.service.invoke(request, { signal }), mutation: undefined }
     await current()
     const checked = validated(fn.output, result, true)
-    if (JSON.stringify(checked).includes(auth.selected.token)) deny()
+    if (JSON.stringify([checked, mutation]).includes(auth.selected.token)) deny()
+    if (mutation !== undefined && !policy?.write) deny()
+    if (room) {
+      await room.commit(mutation)
+      await current()
+    }
     return checked
   }
 

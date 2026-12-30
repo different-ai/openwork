@@ -101,6 +101,13 @@ function backend(origin, send, token, timeoutMs = 30_000) {
     channel: (call, { signal } = {}) => exchange("/v1/channel", call, signal, call.operation.op === "next"),
     machine: (call, { signal } = {}) => exchange("/v1/machine", call, signal, call.operation.op === "file"),
     describe: ({ signal } = {}) => exchange("/v1/describe", undefined, signal),
+    async invokeWorkspace(call, workspace, { signal } = {}) {
+      check(id.safeParse(call.requestId).success, "invalid", "Supply a valid OpenWork request ID.", 400)
+      const body = await exchange("/v1/invoke", { ...call, workspace }, signal)
+      if (body.requestId !== call.requestId || !Object.hasOwn(body, "result") ||
+        Object.keys(body).some(key => !["requestId", "result", "mutation"].includes(key))) throw failed()
+      return { result: body.result, mutation: body.mutation }
+    },
     async invoke(call, { signal } = {}) {
       const requestId = call?.requestId
       check(id.safeParse(requestId).success, "invalid", "Supply a request ID.", 400)

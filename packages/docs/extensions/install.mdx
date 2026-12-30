@@ -212,3 +212,35 @@ node "$cli" extensions remove team-home --org "$org" --approve "$approved"
 ```
 
 Removal requires the currently installed digest. If the installation changed, review the current release again. Den stores up to 32 active installations per organization. This alpha excludes hot swapping, marketplace distribution and managed provisioning of extension workers.
+
+## Use an existing workspace from a provider
+
+A function on a [Node provider](/extensions/live-services) can work as the signed-in person. The client passes `workspaceId` (a UUID string in the function's input schema). The operator adds `workspaces` to that extension's server binding. Pin the **release** digest here, not the descriptor digest. Keep the normal descriptor check too.
+
+```json
+{
+  "workspaces": [{
+    "name": "addNote",
+    "digest": "REPLACE_WITH_RELEASE_SHA256",
+    "collection": "notes",
+    "actions": ["create"],
+    "write": true
+  }]
+}
+```
+
+Declare `workspace.read` and, for create or update, `workspace.write` in the client manifest. A workspace function must be private to its installation, not an agent tool or a published function. Do not list writers in `reads`.
+
+```ts
+import { workspace } from "@openwork/module-host/server"
+
+// Inside createProvider's functions map; context.workspace works too.
+async function addNote({ workspaceId, text }: { workspaceId: string; text: string }) {
+  const room = workspace.open(workspaceId)
+  return room.collection("notes").create({ text })
+}
+```
+
+Den checks every listed action before dispatch and again before accepting the result. `room.can(["data", "notes"], "create")` reports the approved collection scope. Leave `write` false (the default) to verify access without authorizing a write. Only `read` sends visible top-level records to the provider. Add it for `list()` or `update(row, data)`. Choose a provider trusted to receive that data. There is no access to other collections, sharing controls, nested records, or the person's login token.
+
+One create or update can be staged per call. Its returned ID is not a receipt: wait for the client RPC to succeed. A changed snapshot, stale revision or revoked access can reject the write. On an uncertain result inspect the workspace before trying again. A provider cannot retain the binding for later jobs. Long-running clients need fresh calls to check access; this is not a subscription or a background credential.
