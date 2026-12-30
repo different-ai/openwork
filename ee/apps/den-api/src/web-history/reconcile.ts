@@ -5,7 +5,7 @@ import { decode, fail, object } from "./error.js"
 import type { ReadChat } from "./source.js"
 
 type Message = WebHistoryChat["messages"][number]
-type Snapshot = { read: ReadChat; parent?: string }
+type Snapshot = { read: ReadChat; parent?: string; hasSummary: boolean }
 type Versions = { legacy?: Snapshot; current?: Snapshot; supplemental?: Snapshot }
 
 function projected(message: Message) {
@@ -15,6 +15,9 @@ function projected(message: Message) {
     model.variant ??= "default"
     delete object(value.time).completed
     delete value.snapshot
+  }
+  if (message.type === "compaction" && message.status === "completed") {
+    return { id: message.id, type: message.type, time: message.time, reason: message.reason, status: message.status, summary: message.summary }
   }
   return value
 }
@@ -78,6 +81,25 @@ function branch(read: ReadChat, sessions: Map<string, string>, messages: Map<str
   }
 }
 
+function withSummaries(primary: ReadChat, legacy?: Snapshot): ReadChat {
+  if (!legacy?.hasSummary) return primary
+  return () => {
+    const result = primary()
+    const current = new Map(result.chat.messages.map(message => [message.id, message]))
+    for (const message of legacy.read().chat.messages) {
+      if (message.type !== "compaction" || !message.metadata) continue
+      const target = current.get(message.id)
+      const detail = object(message.metadata).openworkHistorySummary
+      if (!detail) continue
+      if (target?.type !== "compaction") fail("source_conflict")
+      const metadata = object(target.metadata ?? {})
+      if (metadata.openworkHistorySummary && !isDeepStrictEqual(metadata.openworkHistorySummary, detail)) fail("source_conflict")
+      target.metadata = { ...metadata, openworkHistorySummary: detail }
+    }
+    return result
+  }
+}
+
 function withSwitches(primary: ReadChat, supplemental?: Snapshot): ReadChat {
   if (!supplemental) return primary
   return () => {
@@ -113,7 +135,7 @@ export function reconcile(readers: ReadChat[], owner: string, preserve: boolean)
     const key = supplemental ? "supplemental" : v2 ? "current" : "legacy"
     const seen = group[key]
     if (seen && !isDeepStrictEqual(seen.read().chat, chat)) fail("source_conflict")
-    group[key] = { read, parent: chat.parentID }
+    group[key] = { read, parent: chat.parentID, hasSummary: chat.messages.some(m => m.type === "compaction") }
     groups.set(chat.id, group)
   }
   const divergent = new Set<string>()
@@ -132,7 +154,10 @@ export function reconcile(readers: ReadChat[], owner: string, preserve: boolean)
   const selected: ReadChat[] = []
   let reconciled = 0
   for (const [id, { legacy, current, supplemental }] of groups) {
-    if (current) selected.push(withSwitches(current.read, supplemental))
+    if (current) {
+      const copy = withSummaries(current.read, sessions.has(id) ? undefined : legacy)
+      selected.push(withSwitches(copy, supplemental))
+    }
     if (!legacy && !current) fail("orphan_message")
     if (!legacy) continue
     if (current && !sessions.has(id)) reconciled++
