@@ -522,12 +522,13 @@ type DesktopRunnerState = {
 }
 
 export type RemoteSessionExecuteDeps = {
+  chatAndProjectsEnabled?: (scope: CallerScope) => Promise<boolean>
   cloudChatsEnabled?: (scope: CallerScope) => Promise<boolean>
   getOpenWorkWebAccess: OpenWorkWebRuntimeAccessResolver
   resolveRuntime: (scope: { organizationId: DenTypeId<"organization">; userId: string; provisionIfMissing?: boolean; readyBudgetMs?: number }) => Promise<RemoteSessionRuntimeResult>
   createClient: (runtime: RemoteSessionRuntime) => RemoteSessionThreadClient
   sendCloudChatTurn?: (
-    scope: Pick<RemoteSessionExecuteInput, "organizationId" | "userId" | "signal">,
+    scope: Pick<RemoteSessionExecuteInput, "organizationId" | "userId" | "signal" | "chatAndProjects">,
     body: z.infer<typeof cloudChatSendBodySchema>,
   ) => Promise<Response>
   commandStore: RemoteSessionCommandStore
@@ -811,6 +812,7 @@ function defaultSessionAccess(scope: { organizationId: DenTypeId<"organization">
 }
 
 export const DEFAULT_REMOTE_SESSION_DEPS: RemoteSessionExecuteDeps = {
+  chatAndProjectsEnabled: ({ organizationId, userId }) => organizationFeatureEnabled(organizationId, "chatAndProjects", { userId }),
   cloudChatsEnabled: ({ organizationId, userId }) => organizationFeatureEnabled(organizationId, "cloudChats", { userId }),
   getOpenWorkWebAccess: getOpenWorkWebRuntimeAccess,
   resolveRuntime: defaultResolveRuntime,
@@ -1190,6 +1192,7 @@ export type RemoteSessionExecuteInput = {
   hasWriteScope: boolean
   body: unknown
   cloudOnly?: boolean
+  chatAndProjects?: boolean
   headlessRunTokenId?: string | null
   originSessionId?: string | null
   originWorkspaceId?: string | null
@@ -1534,7 +1537,8 @@ async function sendCloudChatTurn(input: RemoteSessionExecuteInput, body: unknown
   if (!deps.sendCloudChatTurn) {
     return errorResult({ ...identity, error: "cloud_not_available", message: "Cloud chats are not configured on this deployment.", retryable: false })
   }
-  const response = await deps.sendCloudChatTurn({ organizationId, userId, signal }, parsed.data)
+  const chatAndProjects = input.chatAndProjects ?? await deps.chatAndProjectsEnabled?.({ organizationId, userId })
+  const response = await deps.sendCloudChatTurn({ organizationId, userId, signal, chatAndProjects }, parsed.data)
   if (response.status === 404) {
     await response.body?.cancel()
     return errorResult({ ...identity, error: "unknown_session", message: "Cloud chat not found.", retryable: false })

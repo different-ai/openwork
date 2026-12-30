@@ -9,7 +9,7 @@ import { CLOUD_CHAT_MAX_FILES, cloudChatLiveCursorSchema, cloudChatSessionIdSche
 import type { RemoteSessionExecuteDeps, RemoteSessionRuntime, RemoteSessionThreadClient } from "../mcp/remote-session-capabilities.js"
 import { appLogger } from "../observability/logger.js"
 
-type Scope = { organizationId: string; userId: string }
+type Scope = { organizationId: string; userId: string; chatAndProjects?: boolean }
 type CellConfig = { origin: string; token: string; modelId: string }
 
 const WORKSPACE_ID = "cloud-chats"
@@ -83,7 +83,7 @@ function cellPathKind(path: string): string {
 
 async function requestCell(
   config: CellConfig, owner: string, path: string, init?: RequestInit,
-  { accept = "application/json", contentType = "application/json", lifetimeMs, member = false }: { accept?: string; contentType?: string; lifetimeMs?: number; member?: boolean } = {},
+  { accept = "application/json", contentType = "application/json", lifetimeMs, member = false, chatAndProjects }: { chatAndProjects?: boolean; accept?: string; contentType?: string; lifetimeMs?: number; member?: boolean } = {},
 ): Promise<Response> {
   const queryStart = path.indexOf("?")
   const pathname = queryStart === -1 ? path : path.slice(0, queryStart)
@@ -104,6 +104,7 @@ async function requestCell(
         Accept: accept,
         Authorization: `Bearer ${config.token}`,
         "X-OpenWork-Chat-Owner": owner,
+        ...(chatAndProjects ? { "X-OpenWork-Chat-Projects": "1" } : {}),
         ...(member ? { "X-OpenWork-Chat-Surface": "member" } : {}),
         ...(init?.body == null ? {} : { "Content-Type": contentType }),
       },
@@ -159,7 +160,10 @@ export async function chatCellRequest(scope: Scope, path: string, init?: Request
   const config = cellConfig()
   const owner = ownerKey(scope)
   if (!config || !owner) return Response.json(NOT_CONFIGURED, { status: 503 })
-  return requestCell(config, owner, path, init, download ? { accept: "*/*" } : undefined)
+  return requestCell(config, owner, path, init, {
+    ...(download ? { accept: "*/*" } : {}),
+    chatAndProjects: prompt && scope.chatAndProjects === true,
+  })
 }
 
 type EngineRequest = {
@@ -212,6 +216,9 @@ async function readBoundedBody(body: ReadableStream<Uint8Array>, limit: number, 
 export async function chatCellEngineRequest(scope: Scope, { method, path, search = "", body, contentType, signal }: EngineRequest): Promise<Response> {
   if (!validEnginePath(path) || (search && (!search.startsWith("?") || search.includes("#")))) {
     return Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 })
+  }
+  if (path === "/api/chat-projects" && scope.chatAndProjects !== true) {
+    return Response.json({ error: "feature_disabled", feature: "chatAndProjects" }, { status: 404 })
   }
   if (!ENGINE_METHODS.includes(method)) {
     return Response.json({ error: "method_not_allowed" }, { status: 405, headers: { Allow: ENGINE_METHODS.join(", ") } })

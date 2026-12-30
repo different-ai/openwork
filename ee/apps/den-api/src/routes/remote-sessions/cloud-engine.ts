@@ -39,7 +39,7 @@ export function registerCloudEngineRoutes<T extends { Variables: Partial<Organiz
       const path = target.slice(enginePrefix.length, queryStart === -1 ? undefined : queryStart)
       const search = queryStart === -1 ? "" : target.slice(queryStart)
       try {
-        return await chatCellEngineRequest({ organizationId, userId }, {
+        return await chatCellEngineRequest({ organizationId, userId, chatAndProjects: context.features.chatAndProjects }, {
           method, path, search, body: c.req.raw.body, contentType: c.req.header("Content-Type"), signal,
         })
       } catch (error) {

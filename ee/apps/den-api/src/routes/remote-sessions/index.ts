@@ -190,7 +190,7 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
       return { payload: openWorkWebAccessRequiredPayload(), status: 403 as const }
     }
     const result = await executeRemoteSessionCapability({
-      action, cloudOnly,
+      action, cloudOnly, chatAndProjects: context.features.chatAndProjects,
       organizationId,
       userId,
       hasWriteScope: true,
