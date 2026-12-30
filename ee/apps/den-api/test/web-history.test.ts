@@ -719,3 +719,61 @@ test("only generated synthetic context can reconcile under a different native ID
     await assert.rejects(transferWebHistory({ ...owner, mode: "inspect", databases: [legacy, current(change)] }), { code: "web_history_source_conflict" })
   }
 })
+
+test("Cloud copies linked side chats after their parent and keeps only the explicit link", async t => {
+  configure(t)
+  const database = fixture(t, db => {
+    v2(db)
+    db.exec(`
+      ALTER TABLE session_v2 ADD COLUMN metadata TEXT;
+      ALTER TABLE session_v2 ADD COLUMN fork_session_id TEXT;
+      UPDATE session_v2 SET parent_id = NULL;
+    `)
+    db.prepare("INSERT INTO session_v2 (id,title,time_created,time_updated) VALUES (?,?,1,2)").run(root, "Main")
+    db.prepare("UPDATE session_v2 SET metadata = ? WHERE id = ?").run(JSON.stringify({
+      openworkSessionLink: { kind: "side", parentID: root, owned: true, unexpected: sensitive },
+      unrelated: sensitive,
+    }), child)
+    db.exec(`
+      INSERT INTO session_v2 (id,title,time_created,time_updated,metadata,fork_session_id)
+        SELECT 'ses_fork','Fork',1,2,metadata,'ses_child' FROM session_v2 WHERE id='ses_child';
+      INSERT INTO session_v2 (id,title,time_created,time_updated,metadata,parent_id)
+        SELECT 'ses_agent','Agent',1,2,metadata,'ses_child' FROM session_v2 WHERE id='ses_child';
+    `)
+  })
+  const sent = []
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body)
+    sent.push(body.chat)
+    return Response.json({ digest: body.digest, imported: true })
+  })
+  const receipt = await transferWebHistory({ ...owner, mode: "copy", databases: [database] })
+  assert.equal(receipt.verified, 4)
+  assert.ok(sent.findIndex(item => item.id === root) < sent.findIndex(item => item.id === child))
+  const side = sent.find(item => item.id === child)
+  assert.equal(side.parentID, undefined)
+  assert.deepEqual(side.metadata, { openworkSessionLink: { kind: "side", parentID: root, owned: true } })
+  assert.equal(sent.find(item => item.id === "ses_fork").metadata, undefined)
+  assert.equal(sent.find(item => item.id === "ses_agent").metadata, undefined)
+  assert.equal(JSON.stringify(sent).includes(sensitive), false)
+})
+
+test("a missing side chat parent leaves the conversation available on its own", async t => {
+  configure(t)
+  const database = fixture(t, db => {
+    v2(db)
+    db.exec("ALTER TABLE session_v2 ADD COLUMN metadata TEXT")
+    db.prepare("UPDATE session_v2 SET parent_id = NULL, metadata = ?").run(JSON.stringify({
+      openworkSessionLink: { kind: "side", parentID: "ses_deleted", owned: true },
+    }))
+  })
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body)
+    assert.equal(body.chat.id, child)
+    assert.equal(body.chat.metadata, undefined)
+    assert.equal(body.chat.parentID, undefined)
+    return Response.json({ digest: body.digest, imported: true })
+  })
+  const receipt = await transferWebHistory({ ...owner, mode: "copy", databases: [database] })
+  assert.equal(receipt.imported, 1)
+})

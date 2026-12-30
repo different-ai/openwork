@@ -36,6 +36,8 @@ export function nativeRouteFor(path, method) {
 
   if (method === "PATCH" && suffix === "") return { kind: "update", sessionId, fields: ["title", "archived"] }
   if (method === "DELETE" && suffix === "") return { kind: "delete", sessionId }
+  if (method === "POST" && suffix === "/side-chat") return { kind: "sideCreate", sessionId, fields: ["title", "owned"] }
+  if (method === "PATCH" && suffix === "/side-chat") return { kind: "sideOwnership", sessionId, fields: ["parentID", "owned"] }
   if (method === "POST" && suffix === "/fork") return { kind: "fork", sessionId, fields: ["before"] }
   if (method === "POST" && suffix === "/revert/stage") return { kind: "revertStage", sessionId, fields: ["messageID", "files"] }
   if (method === "DELETE" && suffix === "/revert") return { kind: "revertClear", sessionId }

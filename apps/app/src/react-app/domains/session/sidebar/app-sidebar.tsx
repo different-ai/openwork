@@ -2337,18 +2337,23 @@ function useNewSessionDraft(workspaceId: string, groupId?: string, sectionId?: s
   return { hasDraft: hasSourceDraft || pending.length > 0, hasSourceDraft, pending, preview };
 }
 
-export function NewSessionDraftRow({ workspaceId, group, groupId = group?.id, sectionId }: {
-  workspaceId: string; group?: SessionGroupDefinition; groupId?: string; sectionId?: string;
+export function NewSessionDraftRow({ workspaceId, group, groupId = group?.id, sectionId, onOpen }: {
+  workspaceId: string;
+  group?: SessionGroupDefinition;
+  groupId?: string;
+  sectionId?: string;
+  onOpen?: () => void;
 }) {
   const draft = useNewSessionDraft(workspaceId, groupId, sectionId);
+  const target = { workspaceId, groupId, sectionId, onOpen };
   return <>
-    {draft.pending.map((entry) => <DraftSessionRow key={entry.id} workspaceId={workspaceId} groupId={groupId} sectionId={sectionId}
+    {draft.pending.map((entry) => <DraftSessionRow key={entry.id} {...target}
       title={persistableComposerDraftText(entry.submitted.draft).trim() || "New session"} pending={entry} />)}
-    {draft.hasSourceDraft ? <DraftSessionRow workspaceId={workspaceId} groupId={groupId} sectionId={sectionId} title={draft.preview || "New session"} /> : null}
+    {draft.hasSourceDraft ? <DraftSessionRow {...target} title={draft.preview || "New session"} /> : null}
   </>;
 }
 
-function DraftSessionRow({ workspaceId, groupId, sectionId, title, pending }: { workspaceId: string; groupId?: string; sectionId?: string; title: string; pending?: PendingConversation }) {
+function DraftSessionRow({ workspaceId, groupId, sectionId, title, pending, onOpen }: { onOpen?: () => void; workspaceId: string; groupId?: string; sectionId?: string; title: string; pending?: PendingConversation }) {
   const ctx = useSidebarContext();
   const location = useLocation();
   const navigate = useNavigate();
@@ -2370,7 +2375,12 @@ function DraftSessionRow({ workspaceId, groupId, sectionId, title, pending }: { 
           className={cn(SESSION_ROW_BUTTON_CLASS, "w-full text-start", ctx.projects && PROJECT_CHAT_LANE)}
           style={ctx.projects ? undefined : { paddingInlineStart: sidebarRowPaddingInlineStart(0) }}
           onClick={() => {
-            if (!pending) { ctx.onCreateTaskInWorkspace(workspaceId, groupId, sectionId); return; }
+            onOpen?.();
+            if (!pending) {
+              if (sectionId) ctx.onCreateTaskInWorkspace(workspaceId, groupId, sectionId);
+              else ctx.onCreateTaskInWorkspace(workspaceId, groupId);
+              return;
+            }
             const query = new URLSearchParams({ pendingConversation: pending.id });
             if (groupId) query.set("draftGroup", groupId);
             if (sectionId) query.set("draftSection", sectionId);
@@ -2393,6 +2403,31 @@ function DraftSessionRow({ workspaceId, groupId, sectionId, title, pending }: { 
 }
 const EMPTY_PINNED_IDS = new Set<string>();
 const UNGROUPED_GROUP_ID = "__openwork_ungrouped";
+
+function GroupRemoval({ workspaceId, group, onOpen, children }: {
+  workspaceId: string;
+  group: SessionGroupDefinition;
+  onOpen: () => void;
+  children: React.ReactNode;
+}) {
+  const draft = useNewSessionDraft(workspaceId, group.id);
+  if (!draft.hasDraft) return children;
+  return <>
+    <PublicPart path="sidebar.groupMenu.remove.drafts" value={{ label: t("session_management.unsent_before_delete") }}>
+      {({ label }) => <>
+        <p className="text-sm text-muted-foreground">{label}</p>
+        <SidebarMenuSub className="m-0 max-h-52 overflow-y-auto border-0 p-0">
+          <NewSessionDraftRow workspaceId={workspaceId} group={group} onOpen={onOpen} />
+        </SidebarMenuSub>
+      </>}
+    </PublicPart>
+    <DialogFooter>
+      <PublicPart path="sidebar.groupMenu.remove.cancel" value={{ label: t("common.cancel") }}>
+        {({ label }) => <DialogClose render={<Button variant="outline" type="button" />}>{label}</DialogClose>}
+      </PublicPart>
+    </DialogFooter>
+  </>;
+}
 
 function SessionGroupActions({ group, groups, workspaceId, count, projectName, onComplete }: {
   projectName?: string;
@@ -2528,43 +2563,45 @@ function SessionGroupActions({ group, groups, workspaceId, count, projectName, o
           <DialogHeader>
             <DialogTitle>{deleteTitle}{section && " · " + projectName}</DialogTitle>
           </DialogHeader>
-          <label className="grid gap-2 text-sm font-medium">
-            {t("session_management.move_sessions_to")}
-            <Select
-              value={deleteDestination}
-              onValueChange={(value) => setDeleteDestination(value ?? UNGROUPED_GROUP_ID)}
-            >
-              <SelectTrigger className="w-full rounded-xl" data-destination-group-id={deleteDestination}>
-                <SelectValue>{deleteDestinationLabel}</SelectValue>
-              </SelectTrigger>
-              <SelectContent align="start">
-                <SelectItem value={UNGROUPED_GROUP_ID}>{ungroupedLabel}</SelectItem>
-                {otherGroups.map((candidate) => (
-                  <SelectItem key={candidate.id} value={candidate.id}>{candidate.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </label>
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline" type="button" />}>
-              {t("common.cancel")}
-            </DialogClose>
-            <Button
-              type="button"
-              variant="destructive"
-              onClick={() => {
-                useSessionManagementStore.getState().removeGroup(
-                  workspaceId,
-                  group.id,
-                  deleteDestination === UNGROUPED_GROUP_ID ? null : deleteDestination,
-                );
-                setDeleteOpen(false);
-                onComplete?.();
-              }}
-            >
-              {t("common.confirm")}
-            </Button>
-          </DialogFooter>
+          <GroupRemoval workspaceId={workspaceId} group={group} onOpen={() => { setDeleteOpen(false); onComplete?.(); }}>
+            <label className="grid gap-2 text-sm font-medium">
+              {t("session_management.move_sessions_to")}
+              <Select
+                value={deleteDestination}
+                onValueChange={(value) => setDeleteDestination(value ?? UNGROUPED_GROUP_ID)}
+              >
+                <SelectTrigger className="w-full rounded-xl" data-destination-group-id={deleteDestination}>
+                  <SelectValue>{deleteDestinationLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectContent align="start">
+                  <SelectItem value={UNGROUPED_GROUP_ID}>{ungroupedLabel}</SelectItem>
+                  {otherGroups.map((candidate) => (
+                    <SelectItem key={candidate.id} value={candidate.id}>{candidate.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </label>
+            <DialogFooter>
+              <DialogClose render={<Button variant="outline" type="button" />}>
+                {t("common.cancel")}
+              </DialogClose>
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={() => {
+                  useSessionManagementStore.getState().removeGroup(
+                    workspaceId,
+                    group.id,
+                    deleteDestination === UNGROUPED_GROUP_ID ? null : deleteDestination,
+                  );
+                  setDeleteOpen(false);
+                  onComplete?.();
+                }}
+              >
+                {t("common.confirm")}
+              </Button>
+            </DialogFooter>
+          </GroupRemoval>
         </DialogContent>
       </Dialog>
     </>

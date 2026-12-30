@@ -28,5 +28,9 @@ export type Parts = {
   "sidebar.groupMenu.rename.cancel": { label: string }
   /** @preserve */
   "sidebar.groupMenu.rename.save": { label: string; disabled: boolean }
+  /** @preserve */
+  "sidebar.groupMenu.remove.drafts": { label: string }
+  /** @preserve */
+  "sidebar.groupMenu.remove.cancel": { label: string }
   "sidebar.workspaces.group.empty": { label: string }
 }
