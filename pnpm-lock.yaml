@@ -1288,6 +1288,9 @@ importers:
         specifier: 2.9.0
         version: 2.9.0
     devDependencies:
+      '@openwork/cli':
+        specifier: workspace:*
+        version: link:../../../packages/cli
       '@types/node':
         specifier: 20.12.12
         version: 20.12.12
