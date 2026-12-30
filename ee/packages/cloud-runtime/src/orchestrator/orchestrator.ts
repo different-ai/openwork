@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 import {
   renderCheckpointFlushCommand,
   renderOpenWorkBootstrapScript,
@@ -36,6 +37,11 @@ export type ProvisionInput = {
   clientToken: string
   activityToken: string
   machine?: ProvisionMachine
+}
+
+export type WakeInput = ProvisionInput & {
+  /** A tool targeting an existing computer cannot replace it or switch volumes. */
+  existingInstance?: Pick<RuntimeInstanceRecord, "sandbox" | "storage">
 }
 
 export type ProvisionMachine = {
@@ -108,7 +114,7 @@ export interface CloudRuntimeOrchestrator {
   currentImageVersion(): string | null
   instanceName(input: InstanceNameInput): string
   provision(input: ProvisionInput): Promise<ProvisionedInstance>
-  wake(input: ProvisionInput): Promise<ProvisionedInstance>
+  wake(input: WakeInput): Promise<ProvisionedInstance>
   stop(workerId: string): Promise<StopInstanceResult>
   deprovision(workerId: string): Promise<void>
   flushCheckpoint(workerId: string): Promise<boolean>
@@ -134,7 +140,7 @@ type StartedProcess = {
 }
 
 type WakeContext = {
-  input: ProvisionInput
+  input: WakeInput
   handle: SandboxHandle
   workspaceVolumeId: string
   dataVolumeId: string
@@ -364,7 +370,18 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     }
   }
 
-  async function persist(input: ProvisionInput, handle: SandboxHandle, started: StartedProcess, workspaceVolumeId: string, dataVolumeId: string) {
+  function verifyExistingInstance(expected: NonNullable<WakeInput["existingInstance"]>, record: RuntimeInstanceRecord | null, handle: SandboxHandle) {
+    if (!record || !isDeepStrictEqual(expected.sandbox, record.sandbox) || !isDeepStrictEqual(expected.storage, record.storage)
+      || !isDeepStrictEqual(expected.sandbox, handle.ref) || handle.state === "missing") {
+      throw new CloudRuntimeError("instance_missing", "The selected computer is no longer available")
+    }
+  }
+
+  async function persist(input: WakeInput, handle: SandboxHandle, started: StartedProcess, workspaceVolumeId: string, dataVolumeId: string) {
+    if (input.existingInstance) {
+      verifyExistingInstance(input.existingInstance, await store.get(input.workerId), handle)
+      return store.updateEndpoint(input.workerId, { ...started, region: handle.region })
+    }
     await store.upsert({
       workerId: input.workerId,
       sandbox: handle.ref,
@@ -456,13 +473,14 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
   async function wakeExisting(context: WakeContext): Promise<ProvisionedInstance> {
     let handle = context.handle
     const canResumeMemory = ["stopped", "stopping"].includes(handle.state) && Boolean(provider.blocks?.pause) && provider.describe().memorySnapshotRestore
-    if (handle.state === "running") {
+    const reuseRunning = Boolean(context.input.existingInstance) && handle.state === "running"
+    if (handle.state === "running" && !reuseRunning) {
       await flushBeforeStop(context.input.workerId, handle)
       await provider.stop(handle, { timeoutMs: config.stopTimeoutMs })
       handle = await provider.inspect(handle)
     }
-    handle = await startForWake(context.input.workerId, handle)
-    if (canResumeMemory) {
+    if (!reuseRunning) handle = await startForWake(context.input.workerId, handle)
+    if (canResumeMemory || reuseRunning) {
       const ttlSeconds = endpointTtlSeconds()
       const issuedAtMs = now()
       const endpoint = await provider.endpoint(handle, config.port, { ttlSeconds })
@@ -482,6 +500,7 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
         await persist(context.input, handle, resumed, context.workspaceVolumeId, context.dataVolumeId)
         return provisioned(context.input, resumed.endpointUrl, handle.region, context.imageVersion)
       }
+      if (reuseRunning) throw new CloudRuntimeError("runtime_health_timeout", "The selected running computer did not answer")
     }
 
     return startOnInstance({ ...context, handle }, `openwork-wake-${workerHint(context.input.workerId)}-${now()}`)
@@ -612,7 +631,7 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     return provider.inspect(handle)
   }
 
-  async function wake(input: ProvisionInput): Promise<ProvisionedInstance> {
+  async function wake(input: WakeInput): Promise<ProvisionedInstance> {
     const record = await store.get(input.workerId)
     if (!record) {
       throw new CloudRuntimeError("instance_missing", `Instance record missing for worker ${input.workerId}`)
@@ -627,9 +646,17 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     }
   }
 
-  async function wakeRecorded(input: ProvisionInput, record: RuntimeInstanceRecord): Promise<ProvisionedInstance> {
+  async function wakeRecorded(input: WakeInput, record: RuntimeInstanceRecord): Promise<ProvisionedInstance> {
     const workerImageVersion = await store.getWorkerImageVersion(input.workerId)
     const handle = await requireLiveHandle(record)
+    const context = { input, handle, ...record.storage, imageVersion: workerImageVersion }
+    if (input.existingInstance) {
+      verifyExistingInstance(input.existingInstance, record, handle)
+      if (!["running", "stopped", "archived"].includes(handle.state)) {
+        throw new CloudRuntimeError("instance_start_failed", "The selected computer is not ready")
+      }
+      return wakeExisting(context)
+    }
 
     if (shouldRecycle(input, workerImageVersion, handle)) {
       const volume = await sharedVolume()
@@ -646,13 +673,7 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     }
 
     try {
-      return await wakeExisting({
-        input,
-        handle,
-        workspaceVolumeId: record.storage.workspaceVolumeId,
-        dataVolumeId: record.storage.dataVolumeId,
-        imageVersion: workerImageVersion,
-      })
+      return await wakeExisting(context)
     } catch (wakeError) {
       const volume = await sharedVolume()
       const hasCheckpoint = await checkpointExists(input.workerId, volume)

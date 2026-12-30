@@ -137,7 +137,9 @@ Open the Computer picker in the top bar before sending. On a new chat, choose **
 
 Native remote sessions run the conversation on a remote target. A Cloud chat stays in workerd and delegates only approved tool calls. Signing in to a VM or seeing it in the device list does not grant access to its files or make it a Cloud chat target. **No computer** does not fall back to **This device**.
 
-If you already have a Web computer, you can still select it in the Computer menu to work with its files. Listing or selecting it leaves it asleep. The first tool request wakes it. With no saved preference, new chats start with **No computer** unless your deployment offers a managed **Cloud sandbox**. Changing the computer keeps the same conversation.
+If you already have a Web computer, select it in the Computer menu to work with its files. Listing or selecting it leaves it asleep. The first tool request wakes the same computer, even if the provider archived it. If that computer cannot start, the tool reports it as unavailable and leaves the computer and its storage in place.
+
+With no saved preference, new chats start with **No computer** unless your deployment offers a managed **Cloud sandbox**. Changing the computer keeps the same conversation.
 
 ![A local Cloud chat writing and reading a file on the selected test workspace](./selected-workspace.png)
 
