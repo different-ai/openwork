@@ -88,8 +88,10 @@ export function trackTaskTurn(input: {
   let requested = false;
   let rejection: { error: unknown; status: number } | undefined;
   return {
+    turnId,
     async send<T extends { error?: unknown; response?: Response } | void>(send: () => Promise<T>) {
       requested = true;
+      taskTurns.dispatch(turnId);
       const result = await send();
       if (result?.response && !result.response.ok && !isPromptAdmissionUnknown(result.error)) {
         rejection = { error: result.error, status: result.response.status };

@@ -752,4 +752,9 @@ export default {
   "settings.runtime_config_missing": "missing",
   "settings.runtime_config_redacted_content": "Redacted managed file",
   "settings.runtime_config_content_unavailable": "Managed runtime config content is unavailable.",
+  "intro.work": "OpenWork，工作的地方",
+  "intro.chat": "OpenWork，聊天的地方",
+  "intro.play": "OpenWork，玩乐的地方",
+  "intro.share": "OpenWork，分享的地方",
+  "intro.skip": "跳过",
 } as const;

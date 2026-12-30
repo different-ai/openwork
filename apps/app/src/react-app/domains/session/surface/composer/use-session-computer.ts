@@ -23,6 +23,7 @@ export type SessionComputerTarget = {
   lockedCode: PickerLockCode | "busy" | "unverified" | null;
   select(computerId: string): void;
   setAccess?(computerId: string, access: NativeAccess): void;
+  stageAccess?(computerId: string, access: NativeAccess): Promise<boolean>;
   refresh(): void;
   refreshAndSelect(computerId: string): Promise<boolean>;
   turnOffSandbox(): Promise<"off" | "pending" | "required" | "busy">;
@@ -248,6 +249,11 @@ export function useSessionComputer({
     setAccess: sessionId && client && workspaceId && !lastConfirmed ? (computerId, access) => {
       if (isPending || (lockedReason && access.mode !== "ask")) return;
       mutate({ client, workspaceId, sessionId, computerId, access, queryKey });
+    } : undefined,
+    stageAccess: sessionId && client && workspaceId && !lastConfirmed && serverLockedReason == null ? async (computerId, access) => {
+      if (isPending || !access.afterApproval || currentChat.current.key !== selectionChatKey) return false;
+      const result = await mutateAsync({ client, workspaceId, sessionId, computerId, access, queryKey }).catch(() => null);
+      return !!result?.selected && currentChat.current.key === selectionChatKey;
     } : undefined,
     refresh,
     refreshAndSelect,

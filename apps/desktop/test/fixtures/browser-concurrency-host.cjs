@@ -1,7 +1,6 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("browser", {
-  throttleIdle: (enabled, saveMemory) => ipcRenderer.invoke("openwork:browser:throttleIdle", enabled, saveMemory),
   selectTab: (id) => ipcRenderer.invoke("openwork:browser:selectTab", id),
   phonePasskeys: (enabled) => ipcRenderer.invoke("openwork:browser:setPhonePasskeysEnabled", enabled),
   claimDraft: (id) => ipcRenderer.invoke("openwork:browser:claimDraftTabs", id),

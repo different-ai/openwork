@@ -4,6 +4,10 @@
   "private": true,
   "description": "The openwork command: sign in to OpenWork Cloud and administer an organization",
   "type": "module",
+  "imports": {
+    "#module-schema": "@openwork/types/modules",
+    "#extension-schema": "@openwork/types/extensions"
+  },
   "bin": {
     "openwork": "bin/openwork.mjs"
   },
@@ -15,6 +19,9 @@
   "scripts": {
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@openwork/types": "workspace:*"
   },
   "optionalDependencies": {
     "node-pty": "npm:@lydell/node-pty@1.2.0-beta.12"

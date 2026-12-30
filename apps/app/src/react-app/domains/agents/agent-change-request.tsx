@@ -4,6 +4,7 @@ import type { AutomationSchedule } from "@openwork/types/automations";
 import type { PersonalAgentAccess, PersonalAgentChange, PersonalAgentDetail, PersonalAgentRequest, PersonalAgentToolCatalog, PersonalAgentToolPolicy } from "@openwork/types/den/personal-agents";
 import { toast } from "sonner";
 
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { DenApiError } from "@/app/lib/den";
 import { Button } from "@/components/ui/button";
 import { currentLocale, t } from "@/i18n";
@@ -130,27 +131,29 @@ export function AgentChangeRequest({ runtime, agent, request }: { runtime: Agent
   const stale = isStaleChange(decide.error);
   const { rows, tools } = agentChangeDetails(request.change, { routines: agent.routines, toolPolicy: agent.revision.toolPolicy, catalog: catalog.data });
   return (
-    <section aria-labelledby={titleId} className="w-full max-w-xl space-y-2 rounded-xl border border-dls-border bg-dls-surface p-3">
-      <p id={titleId} className="wrap-anywhere text-sm font-medium">{line}</p>
-      {rows.map(({ key: rowKey, block, text }) => block ? (
-        <details key={rowKey} open data-agent-change-instructions={block === "instructions" ? "" : undefined} data-agent-change-brief={block === "brief" ? "" : undefined} data-agent-change-memory={block === "memory" ? "" : undefined}>
-          <summary className="cursor-pointer text-sm font-medium">{block === "instructions" ? t("agents.change_instructions") : block === "brief" ? t("agents.change_brief") : t("agents.change_memory")}</summary>
-          <div tabIndex={0} className="max-h-48 overflow-auto whitespace-pre-wrap wrap-anywhere text-sm text-dls-secondary">{text}</div>
-        </details>
-      ) : <p key={rowKey} className="whitespace-pre-wrap wrap-anywhere text-sm text-dls-secondary">{text}</p>)}
-      {tools && <details data-agent-change-tools open>
-        <summary className="cursor-pointer text-sm font-medium">{t("agents.change_tools")}</summary>
-        {tools.length ? <ul tabIndex={0} className="max-h-48 list-disc overflow-auto ps-5 text-sm text-dls-secondary">
-          {tools.map((tool) => <li key={tool.key} className="wrap-anywhere">{tool.text}</li>)}
-        </ul> : <p className="text-sm text-dls-secondary">{t("agents.change_tools_unchanged")}</p>}
-      </details>}
-      {stale && <p role="status" className="text-sm text-dls-secondary">{t("agents.change_stale")}</p>}
-      {(canApprove || canDeny) && (
-        <div className="flex gap-2">
-          {canApprove && <Button size="sm" disabled={decide.isPending || stale || (Boolean(request.change?.toolPolicy) && catalog.isPending)} onClick={() => decide.mutate("approve")}>{t("agents.change_approve")}</Button>}
-          {canDeny && <Button size="sm" variant="ghost" disabled={decide.isPending} onClick={() => decide.mutate("deny")}>{t("agents.change_deny")}</Button>}
-        </div>
-      )}
-    </section>
+    <PublicPart path="agents.chat.change" value={{ busy: decide.isPending, stale }}>
+      <section aria-labelledby={titleId} className="w-full max-w-xl space-y-2 rounded-xl border border-dls-border bg-dls-surface p-3">
+        <p id={titleId} className="wrap-anywhere text-sm font-medium">{line}</p>
+        {rows.map(({ key: rowKey, block, text }) => block ? (
+          <details key={rowKey} open data-agent-change-instructions={block === "instructions" ? "" : undefined} data-agent-change-brief={block === "brief" ? "" : undefined} data-agent-change-memory={block === "memory" ? "" : undefined}>
+            <summary className="cursor-pointer text-sm font-medium">{block === "instructions" ? t("agents.change_instructions") : block === "brief" ? t("agents.change_brief") : t("agents.change_memory")}</summary>
+            <div tabIndex={0} className="max-h-48 overflow-auto whitespace-pre-wrap wrap-anywhere text-sm text-dls-secondary">{text}</div>
+          </details>
+        ) : <p key={rowKey} className="whitespace-pre-wrap wrap-anywhere text-sm text-dls-secondary">{text}</p>)}
+        {tools && <details data-agent-change-tools open>
+          <summary className="cursor-pointer text-sm font-medium">{t("agents.change_tools")}</summary>
+          {tools.length ? <ul tabIndex={0} className="max-h-48 list-disc overflow-auto ps-5 text-sm text-dls-secondary">
+            {tools.map((tool) => <li key={tool.key} className="wrap-anywhere">{tool.text}</li>)}
+          </ul> : <p className="text-sm text-dls-secondary">{t("agents.change_tools_unchanged")}</p>}
+        </details>}
+        {stale && <p role="status" className="text-sm text-dls-secondary">{t("agents.change_stale")}</p>}
+        {(canApprove || canDeny) && (
+          <div className="flex gap-2">
+            {canApprove && <Button size="sm" disabled={decide.isPending || stale || (Boolean(request.change?.toolPolicy) && catalog.isPending)} onClick={() => decide.mutate("approve")}>{t("agents.change_approve")}</Button>}
+            {canDeny && <Button size="sm" variant="ghost" disabled={decide.isPending} onClick={() => decide.mutate("deny")}>{t("agents.change_deny")}</Button>}
+          </div>
+        )}
+      </section>
+    </PublicPart>
   );
 }

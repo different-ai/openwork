@@ -22,6 +22,9 @@ test("the checks CI requires are the commands pnpm check runs", () => {
   const commands = new Set(workflow.split(/\r?\n/).map((line) => line.trim().replace(/^run:\s+/, "")));
   // Keep the coverage contract independent of both command definitions.
   const requiredTestFiles = {
+    "module-broker": ["test/module-boundaries.test.ts", "test/module-dev-gateway.test.ts", "test/module-dev-mcp.test.ts", "test/module-tool-mcp.test.ts", "test/module-tool-delegated.test.mjs", "test/module-service-retry.test.ts", "test/ui-control-surfaces.test.ts"],
+    "module-account": ["packages/module-host/test/dev-gateway.test.mjs", "packages/module-host/test/dev-preview.test.mjs", "packages/module-host/test/delegated-tools.test.mjs"],
+    "module-inventory": ["test/provider-inventory-list.test.ts"],
     "computer-picker-contract": ["packages/types/test/computer-picker.test.ts"],
     "desktop-window-in-view": ["window-in-view.test.tsx"],
     "desktop-update-policy-contract": ["packages/types/test/desktop-update-policy.test.ts"],
@@ -56,6 +59,8 @@ test("the checks CI requires are the commands pnpm check runs", () => {
     "node-source-imports",
     "features",
     "typecheck",
+    "ui-composition",
+    "ui-examples",
     "app-structure",
     "package-names",
     "code-habits",

@@ -1,3 +1,4 @@
+import { PublicPart } from "@openwork/ui/modules"
 import * as React from "react"
 import { Globe } from "lucide-react"
 import {
@@ -24,15 +25,15 @@ export function WebfetchTool({ part }: WebfetchToolProps) {
 
   return (
     <div className="flex gap-2">
-      <WebfetchTrigger leftIcon={<Globe className="size-4" />}>
-        Fetching
-      </WebfetchTrigger>
-      <Source href={part.input.url}>
-        <SourceTrigger showFavicon />
-        <SourceContent
-          title={part.input.url}
-        />
-      </Source>
+      <PublicPart path="tools.webFetch.summary" value={{ label: "Fetching", Icon: Globe }}>
+        {({ label, Icon }) => <WebfetchTrigger leftIcon={<Icon className="size-4" />}>{label}</WebfetchTrigger>}
+      </PublicPart>
+      <PublicPart path="tools.webFetch.source" value={{}}>
+        <Source href={part.input.url}>
+          <SourceTrigger showFavicon />
+          <SourceContent title={part.input.url} />
+        </Source>
+      </PublicPart>
     </div>
   )
 }

@@ -153,6 +153,17 @@ for (const [status, failureCategory, failureDetail] of [
   })
 }
 
+for (const [name, failureDetail] of [
+  ["ContextOverflowError", "context_overflow"],
+  ["MessageOutputLengthError", "output_limit"],
+  ["StructuredOutputError", "invalid_output"],
+]) {
+  test(`a scheduled run separates ${name} from an unknown provider failure`, async t => {
+    const finished = await finishSchedule(t, { replies: failedTurn({ name, data: { message: "private provider text" } }) })
+    assert.deepEqual(finished, { outcome: "failed", failureCategory: "engine_model", failureStage: "run", failureDetail, suspended: false, delivered: true })
+  })
+}
+
 test("a schedule names an interrupted turn and an error without a status separately", async t => {
   const interrupted = await finishSchedule(t, { replies: failedTurn({ name: "MessageAbortedError", data: { message: "private" } }) })
   assert.equal(interrupted.failureDetail, "interrupted")

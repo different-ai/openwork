@@ -57,7 +57,7 @@ test("interval and event schedules retain their shared labels", () => {
   expect(automationScheduleLine({ kind: "event" }, null, options)).toBe("On listener events only")
 })
 
-test("the schedule's single action opens by pointer and keyboard, and drafts say they are off", async () => {
+test("the whole card opens by pointer and keyboard, and drafts say they are off", async () => {
   const ownsDom = !GlobalRegistrator.isRegistered && typeof document === "undefined"
   if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" })
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true)
@@ -75,7 +75,9 @@ test("the schedule's single action opens by pointer and keyboard, and drafts say
     const link = container.querySelector("button")
     if (!link) throw new Error("Missing schedule button")
     expect(container.querySelectorAll("button")).toHaveLength(1)
-    expect(link.textContent).toBe("Scheduled message")
+    const label = () => document.getElementById(link.getAttribute("aria-labelledby") ?? "")?.textContent
+    const cardName = () => [...container.querySelectorAll("span")].find((element) => element.textContent === "Morning summary")
+    expect(label()).toBe("Scheduled message")
     expect(container.textContent).toContain("Morning summary")
     expect(container.textContent).toContain("Daily · 09:15 · Europe/Paris · Manual")
     expect(container.textContent).not.toContain("Not on yet")
@@ -92,14 +94,20 @@ test("the schedule's single action opens by pointer and keyboard, and drafts say
       if (notCancelled) link.click()
     })
     expect(onOpen).toHaveBeenCalledTimes(2)
+    await act(async () => { cardName()?.click() })
+    expect(onOpen).toHaveBeenCalledTimes(3)
 
     await render("draft")
-    expect(link.textContent).toBe("Review schedule")
+    expect(container.querySelectorAll("button")).toHaveLength(1)
+    expect(label()).toBe("Review and turn on")
+    await act(async () => { cardName()?.click() })
+    expect(onOpen).toHaveBeenCalledTimes(4)
     expect(container.textContent).toContain("Manual · Not on yet")
     expect(container.textContent).not.toContain("Scheduled message")
     expect(container.textContent).not.toContain("Create and turn on")
 
     await render("draft", true)
+    expect(label()).toBe("Review schedule")
     expect(container.textContent).toContain("Manual · Can't turn on yet")
     expect(container.textContent).not.toContain("Not on yet")
   } finally {

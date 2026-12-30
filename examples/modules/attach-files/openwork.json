@@ -1,0 +1,13 @@
+{
+  "id": "attach-files",
+  "name": "Attach files",
+  "version": "1.0.0",
+  "reason": "Choose a file directly from the composer.",
+  "permissions": [
+    "composer.replace"
+  ],
+  "actions": [],
+  "modifications": {
+    "composer.button.plus": "files"
+  }
+}

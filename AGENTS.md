@@ -21,6 +21,10 @@ own files, built on OpenCode. This repo is public.
   ship without a flag.
 * **UI follows `DESIGN.md`.** Cite its rule ids in the PR and attach
   screenshots.
+* **Compose every meaningful UI decision.** Give independently changeable
+  controls, views and children a stable typed path and native fallback.
+  Keep state and authority in the host. See [the rule](docs/quality/ui-composition.md)
+  for reviewed exceptions and `pnpm ui:check`.
 * **Migrations.** Never regenerate a Drizzle migration snapshot to resolve a
   conflict.
 * **Code.** Reuse `@/components`; end users are non-technical.

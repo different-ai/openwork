@@ -1,0 +1,73 @@
+.ow-board-bar, .ow-board {
+  color: var(--foreground);
+  font-size: var(--text-sm, 0.8125rem);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ow-board-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-end: 16px;
+}
+.ow-board-bar h2 {
+  margin-inline-end: auto;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+.ow-board p { margin-block: 0 12px; color: var(--muted-foreground); }
+.ow-board [role="alert"] { color: var(--destructive); }
+.ow-board-lock, .ow-board h3, .ow-board label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ow-board-lock svg { flex: none; }
+.ow-board-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 12px;
+}
+.ow-board-grid section, .ow-board-skeleton {
+  min-width: 0;
+  padding: 12px;
+  background: color-mix(in srgb, var(--muted) 64%, transparent);
+  border-radius: var(--dls-radius);
+}
+.ow-board h3 { font-weight: 600; letter-spacing: -0.012em; }
+.ow-board-grid p { margin-block: 12px 4px; }
+.ow-board article, .ow-board-skeleton::after {
+  margin-block-start: 10px;
+  padding: 12px;
+  background: var(--background);
+  border-radius: calc(var(--radius) + 2px);
+  box-shadow: var(--dls-card-shadow);
+}
+.ow-board h4 { font-weight: 500; }
+.ow-board label {
+  justify-content: space-between;
+  margin-block-start: 10px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.ow-board select {
+  min-width: 0;
+  max-width: 66%;
+  padding: 4px;
+  color: var(--foreground);
+  font: inherit;
+  text-overflow: ellipsis;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.ow-board select:enabled { cursor: pointer; }
+.ow-board select:enabled:hover { background: var(--muted); }
+.ow-board select:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.ow-board select:disabled { color: var(--muted-foreground); }
+.ow-board-skeleton::before, .ow-board-skeleton::after { content: ""; display: block; }
+.ow-board-skeleton::before { width: 42%; height: 16px; background: var(--border); border-radius: var(--radius); }
+.ow-board-skeleton::after { min-height: 84px; }

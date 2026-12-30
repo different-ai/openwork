@@ -844,4 +844,9 @@ export default {
   "extensions.plugin_count_other": "{count} плагинов",
   "extensions.open_in_den": "Открыть в Den",
   "extensions.title": "Библиотека",
+  "intro.work": "OpenWork — это место, где вы работаете",
+  "intro.chat": "OpenWork — это место, где вы общаетесь",
+  "intro.play": "OpenWork — это место, где вы играете",
+  "intro.share": "OpenWork — это место, где вы делитесь",
+  "intro.skip": "Пропустить",
 } as const;

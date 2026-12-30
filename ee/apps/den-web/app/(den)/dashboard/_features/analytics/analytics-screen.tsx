@@ -2,6 +2,7 @@
 
 import { RefreshButton } from "../computers/computer-parts";
 import { useState } from "react";
+import { PublicPart } from "@openwork/ui/modules";
 import { useOrgDashboard } from "../../_providers/org-dashboard-provider";
 import { EnterprisePlanNotice } from "../../_components/enterprise-plan-notice";
 import { ModelUsageList } from "./model-usage-list";
@@ -114,7 +115,9 @@ export function AnalyticsScreen() {
       <div className="flex items-center gap-3">
         <span className="text-xs text-[var(--dls-text-secondary)]">{copy.range}</span>
         {dailyAvailable ? (
-          <DenSegmented aria-label="Trend interval" value={granularity} onChange={setGranularity} options={granularityOptions} optionTestId={(value) => `analytics-granularity-${value}`} />
+          <PublicPart path="dashboard.usage.analytics.interval" value={{ label: "Trend interval", interval: granularity }}>
+            {({ label }) => <DenSegmented aria-label={label} value={granularity} onChange={setGranularity} options={granularityOptions} optionTestId={(value) => `analytics-granularity-${value}`} />}
+          </PublicPart>
         ) : null}
       </div>
       </div>
@@ -154,36 +157,46 @@ export function AnalyticsScreen() {
       </StatStrip>
 
       <div className="grid gap-3 lg:grid-cols-3">
-        <TrendChart isLoading={isLoading}
-          title={copy.activeTitle}
-          subtitle={projectScoped ? `Members with project-matched events, ${copy.period}` : `Members with at least one event, ${copy.period}`}
-          intervalLabel={copy.interval}
-          weeks={trend}
-          series={[{ label: "Active users", values: trend.map((w) => w.activeMembers) }]}
-        />
-        <TrendChart isLoading={isLoading}
-          title={copy.sessionsTitle}
-          subtitle={`Distinct sessions, ${copy.period}`}
-          intervalLabel={copy.interval}
-          weeks={trend}
-          series={[{ label: "Sessions", values: trend.map((w) => w.sessions) }]}
-        />
-        <TrendChart isLoading={isLoading}
-          title={copy.tasksTitle}
-          subtitle={`Completed and failed task runs, ${copy.period}`}
-          intervalLabel={copy.interval}
-          weeks={trend}
-          series={[
-            { label: "Completed", values: trend.map((w) => w.tasksCompleted) },
-            { label: "Failed", values: trend.map((w) => w.tasksFailed) },
-          ]}
-        />
+        <PublicPart path="dashboard.usage.analytics.users" value={{ title: copy.activeTitle, interval: activeGranularity }}>
+          {({ title }) => <TrendChart isLoading={isLoading}
+            title={title}
+            subtitle={projectScoped ? `Members with project-matched events, ${copy.period}` : `Members with at least one event, ${copy.period}`}
+            intervalLabel={copy.interval}
+            weeks={trend}
+            series={[{ label: "Active users", values: trend.map((w) => w.activeMembers) }]}
+          />}
+        </PublicPart>
+        <PublicPart path="dashboard.usage.analytics.sessions" value={{ title: copy.sessionsTitle, interval: activeGranularity }}>
+          {({ title }) => <TrendChart isLoading={isLoading}
+            title={title}
+            subtitle={`Distinct sessions, ${copy.period}`}
+            intervalLabel={copy.interval}
+            weeks={trend}
+            series={[{ label: "Sessions", values: trend.map((w) => w.sessions) }]}
+          />}
+        </PublicPart>
+        <PublicPart path="dashboard.usage.analytics.tasks" value={{ title: copy.tasksTitle, interval: activeGranularity }}>
+          {({ title }) => <TrendChart isLoading={isLoading}
+            title={title}
+            subtitle={`Completed and failed task runs, ${copy.period}`}
+            intervalLabel={copy.interval}
+            weeks={trend}
+            series={[
+              { label: "Completed", values: trend.map((w) => w.tasksCompleted) },
+              { label: "Failed", values: trend.map((w) => w.tasksFailed) },
+            ]}
+          />}
+        </PublicPart>
       </div>
 
       <div>
-        <h2 className={SECTION_TITLE_CLASS}>Models</h2>
+        <PublicPart path="dashboard.usage.analytics.models.heading" value={{ label: "Models" }}>
+          {({ label }) => <h2 className={SECTION_TITLE_CLASS}>{label}</h2>}
+        </PublicPart>
         <div className="mt-3 grid gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]">
-          <ModelUsageList models={modelUsage} isLoading={isLoading} />
+          <PublicPart path="dashboard.usage.analytics.models.chart" value={{ title: "Sessions by model", loading: isLoading }}>
+            {({ title }) => <ModelUsageList title={title} models={modelUsage} isLoading={isLoading} />}
+          </PublicPart>
           <div className="self-start">
             <StatStrip label="How models were chosen" columns="grid-cols-2 lg:grid-cols-1">
               <StatCard

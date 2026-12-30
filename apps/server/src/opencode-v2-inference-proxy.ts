@@ -95,7 +95,7 @@ export async function proxyV2ProviderInference(input: {
     } finally { void reader.cancel().catch(() => {}); }
     if (!current() || signal.aborted) { release(); return fail(409, "provider_identity_changed"); }
     const remembered = connectCache?.get(providerId);
-    const fresh = !remembered || remembered.expires <= Date.now();
+    const fresh = request.headers.has("x-openwork-persistent") || !remembered || remembered.expires <= Date.now();
     let data = remembered?.data;
     if (fresh) {
       connectCache?.delete(providerId);
@@ -123,6 +123,15 @@ export async function proxyV2ProviderInference(input: {
       release(); return fail(404, "not_found");
     }
     const headers = new Headers();
+    const pin = request.headers.get("x-openwork-persistent");
+    if (pin !== null) {
+      if (!/^[a-z][a-z0-9-]{0,63}:[1-9][0-9]{0,9}:[a-f0-9]{64}$/.test(pin) || suffix !== "responses"
+          || query.size || npm !== "@ai-sdk/openai") {
+        release();
+        return fail(403, "persistent_unavailable");
+      }
+      headers.set("x-openwork-persistent", pin);
+    }
     for (const name of ["content-type", "accept", "anthropic-version", "anthropic-beta", "openai-beta", "x-goog-api-client", "x-openwork-gateway-request-model"]) {
       const value = request.headers.get(name);
       if (value !== null) headers.set(name, value);

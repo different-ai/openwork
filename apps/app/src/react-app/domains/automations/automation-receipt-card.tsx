@@ -2,6 +2,7 @@ import type { ReactNode } from "react"
 import { automationRunCardModel, type AutomationRunCardRun } from "@openwork/types/automation-run-card"
 import type { AutomationRunReceipt } from "@openwork/types/automations"
 
+import { PublicPart } from "@/react-app/kernel/modules/public-part"
 import { AutomationRunCard } from "@/react-app/design-system/automation-run-card"
 import { Button } from "@/components/ui/button"
 
@@ -39,9 +40,11 @@ export function AutomationReceiptCard({ receipt, connectionFix, openLink, childr
         {children}
       </AutomationRunCard>
       {action && !fixIssue ? (
-        <Button type="button" size="sm" variant="outline" data-automation-connection-fix={run.id} onClick={action.run}>
-          {action.label}
-        </Button>
+        <PublicPart path="automations.detail.history.receipt.reconnect" value={{}}>
+          <Button type="button" size="sm" variant="outline" data-automation-connection-fix={run.id} onClick={action.run}>
+            {action.label}
+          </Button>
+        </PublicPart>
       ) : null}
     </div>
   )

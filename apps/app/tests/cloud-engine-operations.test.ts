@@ -468,3 +468,26 @@ test("a Cloud engine registered without a Den client keeps the native routes", a
   await expect(client.session.delete({ sessionID })).rejects.toMatchObject({ status: 404, code: "cloud_engine_request_failed" });
   expect(requests).toEqual(["POST /api/session", `DELETE /api/session/${sessionID}`]);
 });
+
+test("V2 Cloud forwards only the selected Persistent variant to the authenticated send and fails closed after a capability change", async () => {
+  const variant = "ow_persist_" + "a".repeat(24);
+  const pin = "research:1:" + "a".repeat(64);
+  let active = true;
+  const { client, remoteSessionAction, engineRequests } = cloud(request => {
+    expect(request.method).toBe("GET");
+    expect(new URL(request.url).pathname.endsWith("/api/model")).toBe(true);
+    return Response.json({ data: [{ id: model.modelID, providerID: model.providerID, enabled: true,
+      variants: active ? [{ id: variant, settings: { openworkPersistent: pin } }] : [] }] });
+  });
+  const persistent = { ...model, variant, pin, current: () => true };
+  const message = { sessionID, messageID: "msg_persistent", model, variant, persistent, parts: [hello] };
+  expect((await client.session.promptAsync(message)).error).toBeUndefined();
+  expect(remoteSessionAction.mock.calls[0]?.slice(0, 3)).toEqual([orgId, "send", {
+    sessionId: sessionID, cloudChat: true, prompt: "Hello", messageId: message.messageID, expectedBindingRevision: "rev-1",
+    model: { providerId: "openwork", modelId: model.modelID, variant },
+  }]);
+  active = false;
+  expect((await client.session.promptAsync(message)).error).toMatchObject({ operation: "model.persistent" });
+  expect(remoteSessionAction).toHaveBeenCalledTimes(1);
+  expect(engineRequests).toHaveLength(2);
+});

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Welcome · Front desk</title><link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/desk.css">
+<script type="module" src="/frontdesk.mjs"></script></head>
+<body id="lobby">
+<main>
+  <div id="brand"><svg width="39" height="32" viewBox="0 0 39 32" aria-hidden="true"><path d="M0 28V4h9l12 15V4h6v24h-8L6 12v16zM32 4h7v24h-7z" fill="currentColor"/></svg><span></span></div>
+  <section id="welcome" hidden>
+    <h1>How can we help?</h1>
+    <p>Tap Ask to let the team know you’re here.</p>
+    <button id="ask">Ask <span aria-hidden="true">↗</span></button>
+  </section>
+  <section id="entry" hidden>
+    <h1>Your visit is in the queue.</h1>
+    <p>You can leave a check-in mark for the team. It’s optional and visible only to desk staff.</p>
+    <canvas width="960" height="288" aria-label="Draw a check-in mark"></canvas>
+    <div class="row"><button id="clear">Clear</button><button id="skip">Skip</button><button id="send" disabled>Save mark</button></div>
+  </section>
+  <p role="alert" hidden></p>
+  <a href="/apps" hidden>Return to sign-in</a>
+  <footer></footer>
+</main>
+</body></html>

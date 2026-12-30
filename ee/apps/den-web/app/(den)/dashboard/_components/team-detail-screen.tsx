@@ -1,5 +1,6 @@
 "use client";
 
+import { PublicPart } from "@openwork/ui/modules";
 import { dashboardLocation, replaceDashboardLocation } from "../../_lib/dashboard-host";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -102,10 +103,16 @@ export function TeamDetailScreen({ teamId, initialTab = null }: { teamId: string
 
   return (
     <TeamPageFrame title={team?.name ?? "Team"} memberCount={memberCount} backHref={getMembersTeamsRoute(orgSlug)}
-      action={team ? canEditTeam
-        ? <LinkButton size="sm" variant="secondary" href={`${getMembersTeamsRoute(orgSlug)}?editTeam=${encodeURIComponent(teamId)}`} data-testid="team-edit">Edit team</LinkButton>
-        : <span className="flex flex-col items-end gap-1"><DenButton size="sm" variant="secondary" disabled title={editTeamLockedReason} data-testid="team-edit-locked">Edit team</DenButton><span className="max-w-72 text-right text-[12px] text-[var(--dls-text-secondary)]">{editTeamLockedReason}</span></span>
-        : undefined}>
+      action={team ? (
+        <PublicPart path="dashboard.members.detail.edit" value={{ label: "Edit team", disabled: !canEditTeam }}>
+          {({ label }) => canEditTeam
+            ? <LinkButton size="sm" variant="secondary" href={`${getMembersTeamsRoute(orgSlug)}?editTeam=${encodeURIComponent(teamId)}`} data-testid="team-edit">{label}</LinkButton>
+            : <span className="flex flex-col items-end gap-1">
+                <DenButton size="sm" variant="secondary" disabled title={editTeamLockedReason} data-testid="team-edit-locked">{label}</DenButton>
+                <span className="max-w-72 text-right text-[12px] text-[var(--dls-text-secondary)]">{editTeamLockedReason}</span>
+              </span>}
+        </PublicPart>
+      ) : undefined}>
       {workbotHref && team ? (
         <div className="mt-6 flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-y border-[var(--den-list-line)] py-1.5">
           <span className="text-sm font-medium">Workbot</span>
@@ -128,7 +135,9 @@ export function TeamDetailScreen({ teamId, initialTab = null }: { teamId: string
         {activeTab === "overview" ? (
           <div role="tabpanel" aria-label="Members">
             {teamMembers.length === 0 ? (
-              <p className="border-y border-[var(--den-list-line)] py-4 text-[13px] text-[var(--dls-text-secondary)]">This team has no members yet.</p>
+              <PublicPart path="dashboard.members.detail.empty" value={{ label: "This team has no members yet." }}>
+                {({ label }) => <p className="border-y border-[var(--den-list-line)] py-4 text-[13px] text-[var(--dls-text-secondary)]">{label}</p>}
+              </PublicPart>
             ) : (
               <RowList label={`People in ${team?.name ?? "this team"}`} testId="team-members-list" header={<RowListHeader lead="Member"><RowLaneLabel lane={TEAM_MEMBER_ROLE_LANE}>Role</RowLaneLabel></RowListHeader>}>
                 {teamMembers.map((member) => {

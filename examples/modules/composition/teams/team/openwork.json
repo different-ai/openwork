@@ -1,0 +1,5 @@
+{
+  "id": "team",
+  "name": "Team tools",
+  "client": "./workspace.ts"
+}

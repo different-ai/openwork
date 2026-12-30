@@ -1,0 +1,12 @@
+{
+  "id": "remote-summary",
+  "name": "Remote Summary",
+  "version": "0.5.0",
+  "permissions": ["connections.call", "models.request", "library.add"],
+  "reason": "Send the text you enter to the separately hosted summary worker. It asks OpenWork to summarize it using the listed model and returns the result for display.",
+  "actions": [{ "id": "summarize", "title": "Summarize", "kind": "run", "input": "text", "result": "show" }],
+  "surfaces": { "library": { "title": "Remote Summary", "buttons": ["summarize"] } },
+  "models": ["gwm_REPLACE_ME"],
+  "connections": [{ "connectionId": "REPLACE_CONNECTION_ID", "tool": "read_module_step" }],
+  "remote": { "connectionId": "REPLACE_CONNECTION_ID", "tool": "read_module_step" }
+}

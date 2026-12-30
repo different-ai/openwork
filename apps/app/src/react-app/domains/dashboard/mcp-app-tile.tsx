@@ -17,6 +17,7 @@ import { McpAppSandboxView, sameMcpAppDocument, type PreservedMcpAppResult } fro
 import { snapshotMcpAppArguments, type McpAppOrigin } from "@/components/chat/mcp-app-origin";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { useWorkspace } from "@/react-app/shell/workspace-provider";
 import { onCloudCredentialRefreshed, readCloudCredentialRevision } from "@/react-app/domains/connections/cloud-credential-revision";
 import { DashboardTileShell, type DashboardTileActions } from "./dashboard-tile-shell";
@@ -707,18 +708,20 @@ function McpAppTileContent({
         entryId={entry.id}
         subtitle={entry.serverName}
         badge={badge ? (
-          <span
-            className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] text-muted-foreground"
-            role="status"
-            aria-live="polite"
-            data-dashboard-cache-state={refreshState}
-          >
+          <PublicPart path="catalog.tile.badge" active={surfaceActive} value={{ refreshing: refreshState === "refreshing", failed: state.phase === "error" || refreshState === "failed" }}>
             <span
-              className={`size-1.5 rounded-full ${state.phase === "error" || refreshState === "failed" || (state.phase === "ready" && !interactiveEndpoint) ? "bg-amber-500" : "bg-emerald-500"}`}
-              aria-hidden
-            />
-            {badge}
-          </span>
+              className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] text-muted-foreground"
+              role="status"
+              aria-live="polite"
+              data-dashboard-cache-state={refreshState}
+            >
+              <span
+                className={`size-1.5 rounded-full ${state.phase === "error" || refreshState === "failed" || (state.phase === "ready" && !interactiveEndpoint) ? "bg-amber-500" : "bg-emerald-500"}`}
+                aria-hidden
+              />
+              {badge}
+            </span>
+          </PublicPart>
         ) : undefined}
         onRefresh={run}
         refreshing={refreshState === "refreshing" || loadingDocument}
@@ -732,21 +735,25 @@ function McpAppTileContent({
                 ? "This artifact modifies data when it runs, so it only runs when you ask."
                 : "Run once to enable automatic loading and refresh for this tile."}
             </p>
-            <Button variant="outline" size="sm" onClick={run} aria-label={`Run ${entry.title}`}>
-              <Play className="size-4" /> Run
-            </Button>
+            <PublicPart path="catalog.tile.run" active={surfaceActive} value={{ Icon: Play, requiresApproval: entry.requiresApproval === true }}>
+              {({ Icon }) => <Button variant="outline" size="sm" onClick={run} aria-label={`Run ${entry.title}`}>
+                <Icon className="size-4" /> Run
+              </Button>}
+            </PublicPart>
           </div>
         ) : null}
         {state.phase === "connection" ? <DashboardConnectionCard key={JSON.stringify([cacheScopeKey, state.connection.connectionId, nonce])}
           toolName={state.toolName} toolCallId={`${entry.id}:${nonce}`} output={state.output}
           onConnected={run} /> : null}
         {state.phase === "error" ? (
-          <p className="pt-3 text-xs text-muted-foreground" role="status">{state.message}</p>
+          <PublicPart path="catalog.tile.error" active={surfaceActive} value={{}}>
+            <p className="pt-3 text-xs text-muted-foreground" role="status">{state.message}</p>
+          </PublicPart>
         ) : null}
         {state.phase === "closed" ? (
-          <p className="pt-3 text-xs text-muted-foreground" role="status">
-            This artifact closed its view. Use refresh to launch it again.
-          </p>
+          <PublicPart path="catalog.tile.closed" active={surfaceActive} value={{ label: "This artifact closed its view. Use refresh to launch it again." }}>
+            {({ label }) => <p className="pt-3 text-xs text-muted-foreground" role="status">{label}</p>}
+          </PublicPart>
         ) : null}
         {state.phase === "ready" && measuredGeometryIdentity === geometryIdentity ? (
           origin ?
@@ -810,31 +817,37 @@ function McpAppTileContent({
               />
             </div>
           : (
-            <p className="pt-3 text-xs text-muted-foreground" role="status">
-              This saved artifact view is unavailable until its workspace reconnects.
-            </p>
+            <PublicPart path="catalog.tile.disconnected" active={surfaceActive} value={{ label: "This saved artifact view is unavailable until its workspace reconnects." }}>
+              {({ label }) => <p className="pt-3 text-xs text-muted-foreground" role="status">{label}</p>}
+            </PublicPart>
           )
         ) : null}
       </DashboardTileShell>
       {holdsPlaceholder ? <span className="sr-only" role="status">Loading {entry.title}</span> : null}
       {loadingDocument && !holdsPlaceholder ? (
-        <div className="absolute inset-0 z-10 flex flex-col gap-3 rounded-xl bg-background p-3" role="status" aria-label={`Loading ${entry.title}`} data-dashboard-loading>
-          <span className="text-xs text-muted-foreground">Loading {entry.title}</span>
-          <Skeleton className="h-4 w-2/3" />
-          <Skeleton className="min-h-24 w-full flex-1" />
-        </div>
+        <PublicPart path="catalog.tile.loading" active={surfaceActive} value={{}}>
+          <div className="absolute inset-0 z-10 flex flex-col gap-3 rounded-xl bg-background p-3" role="status" aria-label={`Loading ${entry.title}`} data-dashboard-loading>
+            <span className="text-xs text-muted-foreground">Loading {entry.title}</span>
+            <Skeleton className="h-4 w-2/3" />
+            <Skeleton className="min-h-24 w-full flex-1" />
+          </div>
+        </PublicPart>
       ) : null}
       {chromeTarget === undefined && state.phase === "ready" && !loadingDocument && !state.lifetime.failed && refreshState !== "idle" ? (
-        <div className="pointer-events-none absolute right-10 top-1 z-10 rounded bg-background/90 px-2 py-1 text-[11px] text-muted-foreground"
-          role="status" aria-live="polite" data-dashboard-cache-state={refreshState}>
-          {refreshState === "refreshing" ? "Updating…" : "Refresh failed · showing last good data"}
-        </div>
+        <PublicPart path="catalog.tile.refreshStatus" active={surfaceActive} value={{ failed: refreshState === "failed", inToolbar: false }}>
+          <div className="pointer-events-none absolute right-10 top-1 z-10 rounded bg-background/90 px-2 py-1 text-[11px] text-muted-foreground"
+            role="status" aria-live="polite" data-dashboard-cache-state={refreshState}>
+            {refreshState === "refreshing" ? "Updating…" : "Refresh failed · showing last good data"}
+          </div>
+        </PublicPart>
       ) : null}
       {chromeTarget ? createPortal(<>
         {state.phase === "ready" && !loadingDocument && !state.lifetime.failed && refreshState !== "idle" ? (
-          <span className="whitespace-nowrap px-1 text-xs text-muted-foreground" role="status" aria-live="polite" data-dashboard-cache-state={refreshState}>
-            {refreshState === "refreshing" ? "Updating…" : "Refresh failed · showing last good data"}
-          </span>
+          <PublicPart path="catalog.tile.refreshStatus" active={surfaceActive} value={{ failed: refreshState === "failed", inToolbar: true }}>
+            <span className="whitespace-nowrap px-1 text-xs text-muted-foreground" role="status" aria-live="polite" data-dashboard-cache-state={refreshState}>
+              {refreshState === "refreshing" ? "Updating…" : "Refresh failed · showing last good data"}
+            </span>
+          </PublicPart>
         ) : null}
         {renderActions?.({ onRefresh: run, refreshing: refreshState === "refreshing" || loadingDocument })}
       </>, chromeTarget) : null}

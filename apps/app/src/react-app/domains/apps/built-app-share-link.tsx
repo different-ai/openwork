@@ -5,6 +5,7 @@ import { DenApiError, type DenClient } from "@/app/lib/den";
 import { openDesktopUrl } from "@/app/lib/desktop";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 
 type BuiltAppShareLinkTarget = { client: DenClient; orgId: string; appId: string };
 
@@ -47,7 +48,9 @@ function OrganizationLink({ client, orgId, appId }: BuiltAppShareLinkTarget) {
   if (error || !query.data) return (
     <div className="space-y-3">
       <p role="alert" className="text-destructive">Could not check the organization link. Try again.</p>
-      <Button variant="outline" size="sm" onClick={() => void query.refetch()}>Try again</Button>
+      <PublicPart path="catalog.sharing.organization.link.retry" value={{ label: "Try again" }}>
+        {({ label }) => <Button variant="outline" size="sm" onClick={() => void query.refetch()}>{label}</Button>}
+      </PublicPart>
     </div>
   );
 
@@ -55,16 +58,22 @@ function OrganizationLink({ client, orgId, appId }: BuiltAppShareLinkTarget) {
   return (
     <div className="space-y-4">
       <div className="space-y-1">
-        <h3 className="font-medium">Link for your organization</h3>
+        <PublicPart path="catalog.sharing.organization.link.heading" value={{ label: "Link for your organization" }}>
+          {({ label }) => <h3 className="font-medium">{label}</h3>}
+        </PublicPart>
         <p className="text-muted-foreground">People you share this with can open it in a browser after signing in to OpenWork. They see live data from their own connected tools.</p>
       </div>
       <p className="select-all break-all rounded-md border px-3 py-2 text-xs text-muted-foreground">{url}</p>
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" onClick={() => void copyLink(url)}><Copy className="size-4" />Copy link</Button>
-        <Button variant="outline" size="sm" onClick={() => {
-          setLinkStatus(null);
-          void openDesktopUrl(url).catch(() => setLinkStatus("open-failed"));
-        }}><ExternalLink className="size-4" />Open in browser</Button>
+        <PublicPart path="catalog.sharing.organization.link.copy" value={{ Icon: Copy, label: "Copy link", copied: linkStatus === "copied" }}>
+          {({ Icon, label }) => <Button size="sm" onClick={() => void copyLink(url)}><Icon className="size-4" />{label}</Button>}
+        </PublicPart>
+        <PublicPart path="catalog.sharing.organization.link.open" value={{ Icon: ExternalLink, label: "Open in browser" }}>
+          {({ Icon, label }) => <Button variant="outline" size="sm" onClick={() => {
+            setLinkStatus(null);
+            void openDesktopUrl(url).catch(() => setLinkStatus("open-failed"));
+          }}><Icon className="size-4" />{label}</Button>}
+        </PublicPart>
       </div>
       {linkStatus === "copied" ? <p role="status" className="text-muted-foreground">Link copied.</p> : null}
       {linkStatus === "copy-failed" ? <p role="alert" className="text-destructive">Could not copy the link. Select and copy the URL above.</p> : null}

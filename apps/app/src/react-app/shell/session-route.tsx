@@ -1,3 +1,4 @@
+import { useCompositionPage } from "./composition-surfaces";
 import { focusPromptSoon } from "../domains/session/surface/composer/prompt-focus";
 import { toggleWorkbenchArchive } from "@/react-app/domains/session/chat/workbench-archive-shortcut";
 /** @jsxImportSource react */
@@ -44,6 +45,7 @@ import { canCreateWorkspaces } from "@/app/lib/workspace-creation-policy";
 import { proxyFailure, sandboxTransitionNote } from "@/react-app/kernel/sandbox-transition";
 import { createClient, isPromptAdmissionUnknown, unwrap } from "@/app/lib/opencode";
 import { assertEngineHasModel, modelNotFoundError } from "./engine-model-check";
+import { getModelBehaviorSummary, nextModelBehaviorValue, persistentUnavailable, previousModelBehaviorValue, sanitizeModelBehaviorValue, turnEffort } from "@/app/lib/model-behavior";
 import { sendWithModelUnavailableRetry } from "@/react-app/domains/session/sync/model-unavailable-retry";
 import { cloudPermissionChildId, useCloudPermissionChildTitle } from "@/react-app/domains/session/sync/cloud-delegation-permission";
 import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText } from "@/app/lib/opencode-v2-adapter";
@@ -209,7 +211,6 @@ import { draftToParts } from "@/react-app/domains/session/sync/draft-parts";
 import { resolveMediaAnalysisModel } from "@/react-app/domains/session/sync/media-understanding";
 import { useSessionInteractions } from "@/react-app/domains/session/sync/use-session-interactions";
 import { useModelBehavior } from "@/react-app/domains/session/surface/use-model-behavior";
-import { getModelBehaviorSummary, nextModelBehaviorValue, previousModelBehaviorValue, sanitizeModelBehaviorValue } from "@/app/lib/model-behavior";
 import { computeModelAvailability, createUnavailableConfirmationGate, type ModelAvailability } from "@/react-app/domains/session/surface/model-availability";
 import { useModelRemovalConfirmation } from "@/react-app/domains/session/surface/use-model-removal-confirmation";
 import { closestAvailableModel } from "@/react-app/domains/session/surface/model-removal";
@@ -378,7 +379,7 @@ import {
 import { WorkspaceProvider } from "./workspace-provider";
 import { sameOpenTargets, type OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
 import { SettingsSurface } from "./settings-route";
-import { readWorkspaceDefaultModel, setWorkspaceDefaultModel, useWorkspaceDefaultModel, workspaceModelScope, writeStoredDefaultModel } from "@/react-app/kernel/model-config";
+import { projectModelScope, readWorkspaceDefaultModel, setWorkspaceDefaultModel, useWorkspaceDefaultModel, workspaceModelScope, writeStoredDefaultModel } from "@/react-app/kernel/model-config";
 import { useWorkspaceDefaultModelSync } from "@/react-app/kernel/workspace-default-model-sync";
 import { useWorkspaceModelProfile } from "@/react-app/kernel/use-workspace-model-default";
 import {
@@ -710,14 +711,21 @@ export function SessionRoute() {
   const modelProfileId = useWorkspaceModelProfile();
   const workspaceDefaultScope = workspaceModelScope({ profileId: modelProfileId,
     workspaceId: selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId, opencodeBaseUrl, localRuntime: isDesktopRuntime() });
-  const workspaceDefault = useWorkspaceDefaultModel(workspaceDefaultScope);
+  const savedWorkspaceDefault = useWorkspaceDefaultModel(workspaceDefaultScope);
+  const newChatProjectId = sessionManagementStore((state) => !projects.active || !selectedWorkspaceId || selectedWorkspaceId !== projects.homeId ? undefined
+    : selectedSessionId ? state.groupsByWorkspace[selectedWorkspaceId]?.assignments[selectedSessionId]
+      : new URLSearchParams(location.search).get("draftGroup") || undefined);
+  const projectDefault = useWorkspaceDefaultModel(projectModelScope(workspaceDefaultScope, newChatProjectId));
+  const workspaceDefault = projectDefault ?? savedWorkspaceDefault;
   const [unusableOrgDefaultKey, setUnusableOrgDefaultKey] = useState<string | null>(null);
   const orgNewTaskModel = useMemo(() => {
     const model = orgDefaultModelForEngine(orgConfiguredDefaultModel, opencodeBaseUrl);
     return model && `${model.providerID}/${model.modelID}` !== unusableOrgDefaultKey ? model : null;
   }, [orgConfiguredDefaultModel, opencodeBaseUrl, unusableOrgDefaultKey]);
-  const newChatDefault = newChatDefaultModel({ workspaceDefault, orgDefault: orgNewTaskModel,
-    appDefault: { model: local.prefs.defaultModel, variant: local.prefs.modelVariant ?? null } });
+  const appNewChatDefault = { orgDefault: orgNewTaskModel,
+    appDefault: { model: local.prefs.defaultModel, variant: local.prefs.modelVariant ?? null } };
+  const newChatDefault = newChatDefaultModel({ workspaceDefault, ...appNewChatDefault });
+  const sharedNewChatDefault = newChatDefaultModel({ workspaceDefault: savedWorkspaceDefault, ...appNewChatDefault });
   const configuredNewTaskModel = newChatDefault.model;
   const autoAccessWorkspace = { openworkServerClient: selectedWorkspaceEndpoint?.client ?? null,
     workspaceId: selectedWorkspaceEndpoint?.workspaceId ?? "" };
@@ -727,16 +735,20 @@ export function SessionRoute() {
   const newTaskModel = modelForNewTask(configuredNewTaskModel, observedAutoStatus, autoChecking);
   const newTaskVariant = newChatDefault.variant;
   useWorkspaceDefaultModelSync({ endpoint: selectedWorkspaceEndpoint, connected: !selectedWorkspaceError,
-    model: newTaskModel, variant: newTaskVariant, pending: autoChecking });
-  const changeNewTaskModel = useCallback((model: ModelRef, variant: string | null = null) => {
+    model: modelForNewTask(sharedNewChatDefault.model, observedAutoStatus, autoChecking), variant: sharedNewChatDefault.variant, pending: autoChecking });
+  const saveNewTaskModel = useCallback((model: ModelRef, variant: string | null, projectId: string | undefined) => {
     const scope = workspaceModelScope({ profileId: modelProfileId,
       workspaceId: selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId, opencodeBaseUrl, localRuntime: isDesktopRuntime() });
     if (scope) {
-      if (!setWorkspaceDefaultModel(scope, model, variant)) toast.error("Workspace default could not be saved.");
+      if (!setWorkspaceDefaultModel(projectModelScope(scope, projectId) ?? scope, model, variant)) toast.error(`${projectId ? "Project" : "Workspace"} default could not be saved.`);
     } else if (!selectedWorkspaceId) {
       local.setPrefs((previous) => ({ ...previous, defaultModel: model, modelVariant: variant }));
     }
   }, [modelProfileId, selectedWorkspaceEndpoint?.workspaceId, selectedWorkspaceId, opencodeBaseUrl, local]);
+  const changeNewTaskModel = useCallback((model: ModelRef, variant: string | null = null) => saveNewTaskModel(model, variant, newChatProjectId),
+    [saveNewTaskModel, newChatProjectId]);
+  const replacedProjectId = projectDefault ? newChatProjectId : undefined;
+  const replaceNewTaskModel = useCallback((model: ModelRef) => saveNewTaskModel(model, null, replacedProjectId), [saveNewTaskModel, replacedProjectId]);
   const routeNavigationRef = useRef({ locationKey: location.key, generation: 0 });
   if (routeNavigationRef.current.locationKey !== location.key) {
     routeNavigationRef.current = {
@@ -1540,8 +1552,8 @@ export function SessionRoute() {
   ]);
   const newTaskLunaReplacement = openWorkModelsLunaReplacement(configuredNewTaskModel, entitledModelOptions);
   useEffect(() => {
-    if (newTaskLunaReplacement) changeNewTaskModel(newTaskLunaReplacement, null);
-  }, [newTaskLunaReplacement?.providerID, newTaskLunaReplacement?.modelID, changeNewTaskModel]);
+    if (newTaskLunaReplacement) replaceNewTaskModel(newTaskLunaReplacement);
+  }, [newTaskLunaReplacement?.providerID, newTaskLunaReplacement?.modelID, replaceNewTaskModel]);
   const { query: initialAutoAccess } = useAutoAccess(entitledModelOptions.some(isAutoModel) || Boolean(configuredNewTaskModel && isAutoModel(configuredNewTaskModel)), autoAccessWorkspace);
   useEffect(() => {
     if ((initialAutoAccess.isPending && initialAutoAccess.fetchStatus !== "idle") || freeAutoSwitchedOff(initialAutoAccess.data)) return;
@@ -1805,9 +1817,9 @@ export function SessionRoute() {
       return;
     }
     if (targetSessionId) useSessionModelStore.getState().setModel(targetSessionId, replacement, null);
-    else changeNewTaskModel(replacement, null);
+    else replaceNewTaskModel(replacement);
     if (previous) useModelRecoveryStore.getState().record(recoveryChatKey, { previous, replacement });
-  }, [activityRouteActive, activeComposerModel, activeComposerTargetsSession, changeNewTaskModel, cloudProviderList, cloudProviderSyncReady, denAuth.isSignedIn, entitledModelOptions, entitledOrgDefaultModel, providerListQuery.data, organizationModelsEmpty, resolveModelAvailability, selectedModelUnavailableKey, selectedSessionId, workspaceDefault, organizationRemovalConfirmed, recoveryChatKey, modelPicker.actionOptions, rememberedModelTitles, modelRemovalConfirmation.assignedModels]);
+  }, [activityRouteActive, activeComposerModel, activeComposerTargetsSession, replaceNewTaskModel, cloudProviderList, cloudProviderSyncReady, denAuth.isSignedIn, entitledModelOptions, entitledOrgDefaultModel, providerListQuery.data, organizationModelsEmpty, resolveModelAvailability, selectedModelUnavailableKey, selectedSessionId, workspaceDefault, organizationRemovalConfirmed, recoveryChatKey, modelPicker.actionOptions, rememberedModelTitles, modelRemovalConfirmation.assignedModels]);
 
   const hasUsableModel = Boolean(activeComposerModel && !selectedModelUnavailable);
   const canCreateTask = Boolean(
@@ -1959,6 +1971,7 @@ export function SessionRoute() {
     navigate(add ? `${target}?add=${add}` : target, { state: { workspaceId, sessionId, connectorFromNewSession, connectorDraftGroup } });
   }, [location.pathname, location.search, navigate, selectedSessionId, selectedWorkspaceId, sidebarActiveWorkspaceId]);
 
+  const appPage = useCompositionPage(location.pathname, selectedWorkspaceId);
   const extensionsMainOpen = /^\/(?:workspace\/[^/]+\/)?extensions(?:\/|$)/.test(location.pathname);
   const connectedAppReturnRef = useRef({ attempt: 0, enabled: false, mayPrefill: false });
   connectedAppReturnRef.current.enabled = onboardingImprovement && Boolean(starterIdentity);
@@ -2116,6 +2129,7 @@ export function SessionRoute() {
         const assertCurrent = () => {
           assertWorkspaceChat(targetSessionId);
           assertQueuedSendCurrent(targetSessionId, generation);
+          if (draft.persistent && !draft.persistent.current()) throw new Error(persistentUnavailable);
           if (sessionWorkHeld(opencodeBaseUrl, targetSessionId)) throw new Error("This conversation is being archived.");
         };
         const text = (draft.resolvedText ?? draft.text).trim();
@@ -2129,7 +2143,8 @@ export function SessionRoute() {
           assertCurrent();
           const sessionModelSelection = getSessionModelSelection(targetSessionId);
           const sendModel = sessionModelSelection?.model ?? local.prefs.defaultModel;
-          const sendVariant = sessionModelSelection ? sessionModelSelection.variant : modelVariantValue;
+          const savedEffort = sessionModelSelection ? sessionModelSelection.variant : modelVariantValue;
+          const sendVariant = turnEffort(sendModel, savedEffort, draft.persistent);
           const sendAgent = agent === undefined ? getSessionAgentSelection(targetSessionId, newTaskAgent) : agent;
           if (sendModel && resolveModelAvailability(sendModel).status === "unavailable") {
             throw modelNotFoundError(sendModel);
@@ -2158,6 +2173,7 @@ export function SessionRoute() {
                 ? opencodeClient
                 : createClient(opencodeBaseUrl, selectedWorkspaceRoot || undefined,
                   { token: selectedWorkspaceServerToken, mode: "openwork" }, { desktopTransport: "main" });
+              if (draft.persistent && (!isOpencodeV2Client(promptClient) || draft.command || draft.mode !== "prompt")) throw new Error(persistentUnavailable);
               if (unwrap(await promptClient.session.get({ sessionID: targetSessionId })).time.archived) {
                 throw new Error("This session is archived. Restore it before sending.");
               }
@@ -2250,6 +2266,7 @@ export function SessionRoute() {
                       model: sendModel ?? undefined,
                       agent: sendAgent ?? undefined,
                       ...(sendVariant ? { variant: sendVariant } : {}),
+                      ...(draft.persistent ? { persistent: draft.persistent } : {}),
                       system,
                     },
                     send: (request) => promptClient.session.promptAsync(cloudEngine && delivery ? { ...request, ...delivery } : request),
@@ -2266,7 +2283,7 @@ export function SessionRoute() {
                     throw new Error(serializeSDKError(result.error));
                   }
                   if (sendModel && getQueuedSendGeneration(targetSessionId) === generation) {
-                    useSessionModelStore.getState().setModel(targetSessionId, sendModel, sendVariant ?? null);
+                    useSessionModelStore.getState().setModel(targetSessionId, sendModel, savedEffort ?? null);
                   }
                 },
                 unrevert: async () => {
@@ -2542,6 +2559,7 @@ export function SessionRoute() {
         const assertCurrent = () => {
           assertWorkspaceChat(targetSessionId);
           assertQueuedSendCurrent(targetSessionId, generation);
+          if (draft.persistent && !draft.persistent.current()) throw new Error(persistentUnavailable);
           if (sessionWorkHeld(endpoint.opencodeBaseUrl, targetSessionId)) throw new Error("This conversation is being archived.");
         };
         const text = (draft.resolvedText ?? draft.text).trim();
@@ -2555,7 +2573,8 @@ export function SessionRoute() {
           assertCurrent();
           const sessionModelSelection = getSessionModelSelection(targetSessionId);
           const sendModel = sessionModelSelection?.model ?? local.prefs.defaultModel;
-          const sendVariant = sessionModelSelection ? sessionModelSelection.variant : modelVariantValue;
+          const savedEffort = sessionModelSelection ? sessionModelSelection.variant : modelVariantValue;
+          const sendVariant = turnEffort(sendModel, savedEffort, draft.persistent);
           const sendAgent = agent === undefined ? getSessionAgentSelection(targetSessionId, newTaskAgent) : agent;
           if (draft.mode === "prompt" && !draft.command && !isCloudEngineBaseUrl(endpoint.opencodeBaseUrl)) {
             await assertEngineHasModel({
@@ -2580,6 +2599,7 @@ export function SessionRoute() {
                 ? workspaceOpencodeClient
                 : createClient(endpoint.opencodeBaseUrl, workspaceRoot || undefined,
                   { token: endpoint.token, mode: "openwork" }, { desktopTransport: "main" });
+              if (draft.persistent && (!isOpencodeV2Client(promptClient) || draft.command || draft.mode !== "prompt")) throw new Error(persistentUnavailable);
               if (unwrap(await promptClient.session.get({ sessionID: targetSessionId })).time.archived) {
                 throw new Error("This session is archived. Restore it before sending.");
               }
@@ -2660,6 +2680,7 @@ export function SessionRoute() {
                       model: sendModel ?? undefined,
                       agent: sendAgent ?? undefined,
                       ...(sendVariant ? { variant: sendVariant } : {}),
+                      ...(draft.persistent ? { persistent: draft.persistent } : {}),
                       system,
                     },
                     send: (request) => promptClient.session.promptAsync(request),
@@ -2676,7 +2697,7 @@ export function SessionRoute() {
                     throw new Error(serializeSDKError(result.error));
                   }
                   if (sendModel && getQueuedSendGeneration(targetSessionId) === generation) {
-                    useSessionModelStore.getState().setModel(targetSessionId, sendModel, sendVariant ?? null);
+                    useSessionModelStore.getState().setModel(targetSessionId, sendModel, savedEffort ?? null);
                   }
                 },
                 unrevert: async () => {
@@ -3057,11 +3078,14 @@ export function SessionRoute() {
   );
 
 
-  const applyWorkspaceDefaultToSession = useCallback((sessionId: string, endpoint: ResolvedWorkspaceEndpoint) => {
+  const chatProjectId = useCallback((workspaceId: string, sessionId: string | undefined) => projects.active && workspaceId === projects.homeId && sessionId
+    ? sessionManagementStore.getState().groupsByWorkspace[workspaceId]?.assignments[sessionId] : undefined, [projects.active, projects.homeId]);
+
+  const applyWorkspaceDefaultToSession = useCallback((sessionId: string, endpoint: ResolvedWorkspaceEndpoint, projectId?: string) => {
     if (getSessionModelSelection(sessionId)) return;
     const scope = workspaceModelScope({ profileId: modelProfileId, workspaceId: endpoint.workspaceId,
       opencodeBaseUrl: endpoint.opencodeBaseUrl, localRuntime: isDesktopRuntime() });
-    const { model, variant } = newChatDefaultModel({ workspaceDefault: readWorkspaceDefaultModel(scope),
+    const { model, variant } = newChatDefaultModel({ workspaceDefault: readWorkspaceDefaultModel(projectModelScope(scope, projectId)) ?? readWorkspaceDefaultModel(scope),
       orgDefault: orgDefaultModelForEngine(orgConfiguredDefaultModel, endpoint.opencodeBaseUrl),
       appDefault: { model: local.prefs.defaultModel, variant: local.prefs.modelVariant ?? null } });
     const availableModel = modelForNewTask(model, observedAutoStatus, autoChecking);
@@ -3130,7 +3154,7 @@ export function SessionRoute() {
       useComposerStateStore.setState({ pendingFocusSessionId: session.id });
       rememberPendingCreatedSession(workspaceId, session.id);
       seedCreatedSessionSnapshot(workspaceId, session);
-      applyWorkspaceDefaultToSession(session.id, sessionEndpoint);
+      applyWorkspaceDefaultToSession(session.id, sessionEndpoint, chatProjectId(workspaceId, sideChatOwner?.sessionId));
       useSessionAgentStore.getState().setAgent(session.id, agent);
       setSessionsByWorkspaceId((current) => {
         const next = {
@@ -3201,7 +3225,7 @@ export function SessionRoute() {
       }
       return null;
     }
-  }, [applyWorkspaceDefaultToSession, developerMode, endpointForWorkspace, loading, navigateToWorkspaceSession, newTaskAgent, parentSideChatsEnabled, refreshCloudProviderSync, refreshRouteState, reloadWorkspaceSessions, rememberPendingCreatedSession, retryingWorkspaceIds, selectedWorkspaceId, sideChatLinkFor, workspaces]);
+  }, [applyWorkspaceDefaultToSession, chatProjectId, developerMode, endpointForWorkspace, loading, navigateToWorkspaceSession, newTaskAgent, parentSideChatsEnabled, refreshCloudProviderSync, refreshRouteState, reloadWorkspaceSessions, rememberPendingCreatedSession, retryingWorkspaceIds, selectedWorkspaceId, sideChatLinkFor, workspaces]);
 
   const handleCreateTaskInWorkspace = useCallback((workspaceId: string) => {
     openNewSessionDraft({ workspaceId }, navigate);
@@ -4215,13 +4239,14 @@ export function SessionRoute() {
     markComposerAutoSend(session.id, pendingConversationAutoSendPayload(pending, endpoint, session.id));
     useComposerStateStore.setState({ pendingFocusSessionId: session.id });
     rememberPendingCreatedSession(workspaceId, session.id);
-    applyWorkspaceDefaultToSession(session.id, endpoint);
+    applyWorkspaceDefaultToSession(session.id, endpoint, projects.active && workspaceId === projects.homeId
+      ? pending.destination.groupId ?? chatProjectId(workspaceId, pending.destination.parent?.sessionId) : undefined);
     const next = { ...sessionsByWorkspaceIdRef.current, [workspaceId]: mergeWorkspaceRouteSession(sessionsByWorkspaceIdRef.current[workspaceId] ?? [], session) };
     sessionsByWorkspaceIdRef.current = next;
     setSessionsByWorkspaceId(next);
     void reloadWorkspaceSessions(workspaceId);
     publishPendingSideChat(pending, session, workspaceTitle);
-  }, [applyWorkspaceDefaultToSession, cloudOrganizationId, refreshCloudProviderSync, reloadWorkspaceSessions, rememberPendingCreatedSession, selectedWorkspaceId, sessionsByWorkspaceIdRef, setSessionsByWorkspaceId]);
+  }, [applyWorkspaceDefaultToSession, chatProjectId, projects.active, projects.homeId, cloudOrganizationId, refreshCloudProviderSync, reloadWorkspaceSessions, rememberPendingCreatedSession, selectedWorkspaceId, sessionsByWorkspaceIdRef, setSessionsByWorkspaceId]);
 
   type PreparedChatWorkspace = { workspaceId: string; title: string; path: string; endpoint: ResolvedWorkspaceEndpoint };
   const handleCreateWorkspace = useCallback(async (
@@ -4344,6 +4369,7 @@ export function SessionRoute() {
 
   const handleChatFirstTask = useCallback(async (prompt: string, attachments?: ComposerAttachment[], handoff?: NewTaskComposerHandoff) => {
     const pending = beginPendingConversation({ scope: sessionDraftScope, destination: { workspaceId: "" },
+      ...(handoff?.persistent ? { persistent: handoff.persistent } : {}),
       submitted: handoff?.submitted ?? { draft: prompt, attachments: attachments ?? [], mentions: {}, pasteParts: [], revertMessageId: null } });
     handoff?.consume?.();
     openPending(pending.id, `/session?pendingConversation=${pending.id}`);
@@ -4453,6 +4479,7 @@ export function SessionRoute() {
       opencodeBaseUrl={opencodeBaseUrl}
       openworkServerClient={selectedWorkspaceEndpoint?.client ?? null}
       workspaceId={selectedWorkspaceEndpoint?.workspaceId ?? ""}
+      projectId={newChatProjectId}
       selectedWorkspaceRoot={selectedWorkspaceRoot}
     >
     <ModelPickerMediaContext.Provider value={modelPicker.mediaCapabilities}>
@@ -4613,7 +4640,7 @@ export function SessionRoute() {
         />
       }
       primaryTitle={activityRouteActive ? t("activity.title") : appsRouteActive ? artifactsLabel : automationsRouteActive ? "Automations" : dashboardRouteActive ? artifactsLabel : undefined}
-      primarySurface={activityRouteActive || dashboardRouteActive || automationsRouteActive || extensionsMainOpen ? "flat" : undefined}
+      primarySurface={activityRouteActive || dashboardRouteActive || automationsRouteActive || extensionsMainOpen || appPage ? "flat" : undefined}
       primarySlotIsConversation={!activityRouteActive && Boolean(standingChatSlot || pendingConversation || remoteTaskRouteActive)}
       primaryHeader={remoteTaskRouteActive && remoteThreadKey ? <RemoteSessionHeader key={remoteThreadKey} threadKey={remoteThreadKey} navigation={remoteHelperNavigation} /> : undefined}
       onOpenRemoteTask={openRemoteTask}
@@ -4791,6 +4818,7 @@ export function SessionRoute() {
           const agent = newTaskAgent;
           const pending = beginPendingConversation({
             scope: sessionDraftScope, destination,
+            ...(handoff?.persistent ? { persistent: handoff.persistent } : {}),
             submitted: handoff?.submitted ?? { draft: prompt, attachments: attachments ?? [], mentions: {}, pasteParts: [], revertMessageId: null },
           }, handoff?.draftKey);
           handoff?.consume?.();
@@ -4887,7 +4915,7 @@ export function SessionRoute() {
       }}
       notFoundMessage={activityRouteActive || standingChatSlot || cloudChatRoute ? null : gatedRouteNotFoundMessage}
       mainContentTakeover={
-        activityRouteActive ? null : extensionsMainOpen ? (
+        activityRouteActive ? null : appPage ? appPage.content : extensionsMainOpen ? (
           <SettingsSurface
             standaloneExtensions
             libraryHeaderActionsTarget={libraryHeaderActionsTarget}
@@ -4896,7 +4924,7 @@ export function SessionRoute() {
           />
         ) : standingChatSlot ? null : workspaceTakeover
       }
-      mainContentTitle={extensionsMainOpen ? t("settings.tab_extensions") : workspaceTakeover && !standingChatSlot ? "Cloud workspace" : undefined}
+      mainContentTitle={appPage ? appPage.title : extensionsMainOpen ? t("settings.tab_extensions") : workspaceTakeover && !standingChatSlot ? "Cloud workspace" : undefined}
       mainContentHeaderActionsRef={extensionsMainOpen ? setLibraryHeaderActionsTarget
         : workspaceTakeover ? undefined
         : dashboardRouteActive ? setDashboardHeaderActionsTarget

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Home · OpenWork</title><link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/home.css">
+<script type="module" src="/home.mjs"></script></head>
+<body>
+<header><a class="brand" href="/apps">OpenWork</a><span class="crumb">Home</span><span class="status" id="status" aria-live="polite">Reading switches</span></header>
+<main class="wrap">
+  <div class="title">
+    <div><span class="eyebrow">Apartment</span><h1>Lights</h1></div>
+    <div class="row"><button id="default" hidden>Start here</button><button id="refresh">Refresh</button></div>
+  </div>
+  <p role="alert" hidden></p>
+  <div class="split">
+    <section class="panel">
+      <div class="row"><h2>Floor plan</h2><span class="subtle" id="count"></span></div>
+      <div id="rooms"></div>
+    </section>
+    <aside>
+      <section class="panel" id="routines">
+        <div class="row"><h2>Routines</h2></div>
+        <form>
+          <label>Room<select id="device"></select></label>
+          <label>Switch<select id="switch"><option value="off">Off</option><option value="on">On</option></select></label>
+          <label>Delay<select id="delay"><option value="10">10 seconds</option><option value="300">5 minutes</option><option value="3600">1 hour</option></select></label>
+          <button class="primary">Schedule</button>
+        </form>
+        <div id="alarms"></div>
+      </section>
+      <section class="panel"><h2>Recent changes</h2><div id="history"></div></section>
+    </aside>
+  </div>
+</main>
+</body>
+</html>

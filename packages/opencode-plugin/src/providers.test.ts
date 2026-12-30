@@ -176,6 +176,17 @@ test("spells reasoning variants per protocol and only from the catalog's declare
   assert.deepEqual(reasoningVariants("@opencode/ai/providers/anthropic", efforts, "claude-sonnet-4-5"), [], "manual-budget Claude gets no effort variants")
 })
 
+test("Responses variants respect enabled aliases, disabled efforts and models.dev defaults", () => {
+  const config = {
+    capabilities: { reasoning: { supported: true, effort: ["default", "low", "high"] } },
+    variants: { low: { disabled: true }, quick: { reasoningEffort: "low", body: { extra: true }, headers: { extra: "test" } } },
+  }
+  const variants = reasoningVariants("@opencode/ai/providers/openai", config, null)
+  assert.deepEqual(variants.map(({ id, settings }) => [id, settings?.reasoningEffort]), [["high", "high"], ["quick", "low"]])
+  assert.doesNotMatch(JSON.stringify(variants), /extra|default/)
+  assert.deepEqual(reasoningVariants("@opencode/ai/providers/openai", { ...config, capabilities: { reasoning: { supported: false } } }, null), [])
+})
+
 test("an openai-compatible gateway provider names its provider-options namespace", () => {
   const record = toProviderRecord(
     { id: "ipr_x", providerId: "together", name: "Together", credentialStatus: "ready", providerConfig: { npm: "@ai-sdk/openai-compatible", api: "https://gw/api/v1/providers/ipr_x" }, models: [] },

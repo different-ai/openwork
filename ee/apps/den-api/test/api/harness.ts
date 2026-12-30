@@ -270,7 +270,7 @@ export type FakeMcpDecision = { reply: true } | { reply: false; status: number; 
 
 export async function startFakeMcpServer(options: {
   tools: FakeMcpTool[]
-  decide?: (entry: { path: string; rpcMethod: string; authorization: string; rpcId: Json }) => FakeMcpDecision
+  decide?: (entry: { path: string; rpcMethod: string; authorization: string; rpcId: Json; params: Json }) => FakeMcpDecision
   toolResult?: (entry: { path: string; authorization: string; tool: string }) => { isError: boolean; text: string }
 }) {
   const wire: WireEntry[] = []
@@ -290,7 +290,7 @@ export async function startFakeMcpServer(options: {
     const sessionId = rpcMethod === "initialize"
       ? randomBytes(16).toString("hex")
       : typeof sessionHeader === "string" ? sessionHeader : undefined
-    const decision = options.decide?.({ path, rpcMethod, authorization, rpcId }) ?? { reply: true }
+    const decision = options.decide?.({ path, rpcMethod, authorization, rpcId, params }) ?? { reply: true }
     if (!decision.reply) {
       wire.push({ path, rpcMethod, authorization, status: decision.status, sessionId })
       response.writeHead(decision.status, decision.headers ?? {}).end(decision.body ?? "")
@@ -583,9 +583,9 @@ export async function bootDen(options: { env?: Record<string, string>; productio
     return text(field(issued.body, "token"), `MCP token for ${session.email} (${summary(issued)})`)
   }
 
-  async function callMcpTool(token: string, name: string, args: Record<string, unknown>): Promise<McpToolResult> {
+  async function callMcpTool(token: string, name: string, args: Record<string, unknown>, headers?: Record<string, string>): Promise<McpToolResult> {
     const response = await request(token, "POST", "/mcp/agent", {
-      headers: { accept: "application/json, text/event-stream" },
+      headers: { accept: "application/json, text/event-stream", ...headers },
       body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
     })
     const line = response.text.split("\n").find((entry) => entry.startsWith("data:"))

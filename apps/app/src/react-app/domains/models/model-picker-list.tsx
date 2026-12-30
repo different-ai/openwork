@@ -18,6 +18,8 @@ import { resolveSearchIntent, searchIntentSummary, searchIntentTag, searchModels
 import { useModelShortcutsStore } from "@/react-app/domains/shortcuts/model-shortcuts-store";
 import { formatChord, resolveShortcutOs } from "@/react-app/domains/shortcuts/shortcut-keys";
 import { ModelPickerMediaContext } from "@/react-app/kernel/model-picker-media";
+import { useWorkspaceMaybe } from "@/react-app/shell/workspace-provider";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 
 export function ModelSourceIcon({ model }: { model: ModelRef & { source?: ModelOption["source"] } }) {
   const source = modelSource(model);
@@ -39,8 +41,22 @@ const MIXED_GROUPS = new Set(["Pinned", "Recent", "OpenWork Models", SEARCH_GROU
 
 function ModelLoadingRows({ rows = 3, label = "Loading models", still = false }: { rows?: number; label?: string; still?: boolean }) {
   return <div role="status" aria-label={label} data-testid={still ? "model-catalog-unloaded" : "model-catalog-loading"} className={still ? "px-2 pb-2 [&_[data-slot=skeleton]]:animate-none [&_[data-slot=skeleton]]:bg-gray-4" : "px-2 pb-2"}>
-    {Array.from({ length: rows }, (_, index) => index).map((index) => <div key={index} className="flex h-9 items-center gap-2.5 px-2"><Skeleton className="size-4 rounded" /><Skeleton className={`h-2.5 rounded ${index % 2 ? "w-28" : "w-36"}`} /></div>)}
+    <PublicPart path="models.picker.loading" value={{ rows, still }}>
+      {Array.from({ length: rows }, (_, index) => index).map((index) => <div key={index} className="flex h-9 items-center gap-2.5 px-2"><Skeleton className="size-4 rounded" /><Skeleton className={`h-2.5 rounded ${index % 2 ? "w-28" : "w-36"}`} /></div>)}
+    </PublicPart>
   </div>;
+}
+
+function RetryModels({ label, disabled, retry }: { label: string; disabled: boolean; retry: () => Promise<void> }) {
+  return <PublicPart path="models.picker.notice.retry" value={{ label, disabled }}>
+    {({ label }) => <Button size="sm" variant="outline" disabled={disabled} onClick={() => void retry()}>{label}</Button>}
+  </PublicPart>;
+}
+
+function ConnectModels({ alternative = false, connect }: { alternative?: boolean; connect: () => void }) {
+  return <PublicPart path="models.picker.notice.connect" value={{ label: "Connect a provider", alternative }}>
+    {({ label }) => <Button size="sm" variant={alternative ? "outline" : undefined} onClick={connect}>{label}</Button>}
+  </PublicPart>;
 }
 
 export type ModelPickerListCatalogState = ModelPickerCatalogState & {
@@ -91,6 +107,7 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
   catalogState, retainedSelection, onConnectProvider, onOpenProviderSettings, onSetWorkspaceDefault, currentBehaviorValue, openWorkModelsSyncing, onReloadWorkspace,
 }: ModelPickerListProps) {
   const mediaCapabilities = useContext(ModelPickerMediaContext);
+  const inProject = Boolean(useWorkspaceMaybe()?.projectId);
   const favorites = useModelCollectionsStore((state) => state.favorites);
   const recent = useModelCollectionsStore((state) => state.recent);
   const modelShortcuts = useModelShortcutsStore((state) => state.shortcuts);
@@ -186,46 +203,70 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
     event.preventDefault(); event.stopPropagation(); toggle(option);
   }}>
     <Command items={groups} filter={null} value={query} onValueChange={onQueryChange}>
-      <CommandHeader className={leading ? "flex items-center gap-0" : undefined}>{leading}<CommandInput ref={searchInputRef} autoFocus={autoFocusSearch} aria-label="Search all models" placeholder="Search models…" className="h-8 text-base sm:text-base md:text-base lg:text-sm" /></CommandHeader>
-      {providers.length > 1 ? <div className="border-b border-border px-2 py-1">
-        <Select value={selectedProvider?.id ?? ""} onValueChange={(value) => { setProviderId(value ?? ""); onQueryChange(""); }}>
-          <SelectTrigger aria-label="Filter models by provider" size="sm" className="w-full rounded-md border-0 bg-transparent px-2 font-normal shadow-none">
-            <SelectValue>{selectedProvider?.label ?? "All providers"}</SelectValue>
-          </SelectTrigger>
-          <SelectContent align="start">
-            <SelectItem value="">All providers</SelectItem>
-            {providers.map((provider) => <SelectItem key={provider.id} value={provider.id}>
-              <ProviderIcon providerId={provider.id} providerName={provider.name} size={16} />
-              <span className="min-w-0 flex-1 truncate">{provider.label}</span>
-              <span className="text-muted-foreground">{provider.count}</span>
-            </SelectItem>)}
-          </SelectContent>
-        </Select>
-      </div> : null}
+      <CommandHeader className={leading ? "flex items-center gap-0" : undefined}>
+        {leading}
+        <PublicPart path="models.picker.search" value={{ placeholder: "Search models…", searching }}>
+          {({ placeholder }) => <CommandInput ref={searchInputRef} autoFocus={autoFocusSearch} aria-label="Search all models" placeholder={placeholder} className="h-8 text-base sm:text-base md:text-base lg:text-sm" />}
+        </PublicPart>
+      </CommandHeader>
+      {providers.length > 1 ? <PublicPart path="models.picker.providerFilter" value={{ label: "All providers", filtered: Boolean(selectedProvider), providerCount: providers.length }}>
+        {({ label }) => <div className="border-b border-border px-2 py-1">
+          <Select value={selectedProvider?.id ?? ""} onValueChange={(value) => { setProviderId(value ?? ""); onQueryChange(""); }}>
+            <SelectTrigger aria-label="Filter models by provider" size="sm" className="w-full rounded-md border-0 bg-transparent px-2 font-normal shadow-none">
+              <SelectValue>{selectedProvider?.label ?? label}</SelectValue>
+            </SelectTrigger>
+            <SelectContent align="start">
+              <SelectItem value="">{label}</SelectItem>
+              {providers.map((provider) => <SelectItem key={provider.id} value={provider.id}>
+                <ProviderIcon providerId={provider.id} providerName={provider.name} size={16} />
+                <span className="min-w-0 flex-1 truncate">{provider.label}</span>
+                <span className="text-muted-foreground">{provider.count}</span>
+              </SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>}
+      </PublicPart> : null}
       <CommandPanel className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain [scrollbar-width:thin] [&>[data-slot=scroll-area]]:h-auto">
-        {retainedVisible ? <div data-testid="retained-selected-model" aria-disabled="true" aria-label={`${retainedName}, current model, ${retainedSubtitle}`} className="px-2 pt-2">
-          <p className="flex h-7 items-center px-2 text-xs text-muted-foreground">{retainedLabel}</p>
-          <div className="flex min-h-11 items-center gap-2 rounded-md px-2 py-1 text-sm opacity-55">
-            <ProviderMark model={retained.model} description={retained.description} retained />
-            <span className="min-w-0 flex-1 leading-[18px]"><span className="block truncate font-medium">{retainedName}</span><span className="block text-muted-foreground">{retainedSubtitle}</span></span>
-            <span className="flex size-4 shrink-0 items-center justify-center">{retained.reason === "policy" ? <Lock aria-label="Blocked" strokeWidth={1.5} className="size-4" /> : <Check aria-hidden="true" className="size-4" />}</span>
+        {retainedVisible ? <PublicPart path="models.picker.retained" value={{ reason: retained.reason, pinned: retainedPinned }}>
+          <div data-testid="retained-selected-model" aria-disabled="true" aria-label={`${retainedName}, current model, ${retainedSubtitle}`} className="px-2 pt-2">
+            <p className="flex h-7 items-center px-2 text-xs text-muted-foreground">{retainedLabel}</p>
+            <div className="flex min-h-11 items-center gap-2 rounded-md px-2 py-1 text-sm opacity-55">
+              <ProviderMark model={retained.model} description={retained.description} retained />
+              <span className="min-w-0 flex-1 leading-[18px]"><span className="block truncate font-medium">{retainedName}</span><span className="block text-muted-foreground">{retainedSubtitle}</span></span>
+              <span className="flex size-4 shrink-0 items-center justify-center">{retained.reason === "policy" ? <Lock aria-label="Blocked" strokeWidth={1.5} className="size-4" /> : <Check aria-hidden="true" className="size-4" />}</span>
+            </div>
           </div>
-        </div> : null}
+        </PublicPart> : null}
         {loading && !hasOptions ? <ModelLoadingRows /> : null}
         {search && groups.length > 0 && (providerMiss || searchIntentSummary(search.intent)) ? <p role="status" data-testid="model-search-provider-miss" className="px-4 pb-1 pt-3 text-xs text-muted-foreground">
           {[providerMiss ? (search.modelWords.length ? `No “${search.modelWords.join(" ")}” on ${providerMiss.label}. Showing other providers.` : `${providerMiss.label} has no models here.`) : null,
             searchIntentSummary(search.intent)].filter(Boolean).join(" ")}
         </p> : null}
         {!loading && !emptyMessage && !(failed && catalogState?.errorMessage) && groups.length === 0 && query.trim() ? <div role="status" className="flex flex-col items-center gap-1 px-4 py-7 text-center text-sm">
-          <p>No models match “{query.trim()}”</p><p className="text-muted-foreground">Try another model name or provider.</p>
-          <Button size="sm" variant="outline" className="mt-2" onClick={providerRecovery ? () => onQueryChange(providerRecovery.query) : clearSearch}>{providerRecovery ? `Show all ${providerRecovery.label} models` : "Clear search"}</Button>
+          <p>No models match “{query.trim()}”</p>
+          <PublicPart path="models.picker.noResults" value={{ label: "Try another model name or provider.", scoped: Boolean(providerRecovery) }}>
+            {({ label }) => <>
+              <p className="text-muted-foreground">{label}</p>
+              {providerRecovery ? <Button size="sm" variant="outline" className="mt-2" onClick={() => onQueryChange(providerRecovery.query)}>{`Show all ${providerRecovery.label} models`}</Button>
+                : <PublicPart path="models.picker.noResults.clear" value={{ label: "Clear search", invoke: clearSearch }}>
+                  {({ label, invoke }) => <Button size="sm" variant="outline" className="mt-2" onClick={invoke}>{label}</Button>}
+                </PublicPart>}
+            </>}
+          </PublicPart>
         </div> : null}
         {empty ? <div role="status" className="flex flex-col items-center gap-1 px-4 py-7 text-center text-sm" data-testid="model-catalog-empty">
-          <p>No models yet</p><p className="text-muted-foreground">{onConnectProvider ? <>Connect a provider, or turn OpenWork Free back on in {onOpenProviderSettings ? <button type="button" className="text-foreground underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none" onClick={onOpenProviderSettings}>AI providers</button> : "AI providers"}.</> : "Your organization manages model access. Ask your workspace owner or admin."}</p>
+          <PublicPart path="models.picker.empty" value={{ label: "No models yet", canConnect: Boolean(onConnectProvider) }}>
+            {({ label }) => <p>{label}</p>}
+          </PublicPart>
+          <p className="text-muted-foreground">{onConnectProvider ? <>Connect a provider, or turn OpenWork Free back on in {onOpenProviderSettings ? <button type="button" className="text-foreground underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none" onClick={onOpenProviderSettings}>AI providers</button> : "AI providers"}.</> : "Your organization manages model access. Ask your workspace owner or admin."}</p>
         </div> : null}
         <CommandList>
           {(group: ModelGroup) => <CommandGroup key={group.value} items={group.items}>
-            {group.value === mergedLabel || UNLABELED_GROUPS.has(group.value) ? null : <CommandGroupLabel className="flex min-h-7 items-center">{group.value}</CommandGroupLabel>}
+            {group.value === mergedLabel || UNLABELED_GROUPS.has(group.value) ? null : <CommandGroupLabel className="flex min-h-7 items-center">
+              <PublicPart path="models.picker.group" value={{ kind: group.value === "Pinned" ? "pinned" : group.value === "Recent" ? "recent" : "provider", count: group.items.length }}>
+                {group.value}
+              </PublicPart>
+            </CommandGroupLabel>}
             <CommandCollection>{(option: ModelOption) => {
               const key = modelRefKey(option);
               const name = modelTitle(option);
@@ -241,10 +282,12 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
               const video = Boolean(media?.video.length);
               const mediaLabel = audio && video ? "Accepts audio and video" : audio ? "Accepts audio" : video ? "Accepts video" : undefined;
               const applies = search ? searchIntentTag(option, search.intent) : null;
-              const pinLabel = pinned.has(key) ? "Unpin" : "Pin to top";
+              const isPinned = pinned.has(key);
+              const pinLabel = isPinned ? "Unpin" : "Pin to top";
+              const source = modelSource(option);
               const actions: MenuAction[] = [
                 { type: "item", id: "pin", label: fixed ? "Pinned by your org" : pinLabel, webContent: fixed ? undefined : menuChord(pinLabel, "⇧P"), disabled: fixed || blocked, onSelect: () => toggle(option) },
-                { type: "item", id: "default", label: "Set as workspace default", disabled: !onSetWorkspaceDefault || blocked, onSelect: async () => { if (canSelect(option) && onSetWorkspaceDefault) { const saved = await onSetWorkspaceDefault(option, active ? currentBehaviorValue ?? null : null); if (saved !== false) markExplicitModelChoice(); } } },
+                { type: "item", id: "default", label: inProject ? "Set as project default" : "Set as workspace default", disabled: !onSetWorkspaceDefault || blocked, onSelect: async () => { if (canSelect(option) && onSetWorkspaceDefault) { const saved = await onSetWorkspaceDefault(option, active ? currentBehaviorValue ?? null : null); if (saved !== false) markExplicitModelChoice(); } } },
                 { type: "item", id: "select", label: "Switch to this model", webContent: menuChord("Switch to this model", "⏎"), disabled: blocked, onSelect: () => select(option) },
                 { type: "item", id: "copy", label: "Copy model ID", onSelect: () => navigator.clipboard.writeText(`${option.providerID}/${option.modelID}`) },
               ];
@@ -255,29 +298,43 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
                 aria-description={mediaLabel}
                 tabIndex={blocked ? -1 : 0} className="group/model min-h-9 gap-2.5 rounded-lg px-2 py-1.5 text-sm data-disabled:opacity-55"
                 onFocus={() => setHighlighted(option)} onClick={() => select(option)}
-                onKeyDown={(event) => { if (event.key === "Enter" && event.target === event.currentTarget) { event.preventDefault(); select(option); } }}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" || event.target !== event.currentTarget) return;
+                  event.stopPropagation();
+                  if (event.repeat || event.nativeEvent.isComposing) event.preventBaseUIHandler();
+                }}
               />}>
-                <ProviderMark model={option} description={option.description} />
-                <span data-slot="model-label" className="min-w-0 flex-1 leading-5">
-                  <span className={`block truncate${active ? " font-medium" : ""}`} title={name}>{name}</span>
-                  {meta ? <span className="block truncate text-xs text-muted-foreground" title={meta}>{meta}</span> : null}
-                </span>
-                {mediaLabel ? <Tooltip>
-                  <TooltipTrigger render={<span />} data-model-input-capabilities className="inline-flex shrink-0 items-center gap-1 text-muted-foreground opacity-0 transition-opacity duration-150 group-hover/model:opacity-70 group-focus-visible/model:opacity-70 motion-reduce:transition-none">
-                    {audio ? <Headphones aria-hidden="true" className="size-4" strokeWidth={1.5} /> : null}
-                    {video ? <Video aria-hidden="true" className="size-4" strokeWidth={1.5} /> : null}
-                  </TooltipTrigger>
-                  <TooltipContent>{mediaLabel}</TooltipContent>
-                </Tooltip> : null}
+                <PublicPart path="models.picker.option" value={{ source, selected: active, disabled: blocked, pinned: isPinned, fixed }}>
+                  <ProviderMark model={option} description={option.description} />
+                  <span data-slot="model-label" className="min-w-0 flex-1 leading-5">
+                    <span className={`block truncate${active ? " font-medium" : ""}`} title={name}>{name}</span>
+                    {meta ? <span className="block truncate text-xs text-muted-foreground" title={meta}>{meta}</span> : null}
+                  </span>
+                </PublicPart>
+                {mediaLabel ? <PublicPart path="models.picker.option.media" value={{ audio, video }}>
+                  <Tooltip>
+                    <TooltipTrigger render={<span />} data-model-input-capabilities className="inline-flex shrink-0 items-center gap-1 text-muted-foreground opacity-0 transition-opacity duration-150 group-hover/model:opacity-70 group-focus-visible/model:opacity-70 motion-reduce:transition-none">
+                      {audio ? <Headphones aria-hidden="true" className="size-4" strokeWidth={1.5} /> : null}
+                      {video ? <Video aria-hidden="true" className="size-4" strokeWidth={1.5} /> : null}
+                    </TooltipTrigger>
+                    <TooltipContent>{mediaLabel}</TooltipContent>
+                  </Tooltip>
+                </PublicPart> : null}
                 {applies ? <span data-testid="model-search-applies" className="shrink-0 text-xs text-muted-foreground">{applies}</span> : null}
                 {shortcutLabels.get(key) ? <kbd data-testid="model-shortcut-key" className="shrink-0 rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground">{shortcutLabels.get(key)}</kbd> : null}
-                <span className="flex size-6 shrink-0 items-center justify-center">{!fixed && !blocked ? <Button type="button" variant="ghost" size="icon-sm" aria-label={`${pinLabel}: ${name}`} title={pinLabel}
-                  className="size-6 text-muted-foreground opacity-0 transition-opacity duration-150 hover:text-foreground focus:opacity-100 group-hover/model:opacity-100 group-focus-within/model:opacity-100"
-                  onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); }} onKeyDown={(event) => event.stopPropagation()}
-                  onClick={(event) => { event.preventDefault(); event.stopPropagation(); toggle(option); }}>
-                  {pinned.has(key) ? <PinOff aria-hidden="true" strokeWidth={1.5} className="size-3.5" /> : <Pin aria-hidden="true" strokeWidth={1.5} className="size-3.5" />}
-                </Button> : null}</span>
-                <span data-slot="model-selection" className="flex size-4 shrink-0 items-center justify-center">{active ? <Check aria-hidden="true" className="size-4 text-foreground" /> : null}</span>
+                <span className="flex size-6 shrink-0 items-center justify-center">
+                  {!fixed && !blocked ? <PublicPart path="models.picker.option.pin" value={{ Icon: isPinned ? PinOff : Pin, pinned: isPinned }}>
+                    {({ Icon }) => <Button type="button" variant="ghost" size="icon-sm" aria-label={`${pinLabel}: ${name}`} title={pinLabel}
+                      className="size-6 text-muted-foreground opacity-0 transition-opacity duration-150 hover:text-foreground focus:opacity-100 group-hover/model:opacity-100 group-focus-within/model:opacity-100"
+                      onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); }} onKeyDown={(event) => event.stopPropagation()}
+                      onClick={(event) => { event.preventDefault(); event.stopPropagation(); toggle(option); }}>
+                      <Icon aria-hidden="true" strokeWidth={1.5} className="size-3.5" />
+                    </Button>}
+                  </PublicPart> : null}
+                </span>
+                <span data-slot="model-selection" className="flex size-4 shrink-0 items-center justify-center">{active ? <PublicPart path="models.picker.option.selection" value={{ Icon: Check, source }}>
+                  {({ Icon }) => <Icon aria-hidden="true" className="size-4 text-foreground" />}
+                </PublicPart> : null}</span>
               </ActionContextMenu>;
             }}</CommandCollection>
           </CommandGroup>}
@@ -285,19 +342,19 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
         {loading && hasOptions ? <ModelLoadingRows /> : null}
         {failed && !verified && hasOptions && !query.trim() ? <ModelLoadingRows rows={2} label="Other models not loaded" still /> : null}
       </CommandPanel>
-      {failed ? <PickerNotice tone={verified ? "neutral" : "error"} role="alert" testId="model-catalog-error" action={<Button size="sm" variant="outline" disabled={!catalogState?.onRetry || retryBusy || catalogState.refreshing} onClick={() => void retry()}>Retry</Button>}>
+      {failed ? <PickerNotice tone={verified ? "neutral" : "error"} role="alert" testId="model-catalog-error" action={<RetryModels label="Retry" disabled={!catalogState?.onRetry || retryBusy || Boolean(catalogState.refreshing)} retry={retry} />}>
         {catalogState?.errorMessage ?? (verified ? <>Showing models from <time dateTime={verified.toISOString()}>{verified.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</time>. Couldn’t refresh just now.</> : hasOptions ? "Couldn’t load the rest of your models. Pinned models still work." : "Couldn’t load your models. Try again.")}
       </PickerNotice> : null}
-      {emptyMessage ? <PickerNotice testId="model-catalog-empty" action={catalogState?.onRetry ? <Button size="sm" variant="outline" disabled={retryBusy || catalogState.refreshing} onClick={() => void retry()}>Check again</Button> : null}>
+      {emptyMessage ? <PickerNotice testId="model-catalog-empty" action={catalogState?.onRetry ? <RetryModels label="Check again" disabled={retryBusy || Boolean(catalogState.refreshing)} retry={retry} /> : null}>
         {emptyMessage}
       </PickerNotice> : null}
       {retainedCopy && !query.trim() ? <PickerNotice action={<>
-        {retained?.reason === "unavailable" && catalogState?.onRetry ? <Button size="sm" variant="outline" disabled={retryBusy || catalogState.refreshing} onClick={() => void retry()}>Refresh</Button> : null}
+        {retained?.reason === "unavailable" && catalogState?.onRetry ? <RetryModels label="Refresh" disabled={retryBusy || Boolean(catalogState.refreshing)} retry={retry} /> : null}
         {retained?.reason === "disabled" && onOpenProviderSettings ? <Button size="sm" variant="outline" onClick={onOpenProviderSettings}>AI providers</Button> : null}
       </>}>{retainedCopy.detail}</PickerNotice> : null}
       {openWorkModelsSyncing ? <AutoPickerRecovery state="sync" onReload={onReloadWorkspace} /> : null}
-      {empty ? <PickerNotice action={onConnectProvider ? <Button size="sm" onClick={onConnectProvider}>Connect a provider</Button> : null}>Nothing is connected in this workspace.</PickerNotice> : null}
-      {focusAlternative && !alternativeKey && hasOptions && onConnectProvider ? <PickerNotice action={<Button size="sm" variant="outline" onClick={onConnectProvider}>Connect a provider</Button>}>Nothing else is connected in this workspace.</PickerNotice> : null}
+      {empty ? <PickerNotice action={onConnectProvider ? <ConnectModels connect={onConnectProvider} /> : null}>Nothing is connected in this workspace.</PickerNotice> : null}
+      {focusAlternative && !alternativeKey && hasOptions && onConnectProvider ? <PickerNotice action={<ConnectModels alternative connect={onConnectProvider} />}>Nothing else is connected in this workspace.</PickerNotice> : null}
       {footer}
     </Command>
   </div>;

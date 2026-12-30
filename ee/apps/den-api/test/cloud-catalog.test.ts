@@ -1,8 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import type { RequestBehavior } from "@openwork-ee/den-db/persistent-approval"
 import { createGatewayModelAlias, parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { cloudChatComposerSchema } from "@openwork/types/den/remote-sessions"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
+import { catalogModelVariants, nativeModelVariants } from "@openwork/types/cloud-model-fast"
 import { buildManagedProviderConfig } from "@openwork/types/managed-provider-config"
 import { modelCompatibility } from "@openwork/agent-rules/models/compatibility"
 import { createCloudChatCatalog } from "../src/remote-sessions/cloud-catalog.js"
@@ -25,12 +27,12 @@ function provider(providerId: string, npm: string, models: CloudAgentGatewaySumm
   return { id: createDenTypeId("inferenceProvider"), providerId, status: "active", providerConfig: { npm }, models }
 }
 
-function fixture(configured: string | undefined, summaries: CloudAgentGatewaySummary[]) {
+function fixture(configured: string | undefined, summaries: CloudAgentGatewaySummary[], persistent?: ReadonlyMap<string, { pin: string; variant: string }>, behaviors?: RequestBehavior[]) {
   const reads: { scope: typeof actor; readOnly: boolean }[] = []
   const service = createCloudAgentGatewayModelService({
     snapshot: async (scope, options) => {
       reads.push({ scope, readOnly: Boolean(options?.readOnly) })
-      return { memberId: "fixture-member", gatewayBaseUrl: "https://gateway.example.com", summaries }
+      return { memberId: "fixture-member", gatewayBaseUrl: "https://gateway.example.com", summaries, persistent, behaviors }
     },
     memberKey: async () => { assert.fail("Catalog reads must not issue model keys") },
   })
@@ -59,6 +61,68 @@ const unknownMetadata = {
   capabilities: { tools: null, reasoning: null, attachment: null, temperature: null, input: null, output: null },
   variants: [],
 }
+
+function responses(config: Record<string, unknown>) {
+  const variants = catalogModelVariants(config, "@ai-sdk/openai")
+  return nativeModelVariants(variants ?? config.variants, "@opencode/ai/providers/openai")
+}
+
+test("opaque Responses models expose declared efforts without requiring Fast mode", () => {
+  const v1 = { reasoning: true, reasoning_options: [{ type: "effort", values: [null, "low", "high", "high", "null"] }] }
+  const v2 = { capabilities: { reasoning: { supported: true, effort: ["default", "low", "high"] } } }
+  for (const metadata of [v1, v2]) {
+    const variants = responses({ ...metadata, variants: { low: { disabled: true }, quick: { reasoningEffort: "medium" } } })
+    assert.deepEqual(variants.map(({ id, settings }) => [id, settings.reasoningEffort]), [["quick", "medium"], ["high", "high"]])
+    assert.deepEqual(responses({ ...metadata, provider: { npm: "@ai-sdk/other" } }), [])
+  }
+  assert.deepEqual(responses({ ...v1, reasoning: false }), [])
+  assert.deepEqual(responses({ capabilities: { reasoning: { supported: false, effort: ["low"] } } }), [])
+  assert.deepEqual(responses({ reasoning: true }), [])
+  assert.deepEqual(catalogModelVariants({ reasoning_options: [{ type: "effort", values: [null, "default"] }] }, "@ai-sdk/openai"), {})
+})
+
+test("Desktop and cloud offer custom model behaviors only for effective Responses variants", async () => {
+  const pin = "brief:1:" + "a".repeat(64)
+  const behaviors: RequestBehavior[] = ([undefined, "low", "high"] as const).map((effort, index) => {
+    const id = "brief" + index
+    return { pin, variant: "ow_behavior_" + String(index).repeat(24), behaviorId: id, label: id,
+      plan: { id, label: id, protocol: "openai.responses", maxOutputTokens: 128, effort } }
+  })
+  const configured = { ...fixtureModel("Configured"), config: {
+    capabilities: { reasoning: { supported: true, effort: ["default", "low", "high"] } },
+    variants: { low: { disabled: true }, high: { disabled: true }, quick: { reasoningEffort: "low" } },
+  } }
+  const plain = { ...fixtureModel("Plain", group, createDenTypeId("inferenceProviderModel")), config: { reasoning: false } }
+  const { catalog, service } = fixture(configured.id, [provider("openai", "@ai-sdk/openai", [configured, plain])], undefined, behaviors)
+  const cloud = await catalog(actor)
+  assert.deepEqual(cloud.models[0]?.variants, [{ id: "quick", effort: "low" }])
+  for (const models of [await service.catalogModels(actor), cloud.models]) {
+    assert.deepEqual(models.map(row => row.behaviors?.map(item => item.behaviorId)), [["brief0", "brief1"], ["brief0"]])
+  }
+})
+
+test("only a live approved OpenAI Responses alias carries a persistent grant and catalog settings cannot forge it", async () => {
+  const pin = "clock:2:" + "a".repeat(64)
+  const variant = "ow_persist_" + "b".repeat(24)
+  const settings = { openworkPersistent: pin, reasoningEffort: "high" }
+  const config = { id: "astra", openworkPersistent: pin, variants: { [variant]: settings, high: settings } }
+  const allowed = { ...fixtureModel("Astra"), upstreamModelId: "gpt-6.3-astra", config }
+  const other = { ...fixtureModel("Other", group, createDenTypeId("inferenceProviderModel")), config }
+  const profile = { ...allowed, ...fixtureModel("Profile"), config, modelProfile: true as const, upstreamModelId: allowed.upstreamModelId }
+  const proxy = { ...fixtureModel("Compatible", group, createDenTypeId("inferenceProviderModel")), config, upstreamModelId: allowed.upstreamModelId }
+  const approved = new Map([allowed, other, profile, proxy].map(row => [row.id, { pin, variant }]))
+  const catalog = fixture(allowed.id, [
+    provider("openai", "@ai-sdk/openai", [allowed, other, profile]),
+    provider("proxy", "@ai-sdk/openai-compatible", [proxy]),
+  ], approved)
+  const { models } = await catalog.catalog(actor)
+  assert.deepEqual(models.filter(row => row.persistent).map(row => [row.id, row.persistent]), [[allowed.id, { pin, variant }]])
+  assert.deepEqual(models.find(row => row.id === allowed.id)?.variants, [{ id: "high", effort: "high" }])
+  const publicCatalog = cloudChatComposerSchema.parse({ modelId: allowed.id, models, agents: ["build", "plan"] })
+  assert.deepEqual(publicCatalog.models?.find(row => row.id === allowed.id)?.persistent, { pin, variant })
+  approved.clear()
+  assert.equal((await catalog.catalog(actor)).models.some(row => row.persistent), false)
+})
 
 test("profile aliases are selectable but never substitute for an unavailable cloud default", async () => {
   const missing = fixtureModel("Missing")

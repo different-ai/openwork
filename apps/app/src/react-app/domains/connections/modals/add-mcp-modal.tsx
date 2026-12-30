@@ -16,6 +16,7 @@ import type { SecretFieldHandle } from "@/components/secret-field";
 import { SecretTextInput } from "../../../design-system/secret-text-input";
 import { TextInput } from "../../../design-system/text-input";
 import type { McpDirectoryInfo } from "@/app/constants";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { t } from "@/i18n";
 import type { McpConnectResult } from "../store";
 import { conflictsWithOpenworkConnect } from "../mcp-connection-boundary";
@@ -166,21 +167,23 @@ export function AddMcpModal(props: AddMcpModalProps) {
     >
       <DialogContent className="flex max-h-[90vh] min-h-0 w-full max-w-lg flex-col overflow-hidden sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>
-            {t("mcp.add_modal_title")}
-          </DialogTitle>
+          <PublicPart path="connections.add.heading" value={{ title: t("mcp.add_modal_title") }}>
+            {({ title }) => <DialogTitle>{title}</DialogTitle>}
+          </PublicPart>
           <DialogDescription>
             {t("mcp.add_modal_subtitle")}
           </DialogDescription>
         </DialogHeader>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
-          <TextInput
-            label={t("mcp.server_name")}
-            placeholder={t("mcp.server_name_placeholder")}
-            value={state.name}
-            onChange={(event) => dispatch({ name: event.currentTarget.value })}
-          />
+          <PublicPart path="connections.add.name" value={{ placeholder: t("mcp.server_name_placeholder") }}>
+            {({ placeholder }) => <TextInput
+              label={t("mcp.server_name")}
+              placeholder={placeholder}
+              value={state.name}
+              onChange={(event) => dispatch({ name: event.currentTarget.value })}
+            />}
+          </PublicPart>
 
           <div>
             <div className="mb-1 text-xs font-medium text-dls-secondary">
@@ -240,9 +243,11 @@ export function AddMcpModal(props: AddMcpModalProps) {
                 </button>
                 {state.oauthExpanded ? (
                   <div className="space-y-3 border-t border-dls-border px-3 py-3">
-                    <div className="text-[11px] leading-relaxed text-dls-secondary">
-                      {t("mcp.oauth_advanced_hint")}
-                    </div>
+                    <PublicPart path="connections.add.oauth" value={{}}>
+                      <div className="text-[11px] leading-relaxed text-dls-secondary">
+                        {t("mcp.oauth_advanced_hint")}
+                      </div>
+                    </PublicPart>
                     <TextInput
                       label={t("mcp.oauth_client_id")}
                       placeholder={t("mcp.oauth_client_id_placeholder")}

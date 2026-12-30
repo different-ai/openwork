@@ -6,24 +6,26 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { useSandboxSettings, useSandboxStatus } from "@/react-app/infra/use-sandbox";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { sandboxEffectiveMode, sandboxPillView } from "@/react-app/kernel/sandbox-chat";
 
 type SandboxPill = NonNullable<ReturnType<typeof sandboxPillView>>;
 
 export function SandboxModePill({ pill, onOpenPermissions }: { pill: SandboxPill | null; onOpenPermissions?: () => void }) {
   if (!pill) return null;
-  if (pill.attention) {
-    return (
+  return (
+    <PublicPart path="computers.sandbox.mode" value={{ attention: pill.attention, preparing: !!pill.step }}>
+      {pill.attention ? (
       <Button data-testid="sandbox-mode-pill" variant="ghost" size="xs" className="rounded-full bg-muted text-muted-foreground" title={t("sandbox.attention")} onClick={onOpenPermissions}>
         <CircleAlert aria-hidden="true" />{pill.label}<span className="sr-only">{t("sandbox.attention")}</span>
       </Button>
-    );
-  }
-  return (
-    <Badge data-testid="sandbox-mode-pill" variant="secondary" title={pill.step ?? undefined}>
-      {pill.step ? <><LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" /><span className="sr-only">{pill.step}</span></> : null}
-      {pill.label}
-    </Badge>
+      ) : (
+        <Badge data-testid="sandbox-mode-pill" variant="secondary" title={pill.step ?? undefined}>
+          {pill.step ? <><LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" /><span className="sr-only">{pill.step}</span></> : null}
+          {pill.label}
+        </Badge>
+      )}
+    </PublicPart>
   );
 }
 
