@@ -6,9 +6,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createStartupLog, startupPhase } from "./startup-log.mjs";
 import { createResourceMonitor } from "./resource-monitor.mjs";
-import { createDesktopAnalytics, postAnalyticsBatch, registerDesktopAnalyticsIpc } from "./desktop-analytics.mjs";
+import { createDesktopAnalytics, postAnalyticsBatch } from "./desktop-analytics.mjs";
 
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), "openwork-analytics-"));
@@ -195,30 +194,21 @@ test("PostHog batch confirmation does not confuse transport success with an unex
   assert.equal(await check(Response.json({ status: "Ok" }, { status: 503 })), false);
 });
 
-test("sync configuration replies once and lets a trusted renderer enqueue a launch summary", (t) => {
+test("a returning launch reports its full startup duration without treating slow work as a timeout", (t) => {
   const f = fixture(t);
-  const analytics = f.launch({ summarizeStartup: () => ({}) });
-  const handlers = new Map();
-  const on = (channel, handler) => handlers.set(channel, handler);
-  registerDesktopAnalyticsIpc({ on, handle: on }, analytics, event => event.trusted, true);
-  const configure = (config, trusted = true) => {
-    const replies = [];
-    handlers.get("openwork:analytics:configure")({ trusted, set returnValue(value) { replies.push(value); } }, config);
-    return replies;
-  };
-  assert.deepEqual(configure({ ...f.config, host: "https://us.i.posthog.com" }), [true]);
-  assert.deepEqual(configure(null, false), [false]);
-  const enqueue = handlers.get("openwork:analytics:enqueue");
-  assert.equal(enqueue({ trusted: false }, "startup_failed", {}), false);
-  assert.equal(enqueue({ trusted: true }, "startup_ready", { run_number: 2 }), true);
-  const summary = f.state().events.find(({ event }) => event === "startup_phase_summary");
-  assert.equal(summary.properties.outcome, "ready");
+  const analytics = f.launch({ summarizeStartup: () => ({ startup_duration_ms: 68_000, last_completed_phase: "runtime.start" }) });
+  f.start(analytics);
+  analytics.enqueue("startup_ready", { run_number: 2, os: "windows", official_build: true });
+  const [, summary, ready] = f.state().events;
   assert.equal(summary.properties.startup_type, "returning");
-  assert.deepEqual(configure(null), [false]);
-  assert.equal(existsSync(f.file), false);
+  assert.equal(summary.properties.official_build, true);
+  assert.equal(ready.properties.startup_duration_ms, 68_000);
+  assert.equal(ready.properties.last_completed_phase, "runtime.start");
+  assert.equal(ready.properties.failure_code, undefined);
 });
 
-test("links a native v1 deadline, open work and the first retry without collecting error text", (t) => {
+test("links a native v1 deadline, open work and the first retry without collecting error text", async (t) => {
+  const { createStartupLog, startupPhase } = await import("./startup-log.mjs");
   const f = fixture(t);
   let clock = 0;
   const log = createStartupLog({ directory: f.directory, now: () => clock });
@@ -248,10 +238,12 @@ test("links a native v1 deadline, open work and the first retry without collecti
   assert.equal(summary.properties["phase_open_ms.window.show"], 75_205);
   assert.equal(summary.properties["phase_ms.engine.v1.serve"], 75_005);
   assert.equal(failure.event, "startup_failed");
+  assert.equal(failure.properties.startup_duration_ms, 75_205);
+  assert.equal(failure.properties.last_completed_phase, "engine.v1.resolve");
   for (const item of [summary, failure]) {
     const expected = {
       launch_id: analytics.launchId, startup_type: "first", os: "windows", run_number: 1,
-      startup_duration_ms: 75_205, last_completed_phase: "engine.v1.resolve", engine_version: "v1",
+      engine_version: "v1",
       failure_code: "ENGINE_START_TIMEOUT", configured_timeout_ms: 60_000, effective_timeout_ms: 75_000, engine_wait_ms: 75_005,
     };
     for (const [name, value] of Object.entries(expected)) assert.equal(item.properties[name], value, name);

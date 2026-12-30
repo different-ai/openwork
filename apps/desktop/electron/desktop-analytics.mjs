@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startupSummaryPhases } from "./startup-log.mjs";
@@ -37,33 +37,6 @@ const validEntry = (entry) => entry && typeof entry.event === "string" && entry.
   && Buffer.byteLength(JSON.stringify(entry)) <= MAX_EVENT_BYTES;
 const validMarker = (marker) => marker && uuidPattern.test(marker.id) && typeof marker.version === "string"
   && CHECKPOINTS.includes(marker.checkpoint);
-
-export function registerDesktopAnalyticsIpc(ipcMain, desktopAnalytics, fromAnalyticsFrame, analyticsAllowed) {
-  ipcMain.on("openwork:analytics:launch-id", (event) => {
-    event.returnValue = fromAnalyticsFrame(event) ? desktopAnalytics?.launchId ?? null : null;
-  });
-  ipcMain.on("openwork:analytics:configure", (event, config) => {
-    // Electron sends the synchronous reply on the first assignment.
-    if (!fromAnalyticsFrame(event)) {
-      event.returnValue = false;
-      return;
-    }
-    const analyticsDestination = analyticsAllowed && config?.host === "https://us.i.posthog.com"
-      && typeof config.key === "string" && /^phc_[A-Za-z0-9]{1,124}$/.test(config.key) && typeof config.distinctId === "string"
-      ? { host: config.host, key: config.key, distinctId: config.distinctId } : null;
-    const fingerprint = analyticsDestination
-      ? createHash("sha256").update(`${analyticsDestination.host}\n${analyticsDestination.key}`).digest("hex") : "";
-    event.returnValue = desktopAnalytics?.configure(analyticsDestination, fingerprint) === true;
-  });
-  ipcMain.handle("openwork:analytics:enqueue", (event, name, properties) => fromAnalyticsFrame(event)
-    && desktopAnalytics?.enqueue(name, properties) === true);
-  ipcMain.on("openwork:analytics:flush", (event) => {
-    if (fromAnalyticsFrame(event)) void desktopAnalytics?.flush();
-  });
-  ipcMain.on("openwork:analytics:ready", (event) => {
-    if (fromAnalyticsFrame(event)) desktopAnalytics?.advance("app_ready");
-  });
-}
 
 const isDuration = value => Number.isSafeInteger(value) && value >= 0;
 
@@ -122,8 +95,6 @@ export function createDesktopAnalytics({
     if (!allowed || closed || !summarizeStartup || startupSummary || startupSummaryQueued) return;
     const summary = summarizeStartup(outcome);
     const details = {};
-    if (isDuration(summary.startup_duration_ms)) details.startup_duration_ms = summary.startup_duration_ms;
-    if (startupSummaryPhases.includes(summary.last_completed_phase)) details.last_completed_phase = summary.last_completed_phase;
     if (Number.isSafeInteger(context?.run_number) && context.run_number > 0) {
       details.run_number = context.run_number;
       details.startup_type = context.run_number === 1 ? "first" : "returning";
@@ -149,7 +120,13 @@ export function createDesktopAnalytics({
     }
     startupSummary = { properties, timestamp: new Date(now()).toISOString() };
     queueStartupSummary();
-    return details;
+    // Launch-level timings belong on the terminal event. The summary carries
+    // independent phase measurements, including work still in progress.
+    return {
+      ...details,
+      ...(isDuration(summary.startup_duration_ms) && { startup_duration_ms: summary.startup_duration_ms }),
+      ...(startupSummaryPhases.includes(summary.last_completed_phase) && { last_completed_phase: summary.last_completed_phase }),
+    };
   }
 
   function commit(/** @type {Store} */ next) {
