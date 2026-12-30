@@ -33,7 +33,6 @@ export { default as gmailThreadRead } from "@openwork/features/flags/gmail-threa
 export { default as inlineQuestionFlow } from "@openwork/features/flags/inline-question-flow"
 export { default as managedDeployments } from "@openwork/features/flags/managed-deployments"
 export { default as managedOpencodeConfig } from "@openwork/features/flags/managed-opencode-config"
-export { default as mcpAppPermissions } from "@openwork/features/flags/mcp-app-permissions"
 export { default as mediaUnderstanding } from "@openwork/features/flags/media-understanding"
 export { default as notify } from "@openwork/features/flags/notify"
 export { default as officeVisualReview } from "@openwork/features/flags/office-visual-review"

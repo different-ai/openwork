@@ -118,7 +118,7 @@ export const RETIRED_FEATURE_KEYS = [
   "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
   "adminComputerSetup", "agentSlackDm", "browserToolApprovals", "clientAccessControls",
   "computerGrants", "durableDesktopAnalytics", "toolActivityHistory",
-  "gatewayIpNotifications", "unifiedFileActions", "automationSimpleReview",
+  "gatewayIpNotifications", "unifiedFileActions", "automationSimpleReview", "mcpAppPermissions",
   "sideChatActions", "sideQuestions", "singleSlotSidePane",
   "administratorRecovery",
   "browserMemorySaver", "idleBrowserThrottling",

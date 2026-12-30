@@ -76,13 +76,12 @@ function RunnerBridge() {
 
 function AppPermissionProvider({ children }: AppProvidersProps) {
   const { verifiedIdentity, status } = useDenAuth();
-  const enabled = useDesktopFeature("mcpAppPermissions");
-  const policy = useMemo(() => !enabled ? null : {
+  const policy = useMemo(() => ({
     connect: connectMedia,
     Controls: AppDevices,
     storageKey: (connection: string, managed: boolean) => verifiedIdentity || (status === "signed_out" && !managed)
       ? permissionKey(verifiedIdentity, connection) : undefined,
-  }, [enabled, status, verifiedIdentity]);
+  }), [status, verifiedIdentity]);
   return <McpAppDeviceContext.Provider value={policy}>{children}</McpAppDeviceContext.Provider>;
 }
 
