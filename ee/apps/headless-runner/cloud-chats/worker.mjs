@@ -274,11 +274,14 @@ function publicModel(model) {
   }
 }
 
+const privateMetadata = new Set([
+  "openworkPromptContext", "openworkServerContext", "openworkHistoryFileNames", "openworkHistorySummary", "openworkHistoryDiagnostics",
+])
+
 async function publicNativeResponse(response, view, routes) {
   if (!response.body || !/^application\/json\b/i.test(response.headers.get("content-type") ?? "")) return response
   // Native views can nest metadata, e.g. the inbox embeds the prompt payload.
-  const payload = JSON.parse(await response.text(), (key, value) =>
-    key === "openworkPromptContext" || key === "openworkServerContext" || key === "openworkHistoryFileNames" || key === "openworkHistorySummary" ? undefined : value)
+  const payload = JSON.parse(await response.text(), (key, value) => privateMetadata.has(key) ? undefined : value)
   if (response.ok && view) {
     const items = Array.isArray(payload?.data) ? payload.data : [payload?.data]
     for (const item of items) {
