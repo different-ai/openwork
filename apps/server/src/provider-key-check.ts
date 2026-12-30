@@ -13,6 +13,7 @@ type KeyCheck = {
 type KeyCheckInput = {
   provider: string;
   key: unknown;
+  saveRefusedKey?: boolean;
   readBaseUrl: () => Promise<unknown>;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   environment?: NodeJS.ProcessEnv;
@@ -24,7 +25,7 @@ const errorOf = (body: unknown) => isRecord(body) && isRecord(body.error) ? body
 const invalidApiKey = (status: number, body: unknown) => status === 401 && errorOf(body).code === "invalid_api_key";
 const authenticationError = (status: number, body: unknown) => status === 401 && errorOf(body).type === "authentication_error";
 
-const checks = new Map<string, KeyCheck>([
+export const providerKeyChecks = new Map<string, KeyCheck>([
   ["openai", {
     name: "OpenAI", url: "https://api.openai.com/v1/models", headers: bearer, rejected: invalidApiKey, baseUrlVariable: "OPENAI_BASE_URL",
   }],
@@ -64,7 +65,7 @@ function usesCheckedHost(baseUrl: unknown, check: KeyCheck): boolean {
 }
 
 export async function assertProviderKeyAccepted(input: KeyCheckInput): Promise<void> {
-  const check = checks.get(input.provider);
+  const check = providerKeyChecks.get(input.provider);
   const key = typeof input.key === "string" ? input.key.trim() : "";
   if (!check || !key) return;
   if (check.baseUrlVariable && (input.environment ?? process.env)[check.baseUrlVariable]?.trim()) return;
@@ -81,7 +82,7 @@ export async function assertProviderKeyAccepted(input: KeyCheckInput): Promise<v
   } catch {
     return;
   }
-  if (rejected) {
+  if (rejected && !input.saveRefusedKey) {
     throw new ApiError(422, "provider_key_rejected", `${check.name} didn’t accept this key. Copy the whole key and try again. It wasn’t saved.`);
   }
 }

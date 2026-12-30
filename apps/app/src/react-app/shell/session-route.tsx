@@ -2110,6 +2110,7 @@ export function SessionRoute() {
         modelPicker.setCompactOpen(false);
       },
       providerConnectedCount: hasUsableModel ? 1 : providerConnectedIds.length,
+      onTestProvider: providerAudience && !cloudEngine && sessionProviderAuthStore.personalTestClient() ? sessionProviderAuthStore.testPersonalProvider : undefined,
       onConnectFailedModel: handleConnectGatewayProvider,
       onOpenSettingsSection: (section: ComposerSettingsSection) => {
         openComposerConfigure(section, {
@@ -2425,6 +2426,8 @@ export function SessionRoute() {
     handleOpenExtensions,
     handleOpenSettings,
     handleConnectGatewayProvider,
+    providerAudience,
+    sessionProviderAuthStore,
     hasUsableModel,
     handleApplyEnvironmentChanges,
     environmentRuntimeKey,
@@ -4616,8 +4619,9 @@ export function SessionRoute() {
         onCancelClaudeAgentSignIn: sessionProviderAuthStore.cancelClaudeAgentSignIn,
         onCheckClaudeAgentInstalled: sessionProviderAuthStore.checkClaudeAgentInstalled,
         onSelect: sessionProviderAuthStore.startProviderAuth,
-        onSubmitApiKey: async (providerId, apiKey, answer) => {
-          const result = await sessionProviderAuthStore.submitProviderApiKey(providerId, apiKey, answer);
+        onTestProvider: providerAudience && sessionProviderAuthStore.personalTestClient() ? sessionProviderAuthStore.testPersonalProvider : undefined,
+        onSubmitApiKey: async (providerId, apiKey, answer, testedModel, saveRefusedKey) => {
+          const result = await sessionProviderAuthStore.submitProviderApiKey(providerId, apiKey, answer, undefined, testedModel, saveRefusedKey);
           if (!providerAudience) showProviderModels(providerId);
           return result;
         },

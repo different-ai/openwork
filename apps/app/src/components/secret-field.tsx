@@ -8,6 +8,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGr
 import { cn } from "@/lib/utils"
 
 export type SecretFieldHandle = {
+  read: () => string
   take: () => string
   clear: () => void
   focus: () => void
@@ -45,6 +46,7 @@ export function SecretField({ id, label, labelHidden = false, labelClassName, de
     onValueChange?.(false)
   }
   useImperativeHandle(handleRef, () => ({
+    read: () => element()?.value ?? "",
     take: () => {
       const value = element()?.value ?? ""
       clear()

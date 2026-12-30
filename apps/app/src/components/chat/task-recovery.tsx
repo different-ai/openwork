@@ -1,9 +1,27 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { CodeXml, LoaderCircle } from "lucide-react";
 import { PublicPart } from "@openwork/ui/modules";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
+
+export const ProviderTestContext = createContext<(() => void) | null>(null);
+
+export function useProviderTest(kind: string) {
+  const open = useContext(ProviderTestContext);
+  return ["provider-credentials", "provider-payment-required", "provider-access-denied", "model-unavailable"].includes(kind) ? open : null;
+}
+
+export function ProviderRecoveryActions({ test, change }: { test: () => void; change?: () => void }) {
+  return <PublicPart path="chat.recovery.provider" value={{ canChange: Boolean(change) }}>
+    <PublicPart path="chat.recovery.provider.test" value={{ label: "Test connection" }}>
+      {({ label }) => <Button type="button" variant="ghost" size="xs" onClick={test}>{label}</Button>}
+    </PublicPart>
+    {change ? <PublicPart path="chat.recovery.provider.change" value={{ label: "Change model" }}>
+      {({ label }) => <Button type="button" variant="ghost" size="xs" onClick={change}>{label}</Button>}
+    </PublicPart> : null}
+  </PublicPart>;
+}
 
 export function TaskRecovery(props: {
   title: string;

@@ -6,6 +6,7 @@ type CloudStatus =
   | "conflict" | "blocked" | "needs_credential" | "needs_server" | "unavailable" | "off"
 
 export type Parts = {
+  "settings.providers.device.test": { disabled: boolean }
   /** @preserve */
   "settings.providers.description": { signedIn: boolean; sharing: boolean }
   /** @preserve */

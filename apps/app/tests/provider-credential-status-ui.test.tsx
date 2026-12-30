@@ -169,3 +169,21 @@ test("a native sign-in takes precedence over a skipped legacy sign-in, never ove
   expect(render("not_on_engine")).toContain("Personal · ChatGPT · 2 accounts");
   expect(render("managed_by_organization")).not.toContain("Personal · ChatGPT");
 });
+
+test("a personal key is saved without a working claim until the connection has replied", () => {
+  const initial = useProviderCredentialHealth.getInitialState();
+  const key = credentialHealthKey("workspace-test", "provider-test");
+  const previous = initial.entries[key];
+  const render = () => renderToStaticMarkup(<AiSettingsView {...localView} audience testProvider={async () => ({ outcome: "working" })} />);
+  try {
+    delete initial.entries[key];
+    expect(render()).toContain("Saved, not tested");
+    initial.entries[key] = { status: "verified", revision: 1, observedAt: 2 };
+    expect(render()).toContain("Working");
+    initial.entries[key] = { status: "rejected", revision: 1, observedAt: 3 };
+    expect(render()).toContain("Key not accepted");
+  } finally {
+    if (previous) initial.entries[key] = previous;
+    else delete initial.entries[key];
+  }
+});

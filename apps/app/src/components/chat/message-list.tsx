@@ -33,7 +33,7 @@ import { t } from "@/i18n"
 import { useOpenTargets } from "@/lib/target-provider"
 import { openTargetFromUrl } from "@/react-app/domains/session/artifacts/open-target"
 import { isSessionInterruption, latestSessionErrorMessage, legacyGatewaySelectionError, presentOpencodeSessionError, sessionErrorAction, sessionErrorPresentationFromUIMessage, sessionErrorRemediationFirst, type OpencodeSessionErrorPresentation } from "@/react-app/domains/session/sync/session-error"
-import { TaskRecovery } from "./task-recovery"
+import { ProviderRecoveryActions, TaskRecovery, useProviderTest } from "./task-recovery"
 import { BackgroundTaskNotice, BackgroundTaskNoticeLine, SubagentNoticeLine, SubagentNoticeRow, backgroundShellNoticeFromMessage, subagentNoticeFromMessage } from "./background-tasks"
 import { canRetryAutoAccessWall, messageAutoAccessWall, openAlternativeModelPicker } from "@/app/lib/inference-access"
 import { AutoAccessNotice } from "@/react-app/domains/cloud/auto-access-ui"
@@ -1440,8 +1440,10 @@ function ErrorMessage({ error, presentation, messageId }: {
   const retryableId = React.useContext(RetryableSessionErrorId)
   const canRetry = Boolean(messageId && messageId === retryableId)
   const display = legacyGatewaySelectionError(error) ?? presentation ?? presentOpencodeSessionError(error)
+  const openTest = useProviderTest(display.kind)
+  const test = !readOnly && canRetry ? openTest : null
   const prompt = display.recoveryPrompt
-  const onRetry = canRetry && !readOnly && onResumeInterrupted && prompt ? () => onResumeInterrupted(prompt) : undefined
+  const onRetry = !test && canRetry && !readOnly && onResumeInterrupted && prompt ? () => onResumeInterrupted(prompt) : undefined
   if (display.autoAccessWall) {
     return (
       <PublicPart path="chat.message.error.access" value={{ readOnly, canRetry: Boolean(onRetry) && canRetryAutoAccessWall(display.autoAccessWall) }}>
@@ -1463,7 +1465,7 @@ function ErrorMessage({ error, presentation, messageId }: {
   const interrupted = isSessionInterruption(display.kind)
   const action = readOnly ? null : sessionErrorAction(display)
   const remediationFirst = sessionErrorRemediationFirst(display.kind)
-  const remedy = action ? (
+  const remedy = test ? <ProviderRecoveryActions test={test} change={() => openAlternativeModelPicker(sessionId)} /> : action ? (
     <PublicPart path="chat.message.error.remedy" value={{ label: action.label }}>
       {({ label }) => <Button variant="ghost" size="xs" data-testid={action.testId} onClick={action.target === "model"
         ? () => openAlternativeModelPicker(sessionId)

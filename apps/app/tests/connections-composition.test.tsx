@@ -281,3 +281,95 @@ test("the runtime rejects ownership and action requests on protected connections
     }
   }
 });
+
+test("a personal test is optional, sends only on click and leaves a failed key available for saving", async () => {
+  const submit = mock(async () => {});
+  const check = mock(async () => ({ outcome: "credit" as const }));
+  await show(<ProviderAuthModal {...provider} replacing="Fixture account" preferredProviderId="fixture"
+    onSubmitApiKey={submit} onTestProvider={check} />);
+  const field = input("#provider-auth-api-key");
+  await enter(field, "synthetic-test-value");
+  await enter(input('[data-testid="personal-test-model"]'), "fixture-chat");
+  await enter(input('[data-testid="personal-test-address"]'), "https://example.test/v1");
+  expect(check).not.toHaveBeenCalled();
+  await act(async () => input('[data-testid="personal-test-run"]').click());
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(field.value).toBe("synthetic-test-value");
+  expect(document.body.textContent).toContain("Add credit");
+  expect(document.body.textContent).not.toContain("synthetic-test-value");
+  await enter(field, "synthetic-replacement");
+  expect(document.body.textContent).not.toContain("Add credit");
+  await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === "Replace key")?.click());
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(check).toHaveBeenCalledTimes(1);
+});
+
+test("saving while a test is skipped never invokes a model", async () => {
+  const submit = mock(async () => {});
+  const check = mock(async () => ({ outcome: "working" as const }));
+  await show(<ProviderAuthModal {...provider} replacing="Fixture account" preferredProviderId="fixture"
+    onSubmitApiKey={submit} onTestProvider={check} />);
+  await enter(input("#provider-auth-api-key"), "synthetic-test-value");
+  await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === "Replace key")?.click());
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(check).not.toHaveBeenCalled();
+});
+
+test("cancelling a slow local test discards its late reply", async () => {
+  const { PersonalProviderTestFields } = await import("../src/react-app/design-system/personal-provider-test");
+  const pending = Promise.withResolvers<{ outcome: "working" }>();
+  const requests: AbortSignal[] = [];
+  await show(<PersonalProviderTestFields provider="ollama" model="fixture" source="ollama"
+    check={(_, signal) => { requests.push(signal); return pending.promise; }} />);
+  await act(async () => input('[data-testid="personal-test-run"]').click());
+  expect(document.body.textContent).toContain("Waiting for a reply");
+  await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === "Cancel")?.click());
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.aborted).toBe(true);
+  await act(async () => pending.resolve({ outcome: "working" }));
+  expect(document.body.textContent).toContain("Test cancelled");
+  expect(document.body.textContent).not.toContain("Working");
+});
+
+test("a refused key requires separate confirmation and editing cancels that confirmation", async () => {
+  const decisions: boolean[] = [];
+  await show(<ProviderAuthModal {...provider} replacing="Fixture account" preferredProviderId="fixture"
+    onTestProvider={async () => ({ outcome: "key" })}
+    onSubmitApiKey={async (_, __, ___, ____, confirmed) => {
+      decisions.push(Boolean(confirmed));
+      if (!confirmed) throw Object.assign(new Error("Key refused"), { code: "provider_key_rejected" });
+    }} />);
+  const field = input("#provider-auth-api-key");
+  const click = async (label: string) => act(async () => [...document.querySelectorAll("button")].find(item => item.textContent === label)?.click());
+  await enter(field, "synthetic-one");
+  await click("Replace key");
+  expect(document.body.textContent).toContain("Save anyway");
+  await enter(field, "synthetic-two");
+  expect(document.body.textContent).not.toContain("Save anyway");
+  await click("Replace key");
+  await click("Save anyway");
+  expect(decisions).toEqual([false, false, true]);
+});
+
+test("the Ollama extension and standalone settings share the optional test", async () => {
+  const { isValidElement } = await import("react");
+  await import("../src/react-app/domains/settings/ollama-config");
+  const { getExtensionConfigSlot } = await import("../src/react-app/domains/settings/extension-registry");
+  const check = mock(async () => ({ outcome: "working" as const }));
+  const panel = getExtensionConfigSlot({ name: "ollama", description: "Local models", oauth: false }, {
+    localProvider: { busy: false, status: null, error: null, onInstall: () => undefined, onSync: () => undefined, onTestProvider: check },
+  });
+  if (!isValidElement<{ onTestProvider?: unknown }>(panel)) throw new Error("Missing local model panel");
+  expect(panel.props.onTestProvider).toBe(check);
+  expect(check).not.toHaveBeenCalled();
+});
+
+test("save metrics cannot include custom URLs, model names or answers and never count an edited endpoint as verified", async () => {
+  const { personalTestSummary } = await import("../src/react-app/design-system/personal-provider-test");
+  expect(personalTestSummary("https://custom.invalid/private", { model: "private", outcome: "working", standard: false })).toEqual({
+    provider_group: "custom", test_result: "skipped", failure: null,
+  });
+  expect(personalTestSummary("ollama", { model: "private", outcome: "credit", standard: true })).toEqual({
+    provider_group: "ollama", test_result: "failed", failure: "credit",
+  });
+});
