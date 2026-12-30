@@ -2545,6 +2545,8 @@ export type V2ExternalEngineOperations = {
   archivedSessions?: "separate";
   create?: (input: V2ExternalCreateInput) => Promise<V2ExternalSession>;
   prompt?: (input: V2ExternalPromptInput) => Promise<void | { status: 202 }>;
+  commands?: V2CommandListItem[];
+  librarySkillContext?: (names: readonly string[]) => string;
   remove?: (sessionID: string, signal?: AbortSignal) => Promise<void>;
 };
 
@@ -3378,11 +3380,19 @@ export function createClientV2(
         const path = `/api/session/${encodeURIComponent(parameters.sessionID)}/prompt`;
         const parts = parameters.parts ?? [];
         if (!externalOperations.prompt) return unsupportedResult(baseUrl, "session.prompt");
-        if (parts.some((part) => selectedSkill(part))) {
-          return unsupportedResult(baseUrl, "skill.attachment", "Selected skills can’t be sent to this chat. Remove them and send again. Nothing was sent.");
-        }
         const { words, context } = v2PromptSections(parts);
         const blocks = context.filter((block) => block.trim());
+        const skillNames = new Set<string>();
+        for (const part of parts) {
+          const skill = selectedSkill(part);
+          if (!skill) continue;
+          const name = readString(skill, "name")?.trim();
+          if (!externalOperations.librarySkillContext || !name || name.length > 160 || /[\\/\r\n]/.test(name)) {
+            return unsupportedResult(baseUrl, "skill.attachment", "Choose a skill from the Library and send again. Nothing was sent.");
+          }
+          skillNames.add(name);
+        }
+        if (skillNames.size && externalOperations.librarySkillContext) blocks.push(externalOperations.librarySkillContext([...skillNames]));
         try {
           const admission = await externalOperations.prompt({
             sessionID: parameters.sessionID,
@@ -3670,6 +3680,7 @@ export function createClientV2(
   };
 
   const listCommands = async (options?: RequestOptions): Promise<FieldsResult<V2CommandListItem[]>> => {
+    if (externalOperations?.commands) return localResult(baseUrl, "/api/command", [...externalOperations.commands]);
     let commands = await request("GET", "/api/command", undefined, options?.signal);
     for (const delay of [250, 750, 1_500]) {
       if (!commands.response.ok || responseItems(commands.payload).length > 0) break;

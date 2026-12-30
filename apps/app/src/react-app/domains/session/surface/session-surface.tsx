@@ -35,7 +35,7 @@ import { startSendPreparation, taskTurns, taskTurnScope, trackTaskTurn, withTask
 import type { TaskTurnOrigin } from "@openwork/product-analytics";
 import { createSessionInterruptionClient, hasTerminalSessionReply, interruptSessionTurn, sessionHasPendingSubmission, sessionNeedsStop, sessionWorkHeld, submitAfterInterruption, submitImmediateSessionTurn, subscribeSessionInterruption } from "@/app/lib/opencode-interruption";
 import { createClient, createPromptMessageID, isPromptAdmissionUnknown, promptAdmissionFailure, unwrap } from "@/app/lib/opencode";
-import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText } from "@/app/lib/opencode-v2-adapter";
+import { createClientV2, isCloudEngineBaseUrl, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText } from "@/app/lib/opencode-v2-adapter";
 import * as opencodeSessionNative from "@/app/lib/opencode-session-native";
 import type { NativeSessionSnapshotTarget } from "@/app/lib/opencode-session-native";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
@@ -94,7 +94,7 @@ import { isComputerTarget } from "./composer/computer-mentions";
 import { decodeComposerMentionValue, encodeComposerMentionValue, type ComposerMentionKind } from "./composer/mention-encoding";
 import { openDesktopUrl } from "@/app/lib/desktop";
 import { parseSlashCommandInvocation } from "./composer/slash-command";
-import { resolveDraftCommand } from "../sync/unknown-command";
+import { resolveChatCommand } from "../sync/unknown-command";
 import type { SentMessageDraft } from "./composer/sent-message-tokens";
 import { COMPOSER_DRAFT_TOKEN_RE, COMPOSER_PILL_TOKEN_GLOBAL_RE, composerPillText, parseComposerPillToken } from "./composer/composer-pills";
 import { addFolder, attachmentTokens, type FolderReview, type FolderSource } from "./composer/folder-attachments";
@@ -234,7 +234,7 @@ import {
 } from "./mcp-chat-reconnect";
 import { OpenTargetProvider, useOfficeVisualReview, type OpenTargetOptions } from "@/lib/target-provider";
 import { createFileActionController, fileActionDesktopOs, fileActionRuntimeKey } from "../artifacts/file-actions/run-file-action";
-import { RAN_COMMAND_NOTE_SOURCE, ranCommandNote, runCommandPrompt } from "./run-command-prompt";
+import { RAN_COMMAND_NOTE_SOURCE, commandDraft, ranCommandNote } from "./run-command-prompt";
 import { fileOriginForRuntime, verifySessionOpenTargets } from "../artifacts/resolve-open-target";
 import { createMarkdownDeliveryTracker, markdownDeliveryTarget, resolveMarkdownDelivery } from "../artifacts/markdown-delivery";
 import type { ThreadStatus } from "@/lib/messages";
@@ -1720,7 +1720,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       preparation.step = "model";
       if (sessionModelPending) throw new Error("The conversation's model is still loading. Retry shortly.");
       preparation.step = "command";
-      nextDraft = await resolveDraftCommand(nextDraft, props.listCommands);
+      nextDraft = await resolveChatCommand(props.opencodeBaseUrl, nextDraft, props.listCommands);
       preparation.step = "model";
       if (nextDraft.persistent && (!currentPersistentTurn(nextDraft.persistent, sessionModel.selectedModel) ||
         nextDraft.command || nextDraft.mode !== "prompt" || options.steer || options.queue)) {
@@ -2744,18 +2744,19 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, [opencodeClient, props.client, props.workspaceId, props.workspaceRoot]);
 
   const listImportedPlugins = useCallback(async (): Promise<CloudImportedPlugin[]> => {
+    const cloudEngine = isCloudEngineBaseUrl(props.opencodeBaseUrl);
     const pushId = ++pluginConnectPushRef.current;
     const scope = readCloudInventoryScope();
     const cachedConnect = (scope ? readCachedConnectCapabilities(scope) : null) ?? EMPTY_CONNECT_CAPABILITY_INVENTORY;
     const connectPromise = loadSessionConnectCapabilities();
     void connectPromise.then((connect) => {
       if (pluginConnectPushRef.current !== pushId) return;
-      setToolImportedPlugins(connectPluginsForComposer(connect.plugins));
+      setToolImportedPlugins(connectPluginsForComposer(connect.plugins, cloudEngine));
     });
-    const plugins = connectPluginsForComposer(cachedConnect.plugins);
+    const plugins = connectPluginsForComposer(cachedConnect.plugins, cloudEngine);
     setToolImportedPlugins(plugins);
     return plugins;
-  }, []);
+  }, [props.opencodeBaseUrl]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastViewport = useRef<HTMLDivElement>(null);
@@ -3030,17 +3031,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       const messageID = createPromptMessageID();
       dispatchQueuedDrain(props.sessionId, { type: "user_retry" });
       if (!claimQueuedSend(props.sessionId, messageID, true)) return;
-      if (!isOpencodeV2Client(opencodeClient)) {
-        const text = runCommandPrompt(command);
-        try {
-          await sendDraft({ messageId: messageID, mode: "prompt", parts: [{ type: "text", text }], attachments: [], text }, messageID);
-        } catch {
-          return;
-        }
-        return;
-      }
       try {
-        const result = await sendDraft({ messageId: messageID, mode: "shell", parts: [{ type: "text", text: command }], attachments: [], text: command }, messageID);
+        const draft = commandDraft(command, messageID, opencodeClient, props.opencodeBaseUrl);
+        const result = await sendDraft(draft, messageID);
+        if (draft.mode !== "shell" || !isOpencodeV2Client(opencodeClient)) return;
         if (result.outcome !== "sent" && result.outcome !== "accepted") return;
         unwrap(await opencodeClient.addSessionNote({
           sessionID: props.sessionId,
