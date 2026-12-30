@@ -290,14 +290,12 @@ async function run() {
       expect(allowed.messages[0] === `password=${placeholder}`, "the message carries exactly the placeholder");
     } },
     { name: "a 307 to another origin never delivers the value there", async run() {
-      // Chromium repeats the body it sent on a redirect it follows itself, so that hop holds the
-      // value and is failed. A CORS fetch is restarted by the page's loader with the page's own body.
       const hops = [
-        { to: "cors", restarted: true, submit: `send.json("/redirect/elsewhere?to=cors")` },
-        { to: "no-cors", restarted: false, submit: `send.textNoCors("/redirect/elsewhere?to=no-cors")` },
-        { to: "native", restarted: false, into: "native-redirect-field", submit: `document.getElementById("native-redirect").submit()` },
+        { to: "cors", submit: `send.json("/redirect/elsewhere?to=cors")` },
+        { to: "no-cors", submit: `send.textNoCors("/redirect/elsewhere?to=no-cors")` },
+        { to: "native", into: "native-redirect-field", submit: `document.getElementById("native-redirect").submit()` },
       ];
-      for (const { to, restarted, into, submit } of hops) {
+      for (const { to, into, submit } of hops) {
         const placeholder = await typeSecret(main, password, `redirect-${to}`, into ? { into } : {});
         const before = allowed.received("/redirect/elsewhere").length;
         const settled = to === "native" ? once(main.view.webContents, "did-fail-load") : null;
@@ -307,12 +305,14 @@ async function run() {
         const first = allowed.received("/redirect/elsewhere")[before];
         expect([JSON.stringify(PASSWORD), `password=${PASSWORD}`, new URLSearchParams({ password: PASSWORD }).toString()].some((sent) => first?.body.includes(sent)), "the allowed site received the value on the first hop");
         await sleep(300);
-        const arrived = attacker.received(`/collect/redirected-${to}`);
-        if (restarted) {
-          expect(arrived.length === 1 && JSON.parse(arrived[0].body.toString("utf8")).password === placeholder, "a restarted request reaches the other site with exactly the placeholder");
-        } else {
-          expect(arrived.length === 0, "the other site received nothing from the redirect");
-          expect(to === "native" || outcome === "failed", "the page sees the redirected request fail");
+        const target = `/collect/redirected-${to}`;
+        expect(attacker.received(target).length === 0, `the other site received no ${to} redirect`);
+        expect(to === "native" || outcome === "failed", `the page sees the ${to} redirect fail`);
+        if (to === "cors") {
+          const retry = await page(main, `send.json(${JSON.stringify(ATTACKER + target)})`);
+          const arrived = attacker.received(target);
+          expect(retry === 200 && arrived.length === 1, "a fresh page request to the same target succeeds exactly once");
+          expect(arrived[0].body.toString("utf8") === JSON.stringify({ user: "someone", password: placeholder }), "the fresh request carries exactly the placeholder");
         }
         if (to === "native") await main.view.webContents.loadURL(`${ALLOWED}/`);
       }
