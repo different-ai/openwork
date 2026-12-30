@@ -31,6 +31,8 @@ type Turn = {
   firstToolMs?: number;
   firstToolResultMs?: number;
   firstTextMs?: number;
+  ownTextMs?: number;
+  waitTimer?: ReturnType<typeof setTimeout>;
   accepted: boolean;
   hasText: boolean;
   ownOutput: { visible: boolean; text: boolean };
@@ -41,6 +43,43 @@ type Turn = {
   admissionTimedOut?: boolean;
   observedRetry?: boolean;
 };
+
+function workState(turn: Turn) {
+  if (turn.firstToolResultMs !== undefined) return "tool_result";
+  if (turn.firstToolMs !== undefined) return "tool_started";
+  if (turn.firstTextMs !== undefined) return "text";
+  if (turn.firstVisiblePartMs !== undefined) return "visible_part";
+  if (turn.firstAssistantMs !== undefined) return "assistant";
+  return "none";
+}
+
+function runFailure(turn: Turn, details?: TaskTurnProperties) {
+  const work = workState(turn);
+  const transport = details?.transport_failure;
+  const status = details?.http_status;
+  const source = details?.http_status_source;
+  const response = typeof status === "number" && status >= 100 && status <= 599
+    && (source === "error" || source === "cause" || source === "response");
+  const stage = transport === "headers_timeout" ? "response_headers"
+    : transport === "body_timeout" ? "response_body"
+    : transport === "dns" || transport === "refused" || transport === "tls" || transport === "connect_timeout" ? "connection"
+    : response ? "response"
+    : work === "tool_result" ? "after_tool_result" : work === "tool_started" ? "after_tool_start"
+    : work === "text" ? "after_text" : work === "visible_part" ? "after_visible_part"
+    : work === "assistant" ? "after_assistant" : "accepted";
+  return {
+    work_state: work,
+    failure_stage: stage,
+    response_state: transport === "body_timeout" ? "awaiting_body" : response ? "status_observed" : "unknown",
+    failure_layer: details?.responsible === "provider" ? "provider"
+      : details?.responsible === "openwork" && details.gateway_request_id ? "gateway" : "unknown",
+  };
+}
+
+function cancelWait(turn: Turn) {
+  if (turn.waitTimer !== undefined) clearTimeout(turn.waitTimer);
+  delete turn.waitTimer;
+}
 
 function sendFailure(stage: TaskSendFailureStage, details: TaskTurnProperties = {}): TaskTurnProperties {
   return {
@@ -143,8 +182,20 @@ export function createTaskTurnTracker(input: {
     if (observed) turn.acceptedMs = elapsed(turn);
     input.capture("task_message_accepted", properties(turn.marker));
     if (turn.earlyFailure) finish(turn, "errored", turn.earlyFailure);
+    else if (observed && turn.firstTextMs === undefined && input.persistEnabled()) {
+      const acceptedAt = now();
+      turn.waitTimer = setTimeout(() => {
+        delete turn.waitTimer;
+        if (!input.persistEnabled() || turn.intent || turn.firstTextMs !== undefined || !turns.has(turn.marker.turn_id)) return;
+        input.capture("task_turn_waiting_for_text", {
+          ...properties(turn.marker), wait_ms: Math.max(0, now() - acceptedAt), work_state: workState(turn),
+        });
+      }, 10_000);
+      if (typeof turn.waitTimer === "object") turn.waitTimer.unref?.();
+    }
   };
   const remove = (turn: Turn) => {
+    cancelWait(turn);
     turns.delete(turn.marker.turn_id);
     const session = byScope.get(turn.scope);
     session?.delete(turn.messageId);
@@ -176,9 +227,11 @@ export function createTaskTurnTracker(input: {
       time_to_first_tool_ms: turn.firstToolMs ?? null,
       time_to_first_tool_result_ms: turn.firstToolResultMs ?? null,
       time_to_first_text_ms: turn.firstTextMs ?? null,
+      time_to_own_text_ms: turn.ownTextMs ?? null,
       ...(outcome === "completed" ? { has_text_output: turn.hasText } : {}),
       ...(outcome === "stopped" || outcome === "superseded" ? { reason: outcome, responsible: "user_action" } : {}),
       ...details,
+      ...(outcome === "errored" ? runFailure(turn, details) : {}),
       ...(outcome === "errored" && !details?.reason ? { reason: "unknown", reason_source: "none" } : {}),
     });
     if (outcome === "completed" && turn.ownOutput.text) {
@@ -274,12 +327,18 @@ export function createTaskTurnTracker(input: {
       const firstOutput = visibilityConfirmed && !turn.ownOutput.visible;
       const firstText = visibilityConfirmed && text && !turn.ownOutput.text;
       if (firstOutput) turn.ownOutput.visible = true;
-      if (firstText) turn.ownOutput.text = true;
+      if (firstText) {
+        turn.ownOutput.text = true;
+        turn.ownTextMs = elapsed(turn);
+      }
       let first = false;
       for (const participant of execution(turn)) {
         if (visibilityConfirmed) {
           participant.firstVisiblePartMs ??= elapsed(participant);
-          if (text) participant.firstTextMs ??= elapsed(participant);
+          if (text && participant.firstTextMs === undefined) {
+            participant.firstTextMs = elapsed(participant);
+            cancelWait(participant);
+          }
         }
         if (text) participant.hasText = true;
         first = input.quality.output(participant.marker.turn_id) || first;
