@@ -40,7 +40,6 @@ export async function callShared(principal: Principal, ref: Reference, request: 
   const { offers, current, invoke } = await link(principal, ref, request, ["service." + provider.id + "." + name])
   if (!offers.functions?.includes(name)) return denied()
   const action = actionFor(provider.id, name)
-  // Keep the provider's input/output schema, actor, cancellation and write reservation.
   return invoke({ action, request: id, input }, signal, current)
 }
 
@@ -56,8 +55,6 @@ export async function channelOperation(principal: Principal, ref: Reference, req
   if (!offer || (mode === "control" && !offer.control)) return denied()
   const { organizationId, memberId } = principal.actor
   const id = operation.op === "open" ? randomUUID() : operation.id
-  // Den instances are stateless. The provider sees only a scoped opaque lease
-  // key. Reusing a browser-side ID in a different session, mode or release misses.
   const identity = (item: Reference) => [item.id, item.revision, item.digest]
   const lease = await sha256(JSON.stringify([
     organizationId, memberId, principal.sessionId, identity(ref), identity(provider), channel, mode, id,
@@ -98,8 +95,6 @@ export async function channelOperation(principal: Principal, ref: Reference, req
   }
 }
 
-// A zero-length final record permits another read on the same lease. EOF
-// without that marker means a failure. Never replay control messages.
 function frames(signal: AbortSignal, current: () => Promise<boolean>, next: (signal: AbortSignal) => Promise<Uint8Array>) {
   const local = new AbortController()
   const active = AbortSignal.any([signal, local.signal])
@@ -112,12 +107,9 @@ function frames(signal: AbortSignal, current: () => Promise<boolean>, next: (sig
     start(controller) {
       active.addEventListener("abort", () => {
         clearInterval(timer)
-        // EOF without a marker withdraws the view. Do not turn a normal
-        // navigation or a revoked grant into an upstream HTTP exception.
         if (!finished) controller.close()
         finished = true
       }, { once: true })
-      // Recheck even while a provider is slow or the reader is backpressured.
       timer = setInterval(async () => {
         if (checking) return local.abort()
         checking = true
@@ -145,7 +137,6 @@ function frames(signal: AbortSignal, current: () => Promise<boolean>, next: (sig
         record.set(frame, 4)
         sent += record.byteLength
         controller.enqueue(record)
-        // Bound request amplification if a provider produces frames in a tight loop.
         const delay = started + 50 - Date.now()
         if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay))
       } catch { local.abort() }

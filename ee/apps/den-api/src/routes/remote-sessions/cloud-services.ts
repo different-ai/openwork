@@ -116,7 +116,6 @@ export function registerCloudServices<T extends Env>(app: Hono<T>) {
     const actor = c.get("cloudActor")
     try {
       const directory = await listChatComputers(actor, c.req.header("x-openwork-chat-sandboxes") === "1")
-      // Old chat runners reject the entire directory on an unfamiliar sandbox ID.
       if (c.req.header("x-openwork-chat-machines") !== "1") {
         directory.computers = directory.computers.filter(item => !item.id.endsWith("_ext"))
       }

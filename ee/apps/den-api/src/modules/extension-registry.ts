@@ -150,8 +150,6 @@ export async function currentPin(actor: Actor, first: Reference, second?: Refere
   return rows.length === refs.length
 }
 
-// Share one fresh session and permission lookup within this read only. A linked
-// service must still reauthorize both installations at each dispatch boundary.
 async function snapshots(principal: Principal, first: Reference, second?: Reference) {
   const refs = second ? [first, second] : [first]
   const { actor } = principal
@@ -262,7 +260,6 @@ async function dispatch(principal: Principal, { release, pin }: ExtensionSnapsho
     if (!await active()) throw new InstallationError(403, "forbidden")
     throw new InstallationError(502, "backend_unavailable")
   })
-  // invokeBackend rechecks after the response and validates the output synchronously.
   return { result }
 }
 

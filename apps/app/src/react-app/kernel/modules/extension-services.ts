@@ -24,8 +24,6 @@ async function checked(response: Response) {
   throw uncertain();
 }
 
-// HTTP chunks need not align with record boundaries. Allocate only after
-// validating the four-byte length. Only a complete end marker permits renewal.
 export async function* frameReader(response: Response, signal: AbortSignal) {
   if (!response.body || response.headers.get("content-type")?.split(";")[0] !== CHANNEL_FRAME_TYPE) throw uncertain();
   const reader = response.body.getReader();
@@ -157,7 +155,6 @@ export function servicePeers({ memberId, permissions, resolve, signal, send, fra
           ack.parse(await response.json());
           active.throwIfAborted();
         });
-        // An uncertain write closes the lease before any queued input can run.
         tail = work.catch(close);
         return work.finally(() => { queued--; });
       },

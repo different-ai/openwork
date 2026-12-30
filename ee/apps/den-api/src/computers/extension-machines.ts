@@ -33,7 +33,6 @@ async function authorized(actor: CloudActor) {
   return "actor" in resolution && resolution.actor.memberId === actor.memberId
 }
 
-// A Cloud chat is a delegated actor, never a fresh privileged browser session.
 async function granted(actor: CloudActor, required: z.infer<typeof extensionManifest>["requiredPermissions"]) {
   if (!required.length) return true
   const permissions = await withPrimaryReads(() => resolvePermissionsForMember(actor))

@@ -37,8 +37,6 @@ export function sandboxDirectory(...sources: SandboxDirectory[]) {
     const targets = (await Promise.all(sources.map(source => source(actor, selectedId)))).flat()
     return targets.map(target => {
       const key = JSON.stringify([actor.organizationId, actor.userId, actor.memberId, target.identity, target.root])
-      // An unsuffixed ID identifies the member's default Cloud workspace.
-      // Installation must never opt a new chat into a third-party computer.
       const suffix = target.extension ? "_ext" : target.deviceId ? "_" + target.deviceId : ""
       const id = `sandbox_${createHash("sha256").update(key).digest("hex")}${suffix}`
       return { target, entry: { id, kind: "cloud_sandbox" as const, label: target.label, online: target.online, startsWhenNeeded: target.startsWhenNeeded, folder: MANAGED_FOLDER } }
@@ -198,7 +196,6 @@ export async function registered(actor: CloudActor, selectedId?: string, provide
 
 async function extensions(actor: CloudActor, selectedId?: string) {
   if (!process.env.DEN_EXTENSION_BINDINGS_FILE || (selectedId && !selectedId.endsWith("_ext"))) return []
-  // An unavailable extension service must not suppress ordinary Computers.
   const { extensionMachines } = await import("./extension-machines.js")
   return extensionMachines(actor).catch(() => [])
 }

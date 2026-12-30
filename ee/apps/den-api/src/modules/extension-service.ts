@@ -23,8 +23,6 @@ const bindings = z.array(z.strictObject({
   reads: z.array(z.string().min(1).max(64)).max(128).default([]),
   permissions: extensionManifest.shape.permissions,
   requiredPermissions: extensionManifest.shape.requiredPermissions,
-  // Separate, optional operator grant. A normal backend cannot register a computer
-  // or delegate actions to another release by changing its own description.
   publication: z.strictObject({
     digest: z.string().regex(/^[a-f0-9]{64}$/),
     consumers: z.array(z.strictObject({
@@ -194,7 +192,6 @@ export function extensionServices(file: string | undefined) {
       service: auth.service,
       verify: (signal: AbortSignal) => matchService(auth, signal),
       current: () => JSON.stringify(configured(release, organizationId)) === JSON.stringify(auth.selected),
-      // Raw responses bypass the JSON result validator. Never forward a binding token.
       safe: (data: unknown) => !(data instanceof Uint8Array
         ? Buffer.from(data).includes(auth.selected.token) : JSON.stringify(data).includes(auth.selected.token)),
     }

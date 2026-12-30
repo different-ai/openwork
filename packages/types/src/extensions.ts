@@ -62,8 +62,6 @@ const workspacePermissions = z.array(z.enum([
 ])).min(1).max(7).refine(distinct).refine(keys =>
   keys.includes("workspace.read") && (!keys.includes("workspace.app") || keys.includes("workspace.guests")) && (!keys.includes("workspace.guests") || keys.includes("workspace.share")))
 
-// A binding exposes a finite set of functions, byte streams and Cloud chat
-// computers. These declarations convey no privileges without operator approval.
 export const extensionOffers = z.strictObject({
   functions: z.array(z.string().regex(/^[a-z][a-zA-Z0-9]{0,63}$/)).min(1).max(128).refine(distinct).optional(),
   channels: z.array(z.strictObject({ id: slug, control: z.boolean() })).min(1).max(16)

@@ -99,8 +99,6 @@ export function extensionSession(client: Client, organizationId: string, userId:
       check(current, signal);
       if (attempt !== generation) throw unavailable();
       pins.set(memberId, selected);
-      // Pin services at sign-in too. Removing or replacing a provider cannot
-      // silently redirect input to a new installation in a running UI.
       const retained = (providers.get(memberId) ?? catalog.installations)
         .filter(pin => catalog.installations.some(item => matching(item, pin)));
       providers.set(memberId, retained);
