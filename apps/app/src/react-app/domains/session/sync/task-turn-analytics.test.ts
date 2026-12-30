@@ -102,6 +102,15 @@ for (const native of [false, true]) test(`${native ? "v2" : "v1"} confirms submi
     if (native) apply("session.execution.started", {});
     else apply("session.status", { status: { type: "busy" } });
     apply("message.updated", { info: { sessionID, id: "reply", parentID: "synthetic-id", role: "assistant", providerID: "direct-provider", modelID: "served-model" } });
+    const retryCount = () => events().filter(({ name }) => name === "analytics.task_turn_retry").length;
+    const beforeRetry = retryCount();
+    const retry = { status: { type: "retry", attempt: 1, message: "private provider text", next: Date.now() + 1_000 } };
+    apply("session.status", retry);
+    apply("session.status", retry);
+    assert.equal(retryCount(), beforeRetry + 1);
+    const observed = events().findLast(({ name }) => name === "analytics.task_turn_retry");
+    assert.partialDeepStrictEqual(observed?.data, { turn_id: sent.turn_id, retry_kind: "automatic" });
+    assert.doesNotMatch(JSON.stringify(observed?.data), /private provider text|synthetic-id|analytics-session/);
     apply("message.part.delta", { messageID: "reply", partID: "text", field: "text", delta: "private text" });
     const terminal = native ? "session.execution.succeeded" : "session.idle";
     const beforeCompleted = events().filter(({ name }) => name === "analytics.task_run_completed").length;
