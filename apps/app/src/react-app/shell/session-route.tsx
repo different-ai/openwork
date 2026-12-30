@@ -351,6 +351,7 @@ import { useModelShortcutKeys } from "@/react-app/domains/shortcuts/use-model-sh
 import { dispatchAppAction, type ShortcutTarget } from "@/react-app/kernel/app-actions";
 import { useAppActionPaletteItems } from "./command-palette-app-actions";
 import { useEngineReload } from "./use-engine-reload";
+import { useCloudProjectEndpoint } from "./cloud-projects";
 import { useSessionGroupSync } from "./use-session-group-sync";
 import { useUiStateStore } from "./ui-state-store";
 import { useWorkspaceRouteState } from "./use-workspace-route-state";
@@ -1065,7 +1066,12 @@ export function SessionRoute() {
     writeLastSessionFor(pendingConversation.destination.workspaceId, pendingConversation.sessionId);
     navigateToWorkspaceSession(pendingConversation.destination.workspaceId, pendingConversation.sessionId);
   }, [pendingConversation?.sessionId, pendingConversation?.destination.workspaceId, navigateToWorkspaceSession]);
-  useSessionGroupSync({ workspaces, endpointForWorkspace: serverEndpointForWorkspace });
+  const cloudProjects = useCloudProjectEndpoint(cloudEngine && projects.available ? projects.homeId : undefined);
+  useSessionGroupSync({
+    workspaces,
+    endpointForWorkspace: workspace => cloudProjects && workspace?.id === cloudProjects.workspaceId
+      ? cloudProjects : serverEndpointForWorkspace(workspace),
+  });
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
   if (projectDialogOpen && !projects.active) setProjectDialogOpen(false);
   const selectedWorkspaceGroupState = sessionManagementStore((state) => (

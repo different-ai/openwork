@@ -13,6 +13,7 @@ import { McpAppDeviceContext } from "@/components/chat/mcp-app-origin";
 import { AppDevices } from "@/react-app/design-system/mcp-app-devices";
 import { connectMedia, permissionKey } from "@/react-app/kernel/mcp-app-media";
 import { DenAuthProvider, useDenAuth } from "@/react-app/domains/cloud/den-auth-provider";
+import { useSessionManagementStore } from "@/react-app/domains/session/sidebar/session-management-store";
 import { CloudEngineRegistration } from "@/react-app/kernel/cloud-engine-registration";
 import { AutoRejectedTurnRecoveryBridge } from "@/react-app/domains/cloud/auto-access-ui";
 import { FreeAutoAnalyticsBridge } from "@/react-app/domains/cloud/free-auto-analytics-bridge";
@@ -39,6 +40,10 @@ import { LinkOpenDialog } from "./link-open-dialog";
 import { ShellConfigProvider } from "./shell-config";
 
 installHostedWebRuntimeSource();
+
+function clearCloudProjects(scope: string) {
+  useSessionManagementStore.getState().replaceWorkspaceGroups(scope, { groups: [], assignments: {} });
+}
 
 export function resolveDefaultServerUrl(): string {
   if (isDesktopRuntime()) return "http://127.0.0.1:4096";
@@ -138,7 +143,7 @@ export function AppProviders({ children, runtime }: AppProvidersProps & { runtim
     <BrandThemeProvider><RestrictionNoticeProvider>{app}</RestrictionNoticeProvider></BrandThemeProvider>
   ) : app}</DesktopConfigProvider>;
   const member = <DenAuthProvider>
-    <CloudEngineRegistration />
+    <CloudEngineRegistration onRelease={clearCloudProjects} />
     <CloudRuntimeEndedNotice />
     {workspace ? <>
       <DesktopRuntimeBoot />

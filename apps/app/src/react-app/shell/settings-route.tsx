@@ -125,6 +125,8 @@ import { AdvancedView } from "@/react-app/domains/settings/pages/advanced-view";
 import { ClaudeImportView } from "@/react-app/domains/settings/pages/claude-import-view";
 import { AppearanceView } from "@/react-app/domains/settings/pages/appearance-view";
 import { useChatProjects } from "./use-chat-projects";
+import { cloudWorkspaceConnection } from "./cloud-workspace-connection";
+import { useCloudProjectEndpoint } from "./cloud-projects";
 import { useSettingsProject } from "./use-settings-project";
 import { newChatWorkspace } from "@/react-app/domains/session/sidebar/chat-projects";
 import { KeyboardShortcutsView } from "@/react-app/domains/settings/pages/keyboard-shortcuts-view";
@@ -133,7 +135,7 @@ import { PrivateValues, RememberedFileSends, RememberedFileSharing } from "@/rea
 import { DevicesView } from "@/react-app/domains/settings/pages/devices-view";
 import { ComputerSharingSection } from "@/react-app/domains/devices/computer-sharing-section";
 import { useOrgFeature, useOrgFeatureState } from "@/react-app/domains/cloud/use-org-feature";
-import { isOpencodeV2Client } from "@/app/lib/opencode-v2-adapter";
+import { createClientV2, isOpencodeV2Client } from "@/app/lib/opencode-v2-adapter";
 import { useCloudChatAccess, useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { useRemoteHelperScope } from "@/react-app/domains/session/remote-threads/use-remote-helper-scope";
 import { CloudAccountView, DenSignedOutPanel } from "@/react-app/domains/settings/pages/cloud-account-view";
@@ -702,9 +704,10 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         : emptyWorkspaceDisplay,
     [emptyWorkspaceDisplay, selectedWorkspace],
   );
+  const cloudEngine = hostedRuntime === "cloud";
   const workspaceServerClientResolver = useMemo(
-    () => createWorkspaceServerClientResolver({ baseUrl, token }),
-    [baseUrl, token],
+    () => createWorkspaceServerClientResolver({ baseUrl, token, cloudEngine }),
+    [baseUrl, token, cloudEngine],
   );
   const workspaceSelectionCommitRef = useRef<(workspaceId: string) => Promise<void>>(async () => undefined);
   workspaceSelectionCommitRef.current = async (workspaceId) => {
@@ -724,7 +727,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       },
     });
   };
-  const selectedWorkspaceEndpoint = useWorkspaceServerClient(selectedWorkspace, { baseUrl, token });
+  const selectedWorkspaceEndpoint = useWorkspaceServerClient(selectedWorkspace, { baseUrl, token, cloudEngine });
   const engineRootEndpoint = useMemo(
     () => (isDesktopRuntime() && !loading && workspaces.length === 0
       ? resolveEngineRootEndpoint({ baseUrl, token })
@@ -740,6 +743,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         : null;
     }
     if (!selectedWorkspaceEndpoint.token) return null;
+    if (!selectedWorkspaceEndpoint.client) return createClientV2(selectedWorkspaceEndpoint.opencodeBaseUrl, undefined, { token: selectedWorkspaceEndpoint.token });
     return createClient(
       selectedWorkspaceEndpoint.opencodeBaseUrl,
       selectedWorkspaceRoot || undefined,
@@ -1575,8 +1579,21 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       }
       if (!attempt.isCurrent()) return;
 
-      const { normalizedBaseUrl, resolvedToken, resolvedHostToken } = await resolveOpenworkConnection();
+      const connection = await resolveOpenworkConnection();
       if (!attempt.isCurrent()) return;
+      const { normalizedBaseUrl, resolvedToken, resolvedHostToken } = connection;
+      const cloud = connection.source === "cloud-engine" ? cloudWorkspaceConnection(readDenSettings()) : null;
+      if (cloud) {
+        setWorkspaceRegistry("listed");
+        setOpenworkClient(null);
+        setBaseUrl(cloud.server.baseUrl);
+        setToken(cloud.server.token);
+        setWorkspaces([cloud.workspace]);
+        setSessionsByWorkspaceId({});
+        setErrorsByWorkspaceId({});
+        setLegacySelectedWorkspaceId(cloud.workspace.id);
+        return;
+      }
 
       if (!normalizedBaseUrl || !resolvedToken) {
         setWorkspaceRegistry(isDesktopRuntime() ? "pending" : "unreachable");
@@ -1722,16 +1739,17 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   }, [markBootRouteReady, navigationSessionId, navigationWorkspaceId, routeWorkspaceId]);
 
   const projects = useChatProjects(workspaces, openworkClient, refreshRouteState);
+  const cloudProjects = useCloudProjectEndpoint(cloudEngine && projects.available ? projects.homeId : undefined);
   const project = useSettingsProject({
     projects,
     workspace: selectedWorkspace,
     workspacesListed: workspaceRegistry === "listed",
-    endpoint: selectedWorkspaceEndpoint,
+    endpoint: selectedWorkspaceEndpoint?.client ? { ...selectedWorkspaceEndpoint, client: selectedWorkspaceEndpoint.client } : cloudProjects,
     groupId: route.tab === "project" ? route.projectGroupId ?? null : props.embedded ? undefined : readNavigationGroup(location.state, "groupId"),
     sessionId: props.embedded ? params.sessionId : navigationSessionId,
   });
   const appWorkspace = project ? workspaces.find((workspace) => workspace.id === projects.homeId) ?? selectedWorkspace : selectedWorkspace;
-  const appWorkspaceEndpoint = useWorkspaceServerClient(appWorkspace, { baseUrl, token });
+  const appWorkspaceEndpoint = useWorkspaceServerClient(appWorkspace, { baseUrl, token, cloudEngine });
   const appWorkspaceId = appWorkspaceEndpoint?.workspaceId ?? appWorkspace?.id ?? null;
   const appScope = project ? t("project_settings.scope") : undefined;
   const projectDefaultScope = projectModelScope(workspaceDefaultScope, project?.groupId);
@@ -2492,6 +2510,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             name={project.name}
             folder={project.sharing ? undefined : selectedWorkspaceRoot}
             groupId={project.groupId}
+            cloudClient={cloudProjects?.client}
             sharing={project.sharing}
             client={selectedWorkspaceEndpoint?.client ?? null}
             workspaceId={runtimeWorkspaceId}

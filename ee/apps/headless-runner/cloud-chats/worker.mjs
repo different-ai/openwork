@@ -1,3 +1,4 @@
+import { chatProjects, chatId } from "./projects.mjs"
 import { WEB_HISTORY_REQUEST_BYTES, webHistoryRequestSchema } from "@openwork/types/den/web-history"
 import { transferHistory } from "./history.mjs"
 import { admitsOwner } from "./fleet/admission.mjs"
@@ -109,6 +110,9 @@ function requestRoute(request, path, method) {
   const route = routeFor(path, method)
   if (request.headers.get("x-openwork-chat-surface") !== memberSurface) return route
   if (route) return memberKinds.has(route.kind) ? route : null
+  if (path === "/api/chat-projects" && (method === "GET" || method === "POST")) {
+    return { kind: "projects", query: method === "GET" ? ["instructions", "revision"] : [] }
+  }
   return nativeRouteFor(path, method)
 }
 
@@ -512,7 +516,7 @@ export class ChatCell {
     }
     const payload = {
       text, agent: agent ?? (busy ? session.agent ?? "build" : undefined), model, persistentPin,
-      context: [promptContext, documentText].filter(Boolean).join("\n\n"),
+      context: [chatProjects(this.ctx.storage, cell.owner).context(session), promptContext, documentText].filter(Boolean).join("\n\n"),
       inline: attachments.inline, manifest: attachments.manifest, showReasoning,
       visibleFiles: attachments.inline?.map(({ name }, index) => ({ name, mime: files[index].mime })) ?? [],
       originalBytes: attachments.originals?.reduce((sum, file) => sum + file.data.length, 0),
@@ -726,6 +730,23 @@ export class ChatCell {
   async #member(cell, route, request, url) {
     const { host, bindings, catalog, conversations } = cell
     const { kind, sessionId } = route
+    if (kind === "projects") {
+      const projects = chatProjects(this.ctx.storage, cell.owner)
+      if (request.method === "GET") {
+        const id = url.searchParams.get("instructions")
+        if (id !== null) return Response.json(projects.instructions(id))
+        if (url.searchParams.has("revision")) return Response.json({ revision: projects.revision() })
+        return Response.json(projects.read())
+      }
+      const change = await jsonBody(request, ["action", "id", "ids", "sessionId", "label", "destination", "content", "baseUpdatedAt"], 512 * 1024)
+      if (change.action !== "assign") return Response.json(projects.update(change))
+      if (!chatId(change.sessionId)) throw invalidBody()
+      return this.#chat.serialize(change.sessionId, async () => {
+        const target = await nativeData(host, `/api/session/${change.sessionId}`, "record", true)
+        if (target?.id !== change.sessionId || target.parentID != null) return notFound()
+        return Response.json(projects.update(change))
+      })
+    }
     if (kind === "event") return this.#events(cell, request)
     if (kind === "permissionList") return publicNativeResponse(await rootPermissionResponse(cell, nativeData))
     if (kind === "empty") return Response.json({ data: [] }, { headers: { "cache-control": "no-store" } })
@@ -788,6 +809,7 @@ export class ChatCell {
         const response = await forward()
         if (!response.ok) return publicNativeResponse(response)
         await response.body?.cancel()
+        chatProjects(this.ctx.storage, cell.owner).update({ action: "assign", sessionId, id: null })
         await conversations.retire(sessionId)
         await cell.runs.remove(sessionId)
         await bindings.remove(sessionId)

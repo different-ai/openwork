@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { isMacPlatform, isWindowsPlatform } from "@/app/utils";
+import { DenApiError } from "@/app/lib/den";
 import { OpenworkServerError, type OpenworkServerClient } from "@/app/lib/openwork-server";
 import { SettingsNotice } from "../settings-section";
 import {
@@ -24,7 +25,8 @@ import {
 
 const INSTRUCTIONS_FILE = "AGENTS.md";
 
-type ProjectConnection = { client: OpenworkServerClient; workspaceId: string };
+type ProjectClient = Pick<OpenworkServerClient, "baseUrl" | "getProjectInstructions" | "saveProjectInstructions">;
+type ProjectConnection = { client: ProjectClient; workspaceId: string };
 type SavedInstructions = { content: string; updatedAt: number | null; claude: boolean };
 type InstructionsSource = {
   part: string;
@@ -39,6 +41,7 @@ export type ProjectSettingsViewProps = {
   groupId?: string;
   sharing: "project" | "chats" | null;
   client: OpenworkServerClient | null;
+  cloudClient?: ProjectClient;
   workspaceId: string | null;
   modelLabel: string;
   onRename?: (name: string) => Promise<void>;
@@ -115,7 +118,7 @@ function ProjectName({ name, onRename }: { name: string; onRename: (name: string
   );
 }
 
-function folderInstructions({ client, workspaceId }: ProjectConnection): InstructionsSource {
+function folderInstructions({ client, workspaceId }: { client: OpenworkServerClient; workspaceId: string }): InstructionsSource {
   return {
     part: "instructions",
     file: INSTRUCTIONS_FILE,
@@ -170,7 +173,8 @@ function ProjectInstructions({ connection, source }: { connection: ProjectConnec
     save.reset();
     await saved.refetch();
   };
-  const conflict = save.error instanceof OpenworkServerError && save.error.code === "conflict";
+  const conflict = (save.error instanceof OpenworkServerError && save.error.code === "conflict")
+    || (save.error instanceof DenApiError && save.error.status === 409);
   const changed = draft !== null && draft.text !== saved.data?.content;
   const saveDisabled = !changed || save.isPending;
   const current = saved.data;
@@ -249,7 +253,9 @@ function ProjectItems({ title, connection, part, load, onOpen }: {
 
 export function ProjectSettingsView(props: ProjectSettingsViewProps) {
   const { client, workspaceId } = props;
-  const connection = client && workspaceId ? { client, workspaceId } : null;
+  const folder = client && workspaceId ? { client, workspaceId } : null;
+  const connection = props.cloudClient && workspaceId ? { client: props.cloudClient, workspaceId } : folder;
+  const source = props.groupId && connection ? savedInstructions(connection, props.groupId) : folder ? folderInstructions(folder) : null;
   const sharingNotice = props.sharing ? <PublicPart path="settings.project.sharing" value={{ scope: props.sharing }}>
     <SettingsNotice>
       {props.sharing === "project" ? t("project_settings.shared_project") : t("project_settings.shared_chats")}
@@ -269,8 +275,8 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
       </LayoutSection> : null}
       {props.groupId ? null : sharingNotice}
       {connection ? <>
-        <ProjectInstructions key={`${connection.client.baseUrl}:${connection.workspaceId}:${props.groupId ?? ""}`} connection={connection}
-          source={props.groupId ? savedInstructions(connection, props.groupId) : folderInstructions(connection)} />
+        {source ? <ProjectInstructions key={`${connection.client.baseUrl}:${connection.workspaceId}:${props.groupId ?? ""}`} connection={connection}
+          source={source} /> : null}
         <LayoutSection>
           <Row section="model" title={t("project_settings.default_model")}>
             <PublicPart path="settings.project.model" value={{}}>
@@ -281,13 +287,13 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
           </Row>
         </LayoutSection>
         {props.groupId ? sharingNotice : null}
-        <LayoutSection>
+        {folder ? <LayoutSection>
           <ProjectItems title={t("settings.tab_skills")} connection={connection} part="skills" onOpen={props.onOpenSkills}
-            load={async () => (await connection.client.listSkills(connection.workspaceId)).items.filter((item) => item.scope === "project").map((item) => item.name)} />
+            load={async () => (await folder.client.listSkills(folder.workspaceId)).items.filter((item) => item.scope === "project").map((item) => item.name)} />
           <ProjectItems title={t("project_settings.connections")} connection={connection} part="connections" onOpen={props.onOpenConnections}
-            load={async () => (await connection.client.listMcp(connection.workspaceId)).items
+            load={async () => (await folder.client.listMcp(folder.workspaceId)).items
               .filter((item) => item.source !== "config.global" && item.name !== "openwork-cloud").map((item) => item.name)} />
-        </LayoutSection>
+        </LayoutSection> : null}
       </> : <PublicPart path="settings.project.disconnected" value={{}}>
         <SettingsNotice>{t("context_panel.server_disconnected")}</SettingsNotice>
       </PublicPart>}

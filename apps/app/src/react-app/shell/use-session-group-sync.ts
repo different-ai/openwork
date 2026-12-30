@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 
 import type { OpenworkSessionGroupState } from "@/app/lib/openwork-server";
-import type { ServerWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
+import type { ProjectEndpoint } from "./cloud-projects";
 import {
   applySessionGroupServerState,
   beginSessionGroupServerSync,
@@ -18,7 +18,7 @@ const MIGRATION_PREFIX = "openwork.sessionGroups.migrated.v2";
 
 type UseSessionGroupSyncInput = {
   workspaces: RouteWorkspace[];
-  endpointForWorkspace: (workspace: RouteWorkspace | null | undefined) => ServerWorkspaceEndpoint | null;
+  endpointForWorkspace: (workspace: RouteWorkspace | null | undefined) => ProjectEndpoint | null;
 };
 
 function hasGroupData(state: SessionGroupServerState | WorkspaceGroupState | undefined): boolean {
@@ -34,7 +34,7 @@ function serverStateFromWorkspaceState(state: WorkspaceGroupState): OpenworkSess
 
 function localGroupStateForWorkspace(
   workspace: RouteWorkspace,
-  endpoint: ServerWorkspaceEndpoint,
+  endpoint: ProjectEndpoint,
 ): WorkspaceGroupState | undefined {
   const byWorkspace = useSessionManagementStore.getState().groupsByWorkspace;
   const ids = [workspace.id, endpoint.workspaceId];
@@ -45,7 +45,7 @@ function localGroupStateForWorkspace(
   return undefined;
 }
 
-function migrationKey(endpoint: ServerWorkspaceEndpoint): string {
+function migrationKey(endpoint: ProjectEndpoint): string {
   return `${MIGRATION_PREFIX}:${endpoint.baseUrl}:${endpoint.workspaceId}`;
 }
 
@@ -67,7 +67,7 @@ function workspaceEndpointSyncKey(
     .join("|");
 }
 
-function readMigrationComplete(endpoint: ServerWorkspaceEndpoint): boolean {
+function readMigrationComplete(endpoint: ProjectEndpoint): boolean {
   try {
     return window.localStorage.getItem(migrationKey(endpoint)) === "1";
   } catch {
@@ -75,7 +75,7 @@ function readMigrationComplete(endpoint: ServerWorkspaceEndpoint): boolean {
   }
 }
 
-function writeMigrationComplete(endpoint: ServerWorkspaceEndpoint): void {
+function writeMigrationComplete(endpoint: ProjectEndpoint): void {
   try {
     window.localStorage.setItem(migrationKey(endpoint), "1");
   } catch {
@@ -167,7 +167,7 @@ export function useSessionGroupSync(input: UseSessionGroupSyncInput): void {
       let nextState = response.state;
       const localState = localGroupStateForWorkspace(workspace, endpoint);
       if (
-        migrateLocal &&
+        migrateLocal && endpoint.client.putSessionGroups &&
         !readMigrationComplete(endpoint) &&
         !hasGroupData(response.state) &&
         localState !== undefined
