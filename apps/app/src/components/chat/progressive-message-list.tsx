@@ -123,8 +123,6 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
     const disconnect = observeElementRect(instance, (rect) => {
       const width = instance.scrollElement?.clientWidth ?? rect.width
       if (width <= 0 || rect.height <= 0) return
-      // Keep the live viewport and mounted rows current. Rebuild offscreen
-      // estimates only once the divider stops moving.
       if (previous?.width !== width) {
         clearTimeout(settle)
         if (!previous) setWidth(width)
@@ -176,7 +174,6 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
   const getScrollElement = React.useCallback(() => viewport?.scrollRef.current ?? null, [viewport?.scrollRef])
   const rangeExtractor = React.useCallback((range: Range) => {
     if (!viewport || viewport.revealAll) return Array.from({ length: range.count }, (_, index) => index)
-    // Cover a screen of short rows without mounting a screenful of long answers.
     const measurements = bridge.current?.props.virtualizer.measurementsCache
     const indexes = new Set(defaultRangeExtractor(range))
     for (const direction of [-1, 1]) {
@@ -494,8 +491,6 @@ class MeasuredGroups<T> extends React.Component<MeasuredGroupsProps<T>> {
         : snapshot.top
       if (Math.abs(container.scrollTop - top) > 0.5) container.scrollTop = top
     }
-    // New nodes measure on attachment. The virtualizer observes subsequent
-    // size changes, including images decoding and text reflow.
     if (previous.keys !== this.props.keys) this.measureMounted()
     if (changed && this.isMeasurable()) this.props.viewport?.onReady?.()
   }

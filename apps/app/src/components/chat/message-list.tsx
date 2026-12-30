@@ -1609,7 +1609,6 @@ function LiveTurnReserve({ active }: { active: boolean }) {
       const box = spacer.getBoundingClientRect()
       const span = box.top - last.getBoundingClientRect().top
       const group = last.getAttribute("data-thread-group")
-      // Reflow at a different width is not a collapsed step.
       if (group !== anchor || measuredWidth !== box.width) {
         measuredWidth = box.width
         tallest = span

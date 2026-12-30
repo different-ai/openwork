@@ -258,8 +258,6 @@ export function observeBrowserBounds({
 
   const handleResize = () => {
     if (disposed) return;
-    // This delivery already has the current layout. Keep following animations
-    // that can move the panel without changing its size.
     if (frame !== null && activeMotionCount === 0) {
       view.cancelAnimationFrame(frame);
       frame = null;
