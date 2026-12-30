@@ -302,6 +302,7 @@ export type UI = {
     layout?: PartChange<Parts["app.layout"], false> & {
       navigation?: PartChange<Parts["app.layout.navigation"], false>
     }
+    session?: PartChange<Parts["app.session"], true>
   }
   artifacts?: {
     when?: PartCondition
@@ -3991,6 +3992,7 @@ export const partDefinitions = {
   "chat.message.documents": { fields: [], data: ["count"], preserve: true },
   "chat.message.documents.card": { fields: ["icon"], data: ["Icon","hasExcerpt"], preserve: true },
   "chat.message.documents.card.open": { fields: ["label"], data: ["label"], preserve: true },
+  "app.session": { fields: [], data: [], preserve: true },
   "app.layout": { fields: [], data: ["mobile","navigationOpen","section","slots"], preserve: false },
   "app.layout.navigation": { fields: [], data: ["mobile","navigationOpen","section","slots"], preserve: false },
   "settings.frame.heading": { fields: ["title","visible"], data: ["title"], preserve: false },

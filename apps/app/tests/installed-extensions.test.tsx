@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, useContext, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
-import { extensionDigest, sha256, type ExtensionPin, type ExtensionRelease } from "@openwork/types/extensions";
+import { extensionDigest, extensionRelease, sha256, type ExtensionPin, type ExtensionRelease } from "@openwork/types/extensions";
 import { compileClient } from "../../../packages/module-host/runtime/build.mjs";
 import { interceptRequests } from "./composition-fetch";
 import type { DenAuthStore } from "../src/react-app/kernel/den-auth-context";
@@ -222,6 +222,78 @@ function edit(label: string) {
     expect(node.value).toBe("Unsent note");
   };
 }
+
+function backgroundChecks() {
+  return ["module-member-access", "installed-extensions"].map(key => {
+    const match = cache.getQueryCache().find({ queryKey: ["den", key], type: "active", exact: false });
+    if (!match) throw new Error("Missing query: " + key);
+    return Reflect.get(match.options, "refetchIntervalInBackground") === true;
+  });
+}
+
+test("background work refreshes access until the last hold ends, independently of recording", async () => {
+  const state = server();
+  await addNotes(state);
+  await show();
+  const hold = ui?.props(pin.id, "sync").hold;
+  const other = ui?.props("notes", "upload").hold;
+  if (!hold || !other) throw new Error("Missing extension holds");
+  expect(backgroundChecks()).toEqual([false, false]);
+  const [one, two, upload] = await act(async () => [hold(), hold(), other()]);
+  expect(ui?.resolved.report.state.recording).toBe(false);
+  expect(ui?.locked).toBe(false);
+  expect(backgroundChecks()).toEqual([true, true]);
+  await act(async () => { one.release(); one.release(); });
+  expect(one.signal.aborted).toBe(true);
+  expect(two.signal.aborted).toBe(false);
+  state.catalog = [pin];
+  await refresh("installed-extensions");
+  expect(upload.signal.aborted).toBe(true);
+  expect(other).toThrow();
+  expect(two.signal.aborted).toBe(false);
+  expect(backgroundChecks()).toEqual([true, true]);
+  await act(async () => two.release());
+  expect(backgroundChecks()).toEqual([false, false]);
+  const live = await act(async () => hold());
+  await show("another-visit");
+  expect(live.signal.aborted).toBe(true);
+  expect(hold).toThrow();
+  expect(backgroundChecks()).toEqual([false, false]);
+});
+
+test("a session contribution survives a page change and unmounts when access is withdrawn", async () => {
+  const state = server();
+  const sessionCode = `export default ({ react }) => ({ features: {}, exports: {
+    app: { session: { after: [{ id: "progress", render: () => react.createElement("output", null, "Syncing") }] } }
+  } })`;
+  const client = { abi: 1, code: sessionCode, sha256: await sha256(sessionCode) };
+  const release = extensionRelease.parse({ ...manifest, client });
+  const target = { ...pin, digest: await extensionDigest(release) };
+  state.catalog = [target];
+  state.snapshots.set([path, target.id, 1, target.digest].join("/"), { ...actor, pin: target, release });
+  await show("visit", <span>First page</span>);
+  const output = host.querySelector("output");
+  expect(output?.textContent).toBe("Syncing");
+  await show("visit", <section>Second page</section>);
+  expect(host.querySelector("output") === output).toBe(true);
+  state.catalog = [];
+  await refresh("installed-extensions");
+  expect(host.querySelector("output")).toBeNull();
+});
+
+test("existing recorder reports acquire and release the same access checks", async () => {
+  const state = server();
+  await show();
+  const recording = ui?.props(pin.id, "recorder");
+  await act(async () => { recording?.reportRecording(true); recording?.reportRecording(true); });
+  expect(backgroundChecks()).toEqual([true, true]);
+  await act(async () => recording?.reportRecording(false));
+  expect(backgroundChecks()).toEqual([false, false]);
+  await act(async () => recording?.reportRecording(true));
+  state.catalog = [];
+  await refresh("installed-extensions");
+  expect(backgroundChecks()).toEqual([false, false]);
+});
 
 test("withdrawing a sibling preserves the focused page, its original RPC and recording", async () => {
   const state = server();
