@@ -9,8 +9,6 @@ function checkIdentity(handle: SandboxHandle | null, ref: SandboxRef): asserts h
   }
 }
 
-// Use the exact provider record. The usual workspace boot path may replace
-// an older image or restore a checkpoint over the last local state.
 export async function withStoppedComputer<T>(
   provider: Computer, ref: SandboxRef, checkLease: () => Promise<void>, visit: (handle: SandboxHandle, stoppedAtMs: number) => Promise<T>,
 ) {

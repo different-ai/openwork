@@ -3,9 +3,6 @@ import { MoveFailure } from "./move.js"
 type State = { status: "stopped" | "provisioning"; stamp: Date }
 export type Transition = (from: State, to: State) => Promise<boolean>
 
-// Use the same exclusive stopped -> provisioning transition as a normal
-// wake. The reconciler can recover a crashed job. Every renewal and release
-// compares the full generation so a late job cannot undo that recovery.
 export async function withMoveLease<T>(transition: Transition, updated: Date, run: (check: () => Promise<void>) => Promise<T>) {
   const stopped: State = { status: "stopped", stamp: updated }
   let held: State = { status: "provisioning", stamp: new Date() }

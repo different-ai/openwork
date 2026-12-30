@@ -10,8 +10,6 @@ function report(result: object) {
   return new Promise<void>(resolve => process.stdout.write(`WEB_MOVE ${JSON.stringify(result)}\n`, () => resolve()))
 }
 
-// The normal admin operation records the acting admin and preserves overrides.
-// This job never grants access. Keep the computer reserved during that handoff.
 const awaitSwitch: NonNullable<MoveDependencies["awaitSwitch"]> = async (actor, receipt) => {
   const enabled = async () => (await getOrganizationFeatures(actor.organizationId, {
     userId: actor.userId, database: db.$primary,

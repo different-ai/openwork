@@ -12,8 +12,6 @@ import { withMoveLease, type Transition } from "./lease.js"
 import { MoveFailure, ownerFingerprint, type MoveDependencies } from "./move.js"
 import { withCapturedSource } from "./snapshot.js"
 
-// An operator selects one previously reviewed owner. Recency is an additional
-// bound on that selection. Never discover or process a whole organization.
 export async function selectedComputer(owner: string) {
   const rows = await db.$primary.select({
     id: worker.id, organizationId: worker.org_id, userId: worker.created_by_user_id, memberId: member.id,

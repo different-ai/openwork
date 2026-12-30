@@ -20,8 +20,6 @@ const manifest = z.array(z.strictObject({
   sha: z.string().regex(/^[0-9a-f]{64}$/),
 })).max(6)
 
-// The guest sees no Den credentials. Hash only engine history and its WAL. Never
-// unpack a user-controlled tar into the service or read an auth file or workspace.
 const scan = String.raw`
 const fs = require("node:fs")
 const { join, isAbsolute } = require("node:path")
@@ -99,6 +97,5 @@ export async function captureSource(source: HistorySource) {
 
 export async function withCapturedSource<T>(source: HistorySource, visit: (copy: Awaited<ReturnType<typeof captureSource>>) => Promise<T>) {
   await using copy = await captureSource(source)
-  // Keep the async disposal scope around the entire transfer, including rejected reads.
   return await visit(copy)
 }
