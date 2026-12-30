@@ -1,17 +1,15 @@
-import { useEffect, useState } from "react"
+import { useContext, useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
-import { observePreferences, permissionKey, preferences, setPreferences, type Device, type MediaView, type Preference } from "@/app/lib/mcp-app-media"
-import { useDenAuth } from "@/react-app/kernel/den-auth-context"
-import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature"
+import { observePreferences, preferences, setPreferences, type Preference } from "@/react-app/kernel/mcp-app-media"
+import { McpAppDeviceContext, type Device, type MediaView } from "@/components/chat/mcp-app-origin"
 
 const choices = [["ask", "Ask every time"], ["allow", "Always allow"], ["block", "Always block"]] as const
 
 export function ConnectionDeviceSettings({ connectionId }: { connectionId: string }) {
-  const enabled = useDesktopFeature("mcpAppPermissions")
-  const { verifiedIdentity } = useDenAuth()
-  return enabled && verifiedIdentity
-    ? <DeviceSettings storageKey={permissionKey(verifiedIdentity, connectionId)} devices={["microphone", "camera"]} />
+  const key = useContext(McpAppDeviceContext)?.storageKey(connectionId, true)
+  return key
+    ? <DeviceSettings storageKey={key} devices={["microphone", "camera"]} />
     : null
 }
 
@@ -50,7 +48,7 @@ export function AppDevices({ name, state, storageKey, devices }: {
   return <div className="mt-2 flex flex-col gap-1 text-xs">
     {state?.prompt && <Dialog open onOpenChange={open => { if (!open) state.answer("deny") }}>
       <DialogContent>
-        <DialogTitle>Allow <bdi>{name}</bdi> to use your {state.prompt.join(" and ")}?</DialogTitle>
+        <DialogTitle className="pe-9 break-words">Allow <bdi>{name}</bdi> to use your {state.prompt.join(" and ")}?</DialogTitle>
         <DialogDescription>This app can receive live {state.prompt.map(d => d === "camera" ? "video" : "audio").join(" and ")} until you stop sharing or close the view.</DialogDescription>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => state.answer("deny")}>Don’t allow</Button>

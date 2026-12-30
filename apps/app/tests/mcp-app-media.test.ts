@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
-import { connectMedia, permissionKey, preferences, setPreferences, type MediaView } from "../src/app/lib/mcp-app-media"
+import { connectMedia, permissionKey, preferences, setPreferences } from "../src/react-app/kernel/mcp-app-media"
+import type { MediaView } from "../src/components/chat/mcp-app-origin"
 
 GlobalRegistrator.register({ url: "https://host.example/" })
 afterAll(() => GlobalRegistrator.unregister())

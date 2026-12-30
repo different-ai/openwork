@@ -1,15 +1,10 @@
-import type { OpenworkMcpAppResource } from "./openwork-server"
-import type { VerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
+import type { Device, Choice, MediaView } from "@/components/chat/mcp-app-origin"
+import type { VerifiedDenIdentity } from "./den-auth-context"
 
-export type Device = "microphone" | "camera"
+type ViewState = Pick<MediaView, "active" | "prompt" | "error">
 export type Preference = "ask" | "allow" | "block"
-export type Choice = "once" | "deny" | "allow" | "block"
 type Preferences = Partial<Record<Device, Preference>>
 type Capture = { request: number; track: MediaStreamTrack }
-type ViewState = { active: Device[]; prompt?: Device[]; error?: string }
-export type MediaView = ViewState & { answer: (choice: Choice) => void; stop: () => void }
-export type Provider = NonNullable<OpenworkMcpAppResource["provider"]>
-
 export function permissionKey(identity: VerifiedDenIdentity | null, connection: string) {
   return "openwork.mcp.media.v1." + JSON.stringify([identity?.organizationId, identity?.principalId, connection])
 }

@@ -1,5 +1,5 @@
 import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
-import { setPreferences, permissionKey } from "@/app/lib/mcp-app-media";
+import { setPreferences, permissionKey } from "@/react-app/kernel/mcp-app-media";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { featureAnalytics } from "@/app/lib/analytics";
 

@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { DynamicToolUIPart } from "ai"
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge"
 import type { McpUiStyles, McpUiStyleVariableKey } from "@modelcontextprotocol/ext-apps"
@@ -27,14 +27,10 @@ import {
   type OpenworkMcpAppResource,
 } from "@/app/lib/openwork-server"
 import { useOptionalMessageList } from "./message-list-provider"
-import { createMcpAppActions, type McpAppOrigin } from "./mcp-app-origin"
+import { McpAppDeviceContext, type MediaView, createMcpAppActions, type McpAppOrigin } from "./mcp-app-origin"
 import { McpAppSignInPrompts, signInPromptFromToolResult, useMcpAppSignIn } from "./mcp-app-sign-in"
 import { changedMcpAppTool, McpAppChangedToolPrompt } from "./mcp-app-tool-change"
 import { cn } from "@/lib/utils"
-import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature"
-import { useDenAuth } from "@/react-app/kernel/den-auth-context"
-import { connectMedia, permissionKey, type MediaView } from "@/app/lib/mcp-app-media"
-import { AppDevices } from "./mcp-app-devices"
 import { McpAppLoading } from "./mcp-app-loading"
 import { Button } from "@/components/ui/button"
 import {
@@ -411,21 +407,10 @@ export type McpAppSandboxViewProps = {
   openKey?: string
 }
 
-export function McpAppSandboxView(props: McpAppSandboxViewProps) {
-  return props.app.access && props.app.provider && props.app.launchId && !props.origin.readOnly
-    ? <LiveAppView {...props} /> : <SandboxView {...props} />
-}
-
-function LiveAppView(props: McpAppSandboxViewProps) {
-  const enabled = useDesktopFeature("mcpAppPermissions")
-  const { verifiedIdentity, status } = useDenAuth()
-  const provider = props.app.provider
-  const active = enabled && provider && (verifiedIdentity || (status === "signed_out" && !provider.connectionId))
-  const storageKey = active && provider ? permissionKey(verifiedIdentity, provider.connectionId ?? provider.id) : undefined
-  return <SandboxView {...props} storageKey={storageKey} />
-}
-
-function SandboxView({ storageKey, origin, app, resolveLiveActions, goesLiveInPlace = false, liveReady = false, renewsLease = true, toolName, inputArguments, result, connectionController, updateMode = "replace", onReady, unavailableNotice, onRequestTeardown, initialHeight, onHeightChange, presentation = "inline", onError, onRetry, onAppToolResult, onFixChangedTool, onKeptRead, openKey }: McpAppSandboxViewProps & { storageKey?: string }) {
+export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInPlace = false, liveReady = false, renewsLease = true, toolName, inputArguments, result, connectionController, updateMode = "replace", onReady, unavailableNotice, onRequestTeardown, initialHeight, onHeightChange, presentation = "inline", onError, onRetry, onAppToolResult, onFixChangedTool, onKeptRead, openKey }: McpAppSandboxViewProps) {
+  const policy = useContext(McpAppDeviceContext)
+  const storageKey = app.access && app.provider && app.launchId && !origin.readOnly
+    ? policy?.storageKey(app.provider.connectionId ?? app.provider.id, Boolean(app.provider.connectionId)) : undefined
   const [media, setMedia] = useState<MediaView | null>(null)
   const devices = storageKey && !app.csp.frameDomains.length ? app.access?.devices : undefined
   const openworkServerClient = origin.client
@@ -809,7 +794,8 @@ function SandboxView({ storageKey, origin, app, resolveLiveActions, goesLiveInPl
         || !isRecord(event.data)) return
       if (event.data.method === "openwork/media-ready" && event.isTrusted && event.ports.length === 1) {
         closeMedia?.()
-        closeMedia = connectMedia(event.ports[0], devices ?? [], storageKey ?? "", setMedia)
+        if (storageKey && devices?.length && policy) closeMedia = policy.connect(event.ports[0], devices, storageKey, setMedia)
+        else event.ports[0].close()
         return
       }
       if (event.data.method === "ui/notifications/sandbox-resource-loaded") {
@@ -973,7 +959,7 @@ function SandboxView({ storageKey, origin, app, resolveLiveActions, goesLiveInPl
       stopHostContextSync?.()
       stopSandbox?.()
     }
-  }, [app, replacementInput, openworkServerClient, replacementResult, toolName, workspaceId, readOnly, origin, origin.sessionId, origin.engine, presentation, updateMode, connectionController, retryAttempt, resolveLiveActions, openKey, devices, storageKey])
+  }, [app, replacementInput, openworkServerClient, replacementResult, toolName, workspaceId, readOnly, origin, origin.sessionId, origin.engine, presentation, updateMode, connectionController, retryAttempt, resolveLiveActions, openKey, devices, storageKey, policy])
 
   const reload = onRetry ?? (() => {
     setError(null)
@@ -982,7 +968,7 @@ function SandboxView({ storageKey, origin, app, resolveLiveActions, goesLiveInPl
   if (error) return <McpAppDiagnosticNotice error={error} notice={unavailableNotice} onRetry={reload} engine={origin.engine} />
   return (
     <>
-      {storageKey && app.provider && devices?.length ? <AppDevices name={app.provider.name} state={media} storageKey={storageKey} devices={devices} /> : null}
+      {policy && storageKey && app.provider && devices?.length ? <policy.Controls name={app.provider.name} state={media} storageKey={storageKey} devices={devices} /> : null}
       {storageKey && app.access?.devices.length && app.csp.frameDomains.length ? <p role="status" className="mt-2 text-xs text-muted-foreground">Camera and microphone are unavailable in views that embed other sites.</p> : null}
       <McpAppSignInPrompts prompts={signIn.prompts} appTitle={signIn.appTitle} scope={app.resourceUri}
         className={presentation === "dashboard" ? undefined : "mt-3"}

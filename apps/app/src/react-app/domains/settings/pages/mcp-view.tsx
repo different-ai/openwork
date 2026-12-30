@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { ConnectionDeviceSettings } from "@/components/chat/mcp-app-devices";
+import { ConnectionDeviceSettings } from "@/react-app/design-system/mcp-app-devices";
 import { useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
