@@ -4,6 +4,7 @@ import { DriveApprovalTable as requests, McpEventTurnTable } from "@openwork-ee/
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { z } from "zod"
 import { db } from "../db.js"
+import { isDuplicateEntry } from "../routes/org/declarative.js"
 import { decodeKeysetCursor } from "../list-pagination.js"
 import { env } from "../env.js"
 import { readInternalMcpPrincipalCredentialId, readInternalMcpRunAgentId } from "../session.js"
@@ -53,8 +54,8 @@ async function callerIdentity(caller: Caller, headers: Headers) {
   return hash(JSON.stringify([agent, credential]))
 }
 
-export async function useDrive(caller: Caller, headers: Headers, input: z.infer<typeof toolInput>) {
-  const { action, requestId, expectedVersion, contentBase64 } = input
+async function prepare(caller: Caller, input: z.infer<typeof toolInput>) {
+  const { action, expectedVersion, contentBase64 } = input
   const path = drivePath(input.path, action === "list")
   if ((action === "upload") !== (contentBase64 !== undefined) || (action !== "upload" && expectedVersion)) {
     throw new DriveError(400, "Supply file contents only when uploading.")
@@ -62,11 +63,31 @@ export async function useDrive(caller: Caller, headers: Headers, input: z.infer<
   const bytes = new Uint8Array(Buffer.from(contentBase64 ?? "", "base64"))
   if (bytes.length > TOOL_LIMIT) throw new DriveError(413, "Use My Drive to send files larger than 8 MiB.")
   await authorize(caller)
-  const callerHash = await callerIdentity(caller, headers)
   const cursor = input.cursor ? decodeKeysetCursor(input.cursor) : undefined
   if (input.cursor && (!cursor || action !== "list")) throw new DriveError(400, "Invalid list cursor.")
   const file = action === "download" ? await rowAt(caller, path) : null
   const requestHash = hash(JSON.stringify([action, path, expectedVersion, hash(bytes), file?.id, input.cursor]))
+  return { action, path, expectedVersion, bytes, cursor, file, requestHash }
+}
+
+async function perform(caller: Caller, operation: Awaited<ReturnType<typeof prepare>>, limit?: number) {
+  const { action, path, expectedVersion, bytes, cursor, file } = operation
+  if (action === "list") {
+    const { items, nextCursor } = await listDrive(caller, path, false, { cursor: cursor ?? undefined, limit })
+    return { items, nextCursor }
+  }
+  if (action === "mkdir") return { item: await mkdir(caller, path) }
+  if (action === "upload") return { item: publicItem(await saveBytes(caller, path, bytes, expectedVersion ?? null)) }
+  if (!file || file.kind !== "file") throw new DriveError(404, "File not found.")
+  if (file.sizeBytes > TOOL_LIMIT) throw new DriveError(413, "Download files larger than 8 MiB from My Drive.")
+  return { item: publicItem(file), contentBase64: Buffer.from(await readFile(caller, file)).toString("base64") }
+}
+
+export async function useDrive(caller: Caller, headers: Headers, input: z.infer<typeof toolInput>) {
+  const operation = await prepare(caller, input)
+  const { action, path, expectedVersion, bytes, file, requestHash } = operation
+  const { requestId } = input
+  const callerHash = await callerIdentity(caller, headers)
   const pending = (id: string) => ({
     status: "approval_required", requestId: id,
     approvalUrl: new URL("/dashboard/drive?" + new URLSearchParams({ org: caller.organizationId, request: id }), env.webUrl).toString(),
@@ -88,15 +109,36 @@ export async function useDrive(caller: Caller, headers: Headers, input: z.infer<
     if (waiting) return pending(requestId)
     throw refused()
   }
-  if (action === "list") {
-    const { items, nextCursor } = await listDrive(caller, path, false, { cursor: cursor ?? undefined })
-    return { items, nextCursor }
+  return perform(caller, operation)
+}
+
+export const CLOUD_FILE_BYTES = 32 * 1024
+
+export async function useApprovedCloudDrive(
+  caller: Caller, input: Omit<z.infer<typeof toolInput>, "requestId">, proof: { requestId: string; idempotencyKey: string },
+) {
+  const operation = await prepare(caller, input.action === "download" ? { ...input, expectedVersion: undefined } : input)
+  const { action, path, file, bytes, requestHash } = operation
+  if (action === "download" && (!file || file.kind !== "file" || file.id !== input.expectedVersion)) {
+    throw new DriveError(403, "List this folder again to get the current file version.")
   }
-  if (action === "mkdir") return { item: await mkdir(caller, path) }
-  if (action === "upload") return { item: publicItem(await saveBytes(caller, path, bytes, expectedVersion ?? null)) }
-  if (!file || file.kind !== "file") throw new DriveError(404, "File not found.")
-  if (file.sizeBytes > TOOL_LIMIT) throw new DriveError(413, "Download files larger than 8 MiB from My Drive.")
-  return { item: publicItem(file), contentBase64: Buffer.from(await readFile(caller, file)).toString("base64") }
+  const sizeBytes = action === "upload" ? bytes.length : file?.sizeBytes ?? 0
+  if (sizeBytes > CLOUD_FILE_BYTES) throw new DriveError(413, "Use My Drive for files larger than 32 KiB.")
+
+  // Claim both the one-time permission and the runner call atomically, before any file access.
+  const receipts = [["permission", proof.requestId], ["call", proof.idempotencyKey]].map(key => ({
+    id: hash(JSON.stringify(["cloud", caller.organizationId, caller.memberId, ...key])).slice(0, 36),
+    organizationId: caller.organizationId, memberId: caller.memberId, callerHash: hash(proof.idempotencyKey),
+    requestHash, path, action, sizeBytes, replacing: action === "upload" && !!input.expectedVersion,
+    state: "used" as const, expiresAt: new Date(Date.now() + 11 * 60_000),
+  }))
+  try {
+    await db.insert(requests).values(receipts)
+  } catch (error) {
+    if (isDuplicateEntry(error)) throw refused()
+    throw error
+  }
+  return perform(caller, operation, 20)
 }
 
 export async function expireApprovals() {

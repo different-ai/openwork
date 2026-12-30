@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { randomBytes, randomUUID } from "node:crypto"
 import { createServer } from "node:http"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { DatabaseSync } from "node:sqlite"
@@ -50,11 +51,12 @@ await new Promise<void>(resolve => s3.listen(0, "127.0.0.1", resolve))
 const address = s3.address()
 if (!address || typeof address === "string") throw new Error("No fixture address")
 const directory = await mkdtemp(join(tmpdir(), "personal-drive-"))
+const chatToken = randomBytes(32).toString("hex")
 const callback = "test-runner-drive-callback".repeat(2)
 const workerd = process.env.OPENWORK_ARTIFACT_STORAGE_CELLD_URL
 const storageToken = process.env.OPENWORK_ARTIFACT_STORAGE_CELLD_TOKEN
 const den = await bootDen({ env: {
-  DEN_DEPLOYMENT: "cloud", DEN_HEADLESS_RUNNER_CALLBACK_TOKEN: callback,
+  DEN_DEPLOYMENT: "cloud", OPENWORK_CHAT_DEN_TOKEN: chatToken, DEN_HEADLESS_RUNNER_CALLBACK_TOKEN: callback,
   ...(workerd && storageToken ? {
     DEN_ARTIFACT_STORAGE_BACKEND: "workerd", DEN_ARTIFACT_STORAGE_WORKERD_URL: workerd, DEN_ARTIFACT_STORAGE_WORKERD_TOKEN: storageToken,
   } : { DEN_ARTIFACT_STORAGE_BACKEND: "local", DEN_ARTIFACT_STORAGE_LOCAL_DIR: directory }),
@@ -658,6 +660,79 @@ test("web workspace imports remain scoped, skip dot files and reject a changed s
   expect(await admin("DELETE", url + "/workspace/" + latestFile.id), 404)
   expect(await me("DELETE", url + "/workspace/" + latestFile.id))
   assert.equal(list(field(expect(await me("GET", url)), "items")).length, 0)
+})
+
+test("Cloud chat requires a current, single-use approval for the member and saved file version", async () => {
+  expect(await den.setFeature(orgId, "cloudChats", true))
+  expect(await den.asPlatformAdmin("PUT", "/v1/admin/organizations/" + orgId + "/openwork-web-access",
+    { enabled: true, reason: "Cloud Drive access fixture" }))
+  expect(await admin("POST", "/v1/members/" + member.memberId + "/openwork-web", { enabled: true }))
+  const chat = async (body?: unknown, supportsDrive = true) => {
+    const response = await den.app.request("/v1/internal/cloud-chats/agent/" + (body ? "call" : "manifest"), {
+      method: body ? "POST" : "GET",
+      headers: {
+        authorization: "Bearer " + chatToken, "x-openwork-chat-owner": orgId + ":" + member.userId,
+        ...(supportsDrive && { "x-openwork-chat-drive": "1" }), ...(body && { "content-type": "application/json" }),
+      },
+      body: JSON.stringify(body),
+    })
+    return { status: response.status, body: await response.json() }
+  }
+  const name = "use_personal_drive"
+  const hasTool = async (supported = true) => {
+    const response = await chat(undefined, supported)
+    assert.equal(response.status, 200)
+    return list(field(response.body, "tools")).some(t => t.name === name)
+  }
+  assert.equal(await hasTool(false), false)
+  assert.equal(await hasTool(), true)
+  const scope = () => ({
+    name, agent: "build", idempotencyKey: randomBytes(32).toString("hex"),
+    approval: { requestId: "per_" + randomUUID(), approvedAt: new Date().toISOString() },
+  })
+  async function run(args: Record<string, unknown>) {
+    const result = await chat({ ...scope(), arguments: args })
+    assert.equal(result.status, 200)
+    assert.equal(field(result.body, "isError"), undefined, JSON.stringify(result.body).slice(0, 120))
+    return JSON.parse(text(field(result.body, "text"), "Drive tool response")) as unknown
+  }
+  const path = "Notes/cloud.txt"
+  const args = { action: "upload", path, content: "one record" }
+  const request = { ...scope(), arguments: args }
+  assert.equal((await chat(request, false)).status, 403)
+  assert.equal((await chat({ ...request, approval: undefined })).status, 403)
+  assert.equal((await chat({ ...request, agent: "plan" })).status, 403)
+  assert.equal((await chat({ ...request, approval: { ...request.approval, approvedAt: new Date(Date.now() - 700_000).toISOString() } })).status, 403)
+  const raced = await Promise.all([chat(request), chat(request)])
+  assert.deepEqual(raced.map(r => r.status).sort(), [200, 403])
+  assert.equal((await chat({ ...request, idempotencyKey: scope().idempotencyKey, arguments: { ...args, path: "other" } })).status, 403)
+  assert.equal((await chat({ ...request, approval: scope().approval })).status, 403)
+  const listing = await run({ action: "list", path: "Notes" })
+  const saved = list(field(listing, "items")).find(item => item.path === path)
+  assert.ok(saved)
+  const read = { action: "download", path, expectedVersion: saved.id }
+  assert.equal(field(await run(read), "content"), args.content)
+  expect(await admin("GET", "/v1/drive/files/" + saved.id), 404)
+  const changed = await run({ ...args, content: "second record", expectedVersion: saved.id })
+  const stale = await chat({ ...scope(), arguments: read })
+  assert.equal(stale.status, 403)
+  assert.doesNotMatch(JSON.stringify(stale.body), /second record/)
+  const hidden = await chat({ ...scope(), arguments: { action: "list", path: ".artifacts" } })
+  assert.equal(hidden.status, 400)
+  const binary = Buffer.from([255, 0, 1]).toString("base64")
+  const binaryFile = await run({ action: "upload", path: "Notes/binary", contentBase64: binary })
+  const version = text(field(binaryFile, "item", "id"), "binary version")
+  assert.equal(field(await run({ action: "download", path: "Notes/binary", expectedVersion: version }), "contentBase64"), binary)
+  assert.equal((await chat({ ...scope(), arguments: { ...args, content: "x".repeat(32_769) } })).status, 400)
+  expect(await me("DELETE", "/v1/drive/files/" + version))
+  expect(await me("DELETE", "/v1/drive/files/" + text(field(changed, "item", "id"), "updated version")))
+  expect(await den.setFeature(orgId, "personalDrives", false))
+  try {
+    assert.equal(await hasTool(), false)
+    assert.equal((await chat({ ...scope(), arguments: { action: "list", path: "" } })).status, 403)
+  } finally {
+    expect(await den.setFeature(orgId, "personalDrives", true))
+  }
 })
 
 test("turning drives off prevents reads and writes without deleting existing data", async () => {
