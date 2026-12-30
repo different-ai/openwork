@@ -1180,7 +1180,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const [evalThreadStatus, setEvalThreadStatus] = useState<ThreadStatus | null>(null);
   const autoSendPayload = getComposerAutoSendPayload(props.sessionId, sessionOwner);
   const autoSendPending = Boolean(autoSendPayload) || hasComposerAutoSend(props.sessionId);
-  const waitingForStarter = autoSendPending && isRetiredStarterModel(sessionModel.selectedModel);
+  const waitingForStarter = autoSendPending && !sessionModel.hasSessionOverride && isRetiredStarterModel(sessionModel.selectedModel);
   const autoSending = autoSendPending && (waitingForStarter || !sessionModelUnavailable);
   const sendBlockedByModel = sessionModelUnavailable && !waitingForStarter;
   const [evalMarkdownMessages, setEvalMarkdownMessages] = useState<UIMessage[]>(EMPTY_TRANSCRIPT);

@@ -511,13 +511,15 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     : null;
   const needsCloudModel = !registeredSession && !cloudOptions.ready;
   const cloudSendPending = Boolean(inCloud && !cloudBlock && (cloudThread?.sendPending || (needsCloudModel && !cloudOptions.error)));
+  const missingModel = Boolean(context && (!context.selectedModel.providerID || !context.selectedModel.modelID));
+  const localSendDisabled = !inCloud && (missingModel || Boolean(context?.modelUnavailable));
   const cloudSendDisabled = inCloud && Boolean(cloudBlock || cloudSendPending || needsCloudModel);
 
   const handleRunTask = async (confirmedKey?: string, persistent?: PersistentTurn) => {
     const submissionHolder = continuationHolderRef.current;
     const originalDraft = submissionHolder.state.draft;
     if (submittingRef.current || controlsBusy || submissionHolder.frozen || (!originalDraft.trim() && !submissionHolder.state.attachments.length)) return;
-    if (cloudSendDisabled) return;
+    if (cloudSendDisabled || localSendDisabled) return;
     const revision = draftRevisionRef.current;
     const submitted = snapshotComposerSessionState(submissionHolder.state);
     const resolved = resolvePastedTextPlaceholders(originalDraft, submitted.pasteParts);
@@ -754,7 +756,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         }}
       />
     ) : null;
-  const disabled = cloudRunning ? submissionPreparing : inCloud ? cloudSendDisabled : Boolean(context?.modelUnavailable);
+  const disabled = cloudRunning ? submissionPreparing : inCloud ? cloudSendDisabled : localSendDisabled;
   const editor = (
     <ReactSessionComposer
       key={inCloud ? JSON.stringify(["cloud", draftKey, remoteHelperScope]) : "device"}
