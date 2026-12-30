@@ -30,6 +30,8 @@ node ee/apps/den-api/dist/web-move/cli.js copy --owner "$OWNER" --expect "$DIGES
 
 Copy saves and checks a second set of the source database files under `web-history-backups` on the existing mounted data volume. Keep that volume and the original computer. Workspace files stay on the computer and can be used when the member chooses it. The backup shares the volume's retention policy.
 
+If an earlier attempt left an empty backup file, the job keeps the partial set and writes a complete set in its `retry` subdirectory. Use the verified set together, including the matching write-ahead logs. A mismatch during verification stops the transfer without overwriting existing files.
+
 The job rechecks the source, transfers the sessions, verifies the destination independently and checks the source again. For a switch it also probes the member's session list. Only after receiving `verified_awaiting_member_switch` for the expected digest and counts, use the normal admin action to enable `cloudChats` for that one membership before the receipt deadline. The job checks the effective setting from the primary database and releases the reservation. A timed-out receipt is no longer valid. Check the member's effective flag, original instance and final job status before moving on.
 
 A repeat run can reuse matching imports. To verify an unchanged snapshot separately, run the following command.
