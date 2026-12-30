@@ -1,4 +1,4 @@
-import { api } from "../api.ts"
+import { api, ApiError } from "../api.ts"
 import type { Session } from "../config.ts"
 import { confirmDestructive, dryRun, noArgs, oneArg, openSession, withRecentSignIn, type Context } from "../context.ts"
 import { parseComputers, parseOrgDetails, type CloudComputer, type Computer, type Computers } from "../den.ts"
@@ -18,7 +18,18 @@ async function computers(context: Context, session: Session): Promise<Computers>
 export async function list(context: Context): Promise<void> {
   noArgs(context)
   const session = await openSession(context)
-  const found = await computers(context, session)
+  const found = await computers(context, session).catch(async error => {
+    if (!(error instanceof ApiError) || ![403, 404].includes(error.status) || session.auth.kind === "apiKey") throw error
+    const data = await api(context.io, session, "GET", "/v1/computer-terminals/registrations").catch(() => null)
+    if (!field(data, "enabled")) throw error
+    const devices = items(data, "devices")
+    const hosts = items(data, "computers")
+    const rows = [...devices.map(d => [text(d, "id"), text(d, "label"), "desktop"]),
+      ...hosts.map(d => [text(d, "id"), text(d, "label"), "enrolled"])]
+    emit(context.io, context.json, { devices, computers: hosts }, rows.length ? table(["ID", "NAME", "KIND"], rows) : "No personal computers yet.")
+    return null
+  })
+  if (!found) return
   const sized = found.cloud.some((instance) => instance.size !== undefined)
   const rows = [
     ...found.devices.map((device) => [device.id, device.label, device.kind, device.owner ?? (device.shared ? "shared" : null), device.availability, ...(sized ? [null] : []), device.lastSeenAt]),

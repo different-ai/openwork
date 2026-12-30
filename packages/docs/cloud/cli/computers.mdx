@@ -1,7 +1,7 @@
 ---
 title: "Computers"
 sidebarTitle: "Computers"
-description: "Stop a cloud computer, choose its size, and grant a shared computer to a member, an agent or a team from the terminal."
+description: "Enroll a personal computer over SSH, choose which chats can use it, and manage cloud computers and shared access."
 keywords: ["CLI", "openwork computers", "cloud computers", "computer sizes", "shared computers", "computers grant", "computers stop"]
 ---
 
@@ -9,16 +9,17 @@ keywords: ["CLI", "openwork computers", "cloud computers", "computer sizes", "sh
 **Alpha.** These commands are in alpha and are available to customers on request. Each one is off until OpenWork turns it on for your organization. Expect commands, flags and output to change or be removed without notice. To try one, ask your OpenWork contact.
 </Warning>
 
-The `openwork computers` commands manage the cloud computers OpenWork runs for your organization. Run the CLI and sign in as described in the [CLI overview](/cloud/cli).
+Use `openwork computers` to connect your own computers and manage your organization's cloud computers. [Enroll a computer](#enroll) without signing in on it. For management commands, [sign in to the CLI](/cloud/cli) on your trusted computer.
 
 ```sh
 openwork computers list
 ```
 
-`computers list` and `computers create --everyone` work once admin computer setup is on for the organization. The commands below each need an alpha feature of their own.
+`computers list` shows the organization's inventory if you can view it. Otherwise, members with computer terminals enabled can list their personal computers.
 
 | Command | What it does | Ask for |
 | --- | --- | --- |
+| [`computers enroll`](#enroll), `status`, `allow`, `revoke --from`, `unenroll` | Connects a personal computer and controls access | Computers and Computer terminals |
 | [`computers stop`](#stop) | Stops a running cloud computer | Admin computer stop |
 | [`computers sizes`](#sizes) and `create --size` | Lists the sizes and sets one when creating | Computer sizes |
 | [`computers create --name`](#create-name) | Records a computer that belongs to the organization | Shared computer grants |
@@ -27,6 +28,33 @@ openwork computers list
 A command whose feature is off stops with `feature_disabled` and changes nothing.
 
 ---
+
+## enroll
+
+On the computer you want to use, [install the CLI](/cloud/cli#install) and run:
+
+```sh
+openwork computers enroll --name studio
+```
+
+An interactive SSH session works. Open the link in a browser on a trusted device. Match the code, select the computers or Cloud chats you want to allow and approve. Check the owner and permissions back in the terminal. Wait until the service connects before closing SSH.
+
+Nothing is selected by default. Without `--name`, the CLI uses the computer's hostname. To preselect sources, use `--allow Laptop --allow cloud`. Use `--allow all` alone to include **all your current and future personal desktops in this organization, plus Cloud chats**. Use an ID from `openwork computers list` if names repeat.
+
+Desktop chats can run commands as the local user, including reading and changing files. Add `--sandbox` to restrict them to a separate `/workspace`. Cloud chats always run in a sandbox with a writable `/shared` folder. Sandbox access needs virtualization, a supported platform and a first-time runtime download. Organization rules still apply.
+
+On macOS and Linux, enroll as a regular user. The CLI uses `sudo` to install a launchd or systemd service that runs as that user after reboot. On Windows, use an administrator terminal to install a startup task that runs with limited privileges under your account. Use `--temporary` to share only until you press Ctrl+C or close the session.
+
+Check the service on the receiving computer with `openwork computers status`. From a signed-in CLI, manage your own computers:
+
+```sh
+openwork computers list
+openwork computers allow studio --from Laptop
+openwork computers revoke studio --from cloud
+openwork computers unenroll studio
+```
+
+Revoking one source excludes it even when you allowed all sources. Revoke `all` to keep the registration with no access. Unenrolling remotely disables the registration. Run `openwork computers unenroll` on the receiving computer to remove its service and local credential.
 
 ## stop
 

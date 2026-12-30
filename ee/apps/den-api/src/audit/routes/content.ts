@@ -190,6 +190,11 @@ export const contentAuditRoutes: readonly AuditRouteDeclaration[] = [
 
   route("POST", "/v1/computer-services/exchange", "tenant_signal", "computer.service.exchange", "extension.execution", "extension", null, "handler", { notes: "Authenticate a pinned computer service. Attribute only approved identifiers, never the credential, job or reply." }),
   member("GET", "/v1/computer-terminals", "tenant_read", "computer.terminal.list", "computer.access", "remote_device", null, { notes: "Only active shares on the signed-in member's personal computers." }),
+  member("GET", "/v1/computer-terminals/registrations", "tenant_read", "computer.enrollment.list", "computer.access", "remote_device", null),
+  member("POST", "/v1/computer-terminals/approve", "tenant_signal", "computer.enrollment.approve", "computer.access", "remote_device", null, { notes: "Never capture enrollment proofs or approvals." }),
+  member("POST", "/v1/computer-terminals/manage", "tenant_signal", "computer.enrollment.manage", "computer.access", "remote_device", null, { notes: "Record the target only." }),
+  route("POST", "/v1/computer-terminals/refresh", "tenant_signal", "computer.enrollment.refresh", "computer.execution", "remote_device", null, "handler", { notes: "Verified enrolled host; never capture the credential." }),
+  route("POST", "/v1/computer-terminals/channel", "tenant_signal", "computer.enrollment.channel", "computer.execution", "remote_device", null, "handler", { notes: "Verified enrolled host; never record commands or results." }),
   member("POST", "/v1/computer-terminals/pair", "tenant_signal", "computer.terminal.pair", "computer.access", "remote_device", null, { notes: "Never capture the one-time pairing code." }),
   route("POST", "/v1/computer-terminals/enroll", "tenant_signal", "computer.terminal.enroll", "computer.access", "remote_device", null, "handler", { notes: "Attribute the verified pairing to its device. Never capture credentials." }),
   route("POST", "/v1/computer-terminals/machine", "tenant_signal", "computer.terminal.machine", "computer.execution", "remote_device", null, "handler", { notes: "Host-only credential. Record device IDs only, never terminal traffic." }),

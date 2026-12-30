@@ -36,6 +36,7 @@ export const MAX_CHAT_JOBS = 256
 export const MAX_CHAT_RETIRED_GRANTS = 64
 export const storedChatSchema = z.strictObject({
   ...leaseGrant,
+  enrollmentRevision: uuid.optional(),
   extended: z.literal(true).optional(),
   sourceDeadlines: z.record(uuid, cursor).optional(),
   job: chatJobSchema.extend({ delivered: z.literal(true).optional() }).optional(),
