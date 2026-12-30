@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { ConnectionDeviceSettings } from "@/react-app/design-system/mcp-app-devices";
 import { useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -1730,6 +1731,7 @@ export function McpView(props: McpViewProps) {
                     </Button>
                   </PublicPart>
                 )}
+                {ready && <ConnectionDeviceSettings connectionId={connection.id} />}
                 {openInDenAction({ id: detailOrgMcpItem.id })}
               </div>
             )}

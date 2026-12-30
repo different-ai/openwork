@@ -177,4 +177,47 @@ describe("MCP App launch sessions", () => {
     expect(opened?.launchId).toBeUndefined();
     expect(app.methods.slice(before).filter((method) => method === "initialize")).toHaveLength(1);
   });
+
+  test("a declared origin and devices preserve the result and isolate the view without replay", async () => {
+    const { releaseMcpAppLaunch, resolveMcpAppResource, serveMcpView } = await import("../src/mcp-app-host.js");
+    const before = app.methods.length;
+    intercept = ({ method, id }) => method === "resources/read" ? Response.json({ jsonrpc: "2.0", id, result: {
+      contents: [{ uri: RESOURCE_URI, mimeType: "text/html;profile=mcp-app", text: "<p>Complete</p>",
+        _meta: { ui: { domain: "other.host.example", permissions: { microphone: {}, camera: {}, geolocation: {}, custom: {} } } } }],
+    } }) : undefined;
+    try {
+      const resolve = () => resolveMcpAppResource({ serverConfig: config, workspaceId: "ws_launch_session", workspaceRoot,
+        context: { sessionId: null, readOnly: false }, projectedToolName: "board_open_app" });
+      const first = await resolve();
+      const next = await resolve();
+      expect(first?.access).toEqual({ dedicated: true, devices: ["microphone", "camera"] });
+      expect(first?.provider?.id).toMatch(/^[a-f0-9]{32}$/);
+      expect(next?.provider?.id).toBe(first?.provider?.id);
+      expect(next?.provider?.viewKey).not.toBe(first?.provider?.viewKey);
+      const url = new URL(`http://mcp-${first?.provider?.id}.localhost/view/${first?.provider?.viewKey}`);
+      const request = (url: URL, dest = "iframe") => serveMcpView(config, new Request(url, { headers: { "sec-fetch-dest": dest } }), url);
+      expect(request(url, "document")?.status).toBe(404);
+      expect(request(new URL("/health", url))?.status).toBe(404);
+      expect(request(new URL(url.href.replace(first!.provider!.id, "another")))?.status).toBe(404);
+      expect(await request(url)?.text()).toContain("<p>Complete</p>");
+      const { serve } = await import("../src/serve-node.js");
+      const server = await serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+        return serveMcpView(config, req, new URL(req.url)) ?? new Response("api");
+      } });
+      try {
+        const { get } = await import("node:http");
+        const load = (path: string) => new Promise<number | undefined>((resolve, reject) => {
+          get({ host: "127.0.0.1", port: server.port, path, headers: {
+            Host: `${url.hostname}:${server.port}`, "sec-fetch-dest": "iframe",
+          } }, res => { res.resume(); resolve(res.statusCode); }).on("error", reject);
+        });
+        expect(await load(url.pathname)).toBe(200);
+        expect(await load("/health")).toBe(404);
+      } finally { await server.stop(); }
+      releaseMcpAppLaunch(config, "ws_launch_session", first!.launchId!);
+      expect(request(url)?.status).toBe(404);
+      releaseMcpAppLaunch(config, "ws_launch_session", next!.launchId!);
+      expect(app.methods.slice(before)).not.toContain("tools/call");
+    } finally { intercept = undefined; }
+  });
 });

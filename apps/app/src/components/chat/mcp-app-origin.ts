@@ -1,3 +1,4 @@
+import { createContext, type ComponentType } from "react";
 import type { OpenworkMcpAppResource, OpenworkServerClient } from "@/app/lib/openwork-server";
 import { startMcpAppTiming } from "@openwork/types/mcp-app-timing";
 
@@ -82,3 +83,14 @@ export function createMcpAppActions(
     },
   };
 }
+
+export type Device = "microphone" | "camera"
+export type Choice = "once" | "deny" | "allow" | "block"
+type ViewState = { active: Device[]; prompt?: Device[]; error?: string }
+export type MediaView = ViewState & { answer: (choice: Choice) => void; stop: () => void }
+
+export const McpAppDeviceContext = createContext<{
+  storageKey: (connection: string, managed: boolean) => string | undefined
+  connect: (port: MessagePort, devices: Device[], key: string, show: (state: MediaView | null) => void) => () => void
+  Controls: ComponentType<{ name: string; state: MediaView | null; storageKey: string; devices: Device[] }>
+} | null>(null)

@@ -464,5 +464,29 @@
     "control": "Navigate",
     "reviewer": "Settings routing",
     "reason": "Only the router may redirect a missing or inaccessible project to an authorized workspace."
+  },
+  {
+    "file": "apps/app/src/react-app/design-system/mcp-app-devices.tsx",
+    "owner": "ConnectionDeviceSettings",
+    "reviewer": "Apps",
+    "reason": "Scopes device access to the verified member and connector before rendering the host permission controls."
+  },
+  {
+    "file": "apps/app/src/react-app/design-system/mcp-app-devices.tsx",
+    "owner": "DeviceSettings",
+    "reviewer": "Apps",
+    "reason": "Changing a device grant revokes live capture. The host owns every consent and reset control."
+  },
+  {
+    "file": "apps/app/src/react-app/design-system/mcp-app-devices.tsx",
+    "owner": "AppDevices",
+    "reviewer": "Apps",
+    "reason": "A connected app cannot replace the trusted consent dialog, active capture indicator or stop button."
+  },
+  {
+    "file": "apps/app/src/react-app/shell/providers.tsx",
+    "owner": "AppPermissionProvider",
+    "reviewer": "Apps",
+    "reason": "Supplies verified device policy and trusted consent controls for the current account. The provider has no user actions of its own."
   }
 ]

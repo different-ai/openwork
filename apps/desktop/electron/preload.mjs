@@ -228,7 +228,7 @@ function pickApplicationAudio(notify) {
 
 contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
   ...(process.isMainFrame && process.platform === "darwin" && ipcRenderer.sendSync("openwork:media:application-available") === true ? { pickApplicationAudio } : {}),
-  ...(process.isMainFrame ? { openFetchStream: openDesktopFetchStream, floatingSurfaces: process.platform === "darwin" } : {}),
+  ...(process.isMainFrame ? { requestCamera: enable => ipcRenderer.invoke("openwork:media:camera", enable), openFetchStream: openDesktopFetchStream, floatingSurfaces: process.platform === "darwin" } : {}),
   invokeDesktop(command, ...args) {
     return ipcRenderer.invoke("openwork:desktop", command, ...args);
   },
