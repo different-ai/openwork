@@ -22,6 +22,21 @@ declare module "@openwork/sdk" {
   }
 }
 
+declare module "openwork:channels" {
+  export type Channel = {
+    readonly mode: "watch" | "control"
+    readonly signal: AbortSignal
+    next(): Promise<Uint8Array>
+    send(input: Record<string, unknown>): Promise<void>
+    close(): void
+  }
+  export type OpenChannel = (target: `${string}.${string}`, options?: {
+    mode?: "watch" | "control"
+    signal?: AbortSignal
+  }) => Promise<Channel>
+  export const openChannel: OpenChannel
+}
+
 declare module "openwork:workspace" {
   export type Role = "admin" | "editor" | "participant" | "viewer" | "limited"
   export type Action = "read" | "create" | "update" | "delete" | "use"

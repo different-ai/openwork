@@ -92,8 +92,10 @@ export function createDesktopStreamFetch(fetchImpl) {
       const headers = new Headers(init?.headers);
       const acceptsEvents = headers.get("accept")?.split(",").some((mediaType) =>
         mediaType.split(";", 1)[0]?.trim().toLowerCase() === "text/event-stream");
-      if (typeof method !== "string" || method.toUpperCase() !== "GET" || !acceptsEvents || init?.body != null) {
-        fail("Desktop streaming requires a GET request accepting text/event-stream.");
+      const acceptsFrames = headers.get("accept") === "application/vnd.openwork.frames" &&
+        /\/v1\/org\/extensions\/[a-z][a-z0-9-]{0,63}\/[1-9][0-9]{0,9}\/[a-f0-9]{64}\/frames$/.test(url.pathname);
+      if (typeof method !== "string" || method.toUpperCase() !== "GET" || (!acceptsEvents && !acceptsFrames) || init?.body != null) {
+        fail("Desktop streaming requires a GET for events or an extension frame stream.");
         return;
       }
       const existing = active.get(owner);
