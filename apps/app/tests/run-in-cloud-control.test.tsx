@@ -19,8 +19,9 @@ import type { CloudRunComputerChoice } from "../src/react-app/domains/session/ch
 const tower = { id: "tower", label: "Tower", online: true, folder: "/shared" };
 const laptop = { id: "laptop", label: "Laptop", online: false, folder: "/shared" };
 
-test("new chats prefer an available choice within one account and otherwise use only its Cloud workspace", async () => {
-  const cloud = { ...tower, kind: "cloud_sandbox" as const, id: `sandbox_${"b".repeat(64)}`, startsWhenNeeded: true };
+const cloud = { ...tower, kind: "cloud_sandbox" as const, id: `sandbox_${"b".repeat(64)}`, label: "My workspace", startsWhenNeeded: true };
+
+test("new chats use only a confirmed preference or the managed sandbox, even with a member workspace", async () => {
   const vm = { ...cloud, id: `${cloud.id}_rdv_${"x".repeat(26)}` };
   const managed = { ...cloud, id: "managed" };
   const scope = "cloud:member:org";
@@ -28,27 +29,45 @@ test("new chats prefer an available choice within one account and otherwise use 
   try {
     const extension = { ...cloud, id: cloud.id + "_ext" };
     expect(newChatComputer([extension], scope)).toBeUndefined();
-    expect(newChatComputer([extension, cloud], scope)).toBe(cloud);
+    expect(newChatComputer([extension, cloud], scope)).toBeUndefined();
     expect(newChatComputer([tower, vm], scope)).toBeUndefined();
     expect(newChatComputer([tower, vm, cloud, managed], scope)).toBe(managed);
-    const client = { listCloudChatComputers: async () => ({ computers: [tower, vm, cloud] }) };
-    expect((await resolveNewChatComputer(cache, client, "org", scope))?.id).toBe(cloud.id);
+    expect(newChatComputer([cloud], scope)).toBeUndefined();
+    expect(newChatComputer([{ ...cloud, startsWhenNeeded: false }], scope)).toBeUndefined();
+    let reads = 0;
+    const client = { async listCloudChatComputers() {
+      reads++;
+      return { computers: [tower, vm, cloud, extension] };
+    } };
+    expect(await resolveNewChatComputer(cache, client, "org", scope)).toBeUndefined();
+    expect(reads).toBe(0);
     rememberCloudComputer(scope, tower.id);
     expect((await resolveNewChatComputer(cache, client, "org", scope))?.id).toBe(tower.id);
-    expect(newChatComputer([tower, cloud], "cloud:other:org")).toBe(cloud);
-    expect(newChatComputer([tower, cloud], "cloud:member:other")).toBe(cloud);
-    expect(newChatComputer([{ ...tower, online: false }, cloud], scope)).toBe(cloud);
-    expect(newChatComputer([vm, cloud], scope)).toBe(cloud);
+    expect(newChatComputer([tower, cloud], "cloud:other:org")).toBeUndefined();
+    expect(newChatComputer([tower, cloud], "cloud:member:other")).toBeUndefined();
+    expect(newChatComputer([{ ...tower, online: false }, cloud], scope)).toBeUndefined();
+    expect(newChatComputer([vm, cloud], scope)).toBeUndefined();
     expect(newChatComputer([tower, cloud], scope)).toBe(tower);
+    rememberCloudComputer(scope, cloud.id);
+    expect(newChatComputer([extension, cloud], scope)).toBe(cloud);
+    expect(newChatComputer([tower, cloud, managed], scope)).toBe(cloud);
+    expect((await resolveNewChatComputer(cache, client, "org", scope))?.id).toBe(cloud.id);
+    expect(reads).toBe(2);
+    rememberCloudComputer(scope, extension.id);
+    expect(newChatComputer([extension, cloud, managed], scope)).toBe(extension);
+    expect((await resolveNewChatComputer(cache, client, "org", scope))?.id).toBe(extension.id);
+    expect(reads).toBe(3);
     rememberCloudComputer(scope, null);
-    expect(newChatComputer([tower, cloud], scope)).toBe(cloud);
+    expect(newChatComputer([tower, cloud], scope)).toBeUndefined();
+    expect(await resolveNewChatComputer(cache, client, "org", scope)).toBeUndefined();
+    expect(reads).toBe(3);
   } finally {
     rememberCloudComputer(scope, null);
     cache.clear();
   }
 });
 
-async function mount() {
+async function mount(withWorkspace = false) {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   const cache = new QueryClient();
@@ -67,13 +86,13 @@ async function mount() {
   }, async listCloudChatComputers(org: string) {
     listed.push(org);
     if (!reachable) throw new Error("Directory unavailable");
-    return { computers: [tower, laptop] };
+    return { computers: withWorkspace ? [tower, laptop, cloud] : [tower, laptop] };
   } };
   function Controls({ available, computers, busy }: { available: boolean; computers: boolean; busy: boolean }) {
     const [cloud, setCloud] = useState(false);
-    const [selected, setSelected] = useState<CloudRunComputerChoice | null>(null);
+    const [selected, setSelected] = useState<CloudRunComputerChoice | null | undefined>();
     return <>
-      <CloudRunControl cloud={cloud} available={available} busy={busy} onChange={next => { setCloud(next); setSelected(null); }} />
+      <CloudRunControl cloud={cloud} available={available} busy={busy} onChange={next => { setCloud(next); setSelected(undefined); }} />
       {cloud && available && computers ? <CloudRunComputerPicker client={client} org="org" scope="member" selected={selected} busy={busy} onSelect={next => {
         choices.push(next);
         setSelected(next);
@@ -131,6 +150,24 @@ test("location is gated, defaults to this device and never asks for computers wh
   expect(ui.option("Run in Cloud").getAttribute("aria-disabled")).toBe("true");
   await ui.click(ui.option("This device"));
   expect(ui.trigger("Run in")).toBeNull();
+});
+
+test("a sleeping Web workspace stays available without being selected for a new Cloud chat", async () => {
+  await using ui = await mount(true);
+  await ui.render();
+  await ui.open("Run in");
+  await ui.click(ui.option("Run in Cloud"));
+  expect(ui.trigger("Choose computer")?.textContent).toBe("No computer");
+  await ui.open("Choose computer");
+  expect(ui.option("No computer").getAttribute("aria-checked")).toBe("true");
+  expect(ui.choices).toEqual([]);
+  await ui.click(ui.option(cloud.label));
+  expect(ui.choices).toEqual([{ id: cloud.id, label: cloud.label }]);
+  expect(ui.trigger("Choose computer")?.dataset.computerSelected).toBe(cloud.id);
+  await ui.open("Choose computer");
+  await ui.click(ui.option("No computer"));
+  expect(ui.choices.at(-1)).toBeNull();
+  expect(ui.trigger("Choose computer")?.textContent).toBe("No computer");
 });
 
 test("computer selection starts empty, excludes offline machines, and does not silently clear on a directory failure", async () => {

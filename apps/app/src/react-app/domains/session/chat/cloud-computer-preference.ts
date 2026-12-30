@@ -34,21 +34,17 @@ export function rememberCloudComputer(scope: string, id: string | null) {
   }
 }
 
-const memberWorkspaceId = /^sandbox_[a-f0-9]{64}$/;
-
 export function newChatComputer(computers: Computers, scope: string) {
   const preferred = preferredComputer(scope);
-  const available = computers.filter(row => row.online);
-  const cloud = available.filter(row => row.kind === "cloud_sandbox" && row.folder === "/shared");
-  return available.find(row => row.id === preferred)
-    ?? cloud.find(row => row.id === "managed")
-    ?? cloud.find(row => memberWorkspaceId.test(row.id));
+  return computers.find(row => row.online && row.id === preferred)
+    ?? computers.find(row => row.online && row.id === "managed" && row.kind === "cloud_sandbox" && row.folder === "/shared");
 }
 
 export async function resolveNewChatComputer(cache: QueryClient, client: Directory, org: string, scope: string) {
+  if (!preferredComputer(scope)) return;
   const { computers } = await cache.fetchQuery({
     ...cloudComputerDirectory(client, org, scope),
-    staleTime: preferredComputer(scope) ? 0 : 10_000,
+    staleTime: 0,
   });
   const target = newChatComputer(computers, scope);
   return target?.id === "managed" ? undefined : target;
