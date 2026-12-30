@@ -180,6 +180,7 @@
           "extensions/services",
           "extensions/workspaces",
           "extensions/live-services",
+          "extensions/computer-services",
           "extensions/install",
           "extensions/model-behaviors",
           "extensions/persistent",

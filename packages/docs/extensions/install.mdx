@@ -126,9 +126,11 @@ node "$cli" extensions review "$source_url" --out "$out/candidate.json"
 
 Review and install the saved file with its digest. Git resolution uses GitHub raw files or a GitLab-compatible `/-/raw/` endpoint. The CLI checks resolved public addresses, pins the connection, uses HTTPS and sends no OpenWork credentials. It rejects redirects, embedded credentials, query strings and compressed responses. For private hosts, use your usual authenticated checkout or download, then review a local file.
 
-Den stores the approved content in the organization's database. Startup never executes a source URL. A source outage blocks new downloads only. An unavailable bound service prevents a mixed release from activating.
+Den stores the approved content in the organization's database. Startup never executes a source URL. A source outage blocks new downloads only. An unavailable file-backed service prevents a mixed release from activating. An [outbound computer service](/extensions/computer-services) can be offline without preventing the extension from loading; its control calls fail closed.
 
 ## Connect an independently hosted backend
+
+Choose an [outbound computer service](/extensions/computer-services) for a workspace-scoped control backend that polls Den over HTTPS. It uses a dedicated host token and an approved release instead of a file-backed Den binding. The rest of this section covers file-backed providers.
 
 The [Daily brief example](https://github.com/different-ai/openwork/tree/dev/examples/modules/installed) pairs a React page with a read-only service. Select **Daily brief** to see the signed-in member's example assignments.
 

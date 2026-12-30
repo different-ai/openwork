@@ -1,13 +1,14 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import {
-  actionFor, describeBackend, remoteBackend, reviewInstallation, validated, type Call, type WorkspaceView,
+  actionFor, describeBackend, remoteBackend, reviewDescriptor, reviewInstallation, validated, type Call, type Descriptor, type WorkspaceView,
 } from "@openwork/module-host/backend"
 import {
   extensionManifest, verifyExtensionRelease, type ExtensionInvocation, type ExtensionManifest,
   type ExtensionPin, type ExtensionRelease,
 } from "@openwork/types/extensions"
 import { z } from "zod"
+import { computerControlJson, computerFunctions, isComputerBinding, type ComputerCall } from "../computers/service-protocol.js"
 
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_:-]{0,95}$/)
 const origin = z.string().max(2048).refine(value =>
@@ -137,17 +138,75 @@ async function matchService(auth: ReturnType<typeof authorize>, signal: AbortSig
   if (auth.review.descriptorDigest !== current.digest) deny()
 }
 
+function backendCall(actor: Invocation["actor"], descriptor: Descriptor, fn: Descriptor["functions"][number], call: ExtensionInvocation): Call {
+  const memberId = identifier.parse(actor.memberId)
+  return {
+    protocol: descriptor.protocol, id: descriptor.id, revision: descriptor.revision,
+    name: fn.name, input: checkedInput(fn.input, call.input), requestId: identifier.parse(call.request), permissions: fn.permissions,
+    actor: {
+      organizationId: identifier.parse(actor.organizationId), installationId: descriptor.id,
+      memberId, actorId: memberId, kind: "person",
+    },
+  }
+}
+
+async function invokeComputer(options: Invocation, release: ExtensionRelease) {
+  const { actor, pin, call, openWorkspace, recheck } = options
+  const { backend } = release
+  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(15_000)])
+  signal.throwIfAborted()
+  if (!backend || !release.client || !pin.client || !openWorkspace) return deny()
+  const grant = computerFunctions(release).find(fn => fn.action === call.action)
+  const { descriptor } = reviewDescriptor(backend.descriptor)
+  const fn = descriptor.functions.find(fn => fn.name === grant?.name)
+  if (!grant || !fn) return deny()
+  const request = backendCall(actor, descriptor, fn, call)
+  const id = z.uuidv4().safeParse(request.input.workspaceId)
+  if (!id.success) throw new InvalidExtensionInput("Invalid extension input.")
+  const { serviceMemberEnabled } = await import("../computers/service-host.js")
+  async function current() {
+    signal.throwIfAborted()
+    if (!await serviceMemberEnabled(actor) || await recheck() !== true) deny()
+    signal.throwIfAborted()
+  }
+  const policy: WorkspacePolicy = { name: fn.name, digest: pin.digest, collection: grant.collection, actions: ["create"], write: false }
+  await current()
+  const room = await openWorkspace(id.data, policy, signal)
+  const workspace: WorkspaceView = {
+    id: room.snapshot.id, installationRevision: room.snapshot.installationRevision, collection: grant.collection,
+    permissions: ["create"], write: false, rows: [],
+  }
+  const job: ComputerCall = { ...request, workspace }
+  if (!computerControlJson.safeParse(job).success) throw new InvalidExtensionInput("Invalid extension input.")
+  const { serviceMailbox } = await import("../computers/service-mailbox.js")
+  await current()
+  const result = await serviceMailbox.request({ organizationId: actor.organizationId, extensionId: release.id, digest: pin.digest }, job, signal)
+  await current()
+  if (!computerControlJson.safeParse(result).success) return deny()
+  const checked = validated(fn.output, result, true)
+  await room.commit(undefined)
+  await current()
+  return checked
+}
+
 export function extensionServices(file: string | undefined) {
   const configured = operatorPolicy(file)
 
   function backendActions(release: ExtensionManifest, organizationId: string) {
     if (!release.backend) return []
+    if (isComputerBinding(release.backend.binding)) return computerFunctions(release).map(fn => fn.action)
     const { exposed } = authorize(configured, release, organizationId)
     return exposed.map(fn => actionFor(release.id, fn.name))
   }
 
   async function validateBackend(release: ExtensionRelease, organizationId: string, signal?: AbortSignal) {
     if (!release.backend) return
+    if (isComputerBinding(release.backend.binding)) {
+      signal?.throwIfAborted()
+      if (!release.client) return deny()
+      computerFunctions(release)
+      return
+    }
     const auth = authorize(configured, release, organizationId)
     const deadline = AbortSignal.any([AbortSignal.timeout(20_000), ...(signal ? [signal] : [])])
     await matchService(auth, deadline)
@@ -161,20 +220,12 @@ export function extensionServices(file: string | undefined) {
     const signal = AbortSignal.any([options.signal, AbortSignal.timeout(30_000)])
     const release = await verifyExtensionRelease(options.release, pin.digest)
     if (pin.id !== release.id || pin.version !== release.version || !pin.actions.includes(call.action)) return deny()
+    if (isComputerBinding(release.backend?.binding)) return invokeComputer(options, release)
     const auth = authorize(configured, release, actor.organizationId)
     const { descriptor } = auth.review
     const fn = auth.exposed.find(fn => actionFor(release.id, fn.name) === call.action)
     if (!fn) return deny()
-    const memberId = identifier.parse(actor.memberId)
-    const data = checkedInput(fn.input, call.input)
-    const request: Call = {
-      protocol: descriptor.protocol, id: release.id, revision: descriptor.revision,
-      name: fn.name, input: data, requestId: identifier.parse(call.request), permissions: fn.permissions,
-      actor: {
-        organizationId: identifier.parse(actor.organizationId), installationId: release.id,
-        memberId, actorId: memberId, kind: "person",
-      },
-    }
+    const request = backendCall(actor, descriptor, fn, call)
     async function current() {
       signal.throwIfAborted()
       if (await recheck() !== true) deny()
@@ -191,7 +242,7 @@ export function extensionServices(file: string | undefined) {
     }
     const policy = auth.selected.workspaces.find(rule => rule.name === fn.name)
     async function open(rule: WorkspacePolicy) {
-      const id = z.uuidv4().safeParse(data.workspaceId)
+      const id = z.uuidv4().safeParse(request.input.workspaceId)
       if (!options.openWorkspace || rule.digest !== pin.digest || !id.success) return deny()
       return options.openWorkspace(id.data, rule, signal)
     }
@@ -213,6 +264,7 @@ export function extensionServices(file: string | undefined) {
 
   function providerBinding(release: ExtensionManifest, organizationId: string, digest: string,
     access: { machine: string } | { id: string; digest: string; permissions: string[] }) {
+    if (isComputerBinding(release.backend?.binding)) return deny()
     const auth = authorize(configured, release, organizationId)
     const publication = auth.selected.publication
     if (!publication || publication.digest !== digest || !release.backend?.provides) return deny()

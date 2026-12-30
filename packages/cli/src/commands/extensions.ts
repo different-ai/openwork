@@ -45,6 +45,44 @@ function services(release: ExtensionSourcePin | ExtensionRelease) {
   return { servicePermissions: release.servicePermissions, provides }
 }
 
+function computerService(release: ExtensionRelease) {
+  const backend = release.backend
+  if (!backend || !/^computer-[a-f0-9]{48}$/.test(backend.binding)) return
+  if (!release.client || !release.workspacePermissions?.includes("workspace.read")
+    || !release.workspacePermissions.includes("workspace.write") || release.permissions.length || backend.provides) {
+    throw new CliError("invalid_extension", "An outbound computer service requires a member client and workspace.read and workspace.write, with no backend resource permissions or published services.")
+  }
+  const declared = backend.descriptor.functions
+  if (!Array.isArray(declared) || !declared.length) throw new CliError("invalid_extension", "Declare at least one computer service function.")
+  const functions = declared.map((fn: unknown) => {
+    const name = field(fn, "name")
+    const input = field(fn, "input")
+    const required = field(input, "required")
+    const properties = field(input, "properties")
+    const collection = field(field(properties, "collection"), "const")
+    if (typeof name !== "string" || field(fn, "tool") !== false || field(input, "type") !== "object"
+      || field(input, "additionalProperties") !== false || !Array.isArray(required)
+      || !required.includes("workspaceId") || !required.includes("collection")
+      || field(field(properties, "workspaceId"), "type") !== "string"
+      || typeof collection !== "string" || !/^[a-z][a-z0-9-]{0,47}$/.test(collection)) {
+      throw new CliError("invalid_extension", "Computer service functions cannot be tools and must require a string workspaceId and a fixed workspace collection in strict object input.")
+    }
+    return { name, collection }
+  })
+  return { verifier: backend.binding, controlOnly: true, collections: [...new Set(functions.map(fn => fn.collection))].sort(), functions }
+}
+
+function computerDetails(service: ReturnType<typeof computerService>) {
+  if (!service) return []
+  return [
+    "Computer service verifier  " + service.verifier,
+    "Outbound control only. No shell, port forwarding, media, or workspace records over this relay.",
+    "Workspace collections  " + service.collections.join(", "),
+    ...service.functions.map(fn => "Control function  " + fn.name + " → " + fn.collection),
+    "Members also need Computers access. The release contains a public verifier, not the host token.",
+  ]
+}
+
 function workspaceDetails(release: ExtensionSourcePin | ExtensionRelease) {
   const keys = release.workspacePermissions
   const { provides, servicePermissions } = services(release)
@@ -78,14 +116,16 @@ async function inspect(context: Context, mode: "build" | "review") {
   const loaded = await loadExtension(oneArg(context, "source"), mode)
   const { backend } = loaded
   const release = flags.provider ? await bindModelRoute(context, loaded.release) : loaded.release
+  const computer = computerService(release)
   const digest = await extensionDigest(release)
   const { id, name, version, permissions, requiredPermissions, client } = release
   const output = flags.dryRun ? undefined : flags.out
   if (output) saveExtension(output, JSON.stringify(release))
-  const review = output
-    ? release.variants || release.behaviors ? "Inspect the model, deadline and behavior in the saved release before approving."
-      : "Inspect the entire saved release, including client.code, client.guest.code if present, and backend.descriptor, before approving."
-    : "Use --out <new-file> to inspect the full release before approval."
+  const review = flags.dryRun ? "Dry run: no release was saved. Run without --dry-run and use --out <new-file> to save a release for review."
+    : output
+      ? release.variants || release.behaviors ? "Inspect the model, deadline and behavior in the saved release before approving."
+        : "Inspect the entire saved release, including client.code, client.guest.code if present, and backend.descriptor, before approving."
+      : "Use --out <new-file> to inspect the full release before approval."
   const trust = release.variants
     ? "Persistent can spend up to 24 hours on one turn. Standard model and tool charges apply." +
       (release.modelRoute ? " Approval binds the exact organization-funded route." : " Requires an approved route. Use --provider openai with --org and --out for your own key.")
@@ -98,12 +138,14 @@ async function inspect(context: Context, mode: "build" | "review") {
     guest: client?.guest && { abi: client.guest.abi, sha256: client.guest.sha256, bytes: Buffer.byteLength(client.guest.code) },
     client: client && { abi: client.abi, sha256: client.sha256, bytes: Buffer.byteLength(client.code) },
     backend: backend && { binding: release.backend?.binding, digest: backend.digest, actions: backend.actions, tools: backend.tools },
+    computerService: computer,
   }
   emit(io, json, report, [
     name + " (" + id + " " + version + ")", trust,
     "Member permissions required  " + (requiredPermissions.join(", ") || "none"),
     "Backend permissions  " + (permissions.join(", ") || "none"),
     ...workspaceDetails(release),
+    ...computerDetails(computer),
     ...(release.variants ?? []).map(v => "Model behavior  " + v.behavior + " · " + v.model + " · " + v.deadline),
     ...behaviorDetails(release),
     ...(client ? ["Client SHA-256  " + client.sha256] : []),
@@ -305,6 +347,7 @@ async function change(context: ChangeContext, mode: "install" | "remove") {
     release = loaded.release
     id = release.id
   }
+  const computer = release ? computerService(release) : undefined
   const { session, data } = await catalog(context)
   const current = data.installations.find(pin => pin.id === id)
   if (!release && current?.digest !== approvedDigest) {
@@ -331,6 +374,7 @@ async function change(context: ChangeContext, mode: "install" | "remove") {
   const summary = {
     organizationId, id, expectedRevision, expectedAudienceRevision, approvedDigest, mode, revision, dryRun: flags.dryRun, unchanged,
     modelRoute: release?.modelRoute, behaviors: release?.behaviors, behaviorPermissions: release?.behaviorPermissions,
+    computerService: computer,
     previousVersion: current?.version, previousDigest: current?.digest, version: target.version, ...preview.details, ...access.details,
   }
   const title = unchanged ? "Already installed" : flags.dryRun ? "Would " + mode : release ? "Installed" : "Removed"
@@ -340,7 +384,7 @@ async function change(context: ChangeContext, mode: "install" | "remove") {
     ...(expectedAudienceRevision ? ["Audience revision  " + expectedAudienceRevision] : []),
     ...(release ? behaviorDetails(release) : []),
     "Approved digest  " + approvedDigest, ...(revision ? ["Release revision  " + revision] : []),
-    (release ? "Audience  " : "Revoked audience  ") + preview.lines, ...access.lines, activation,
+    (release ? "Audience  " : "Revoked audience  ") + preview.lines, ...access.lines, ...computerDetails(computer), activation,
   ].join("\n"))
 }
 
