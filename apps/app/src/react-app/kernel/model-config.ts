@@ -62,7 +62,23 @@ export function readWorkspaceDefaultModel(scope: WorkspaceModelScope | null): Wo
 }
 
 export function setWorkspaceDefaultModel(scope: WorkspaceModelScope | null, model: ModelRef, variant: string | null = null): boolean {
+  return saveModelChoice(workspaceDefaultModelKey(scope), model, variant);
+}
+
+function lastUsedModelKey(scope: WorkspaceModelScope | null) {
   const key = workspaceDefaultModelKey(scope);
+  return key && key + ".lastUsed";
+}
+
+export function rememberLastUsedModel(scope: WorkspaceModelScope | null, model: ModelRef, variant: string | null) {
+  return saveModelChoice(lastUsedModelKey(scope), model, variant);
+}
+
+export function readLastUsedModel(scope: WorkspaceModelScope | null) {
+  return parseWorkspaceDefault(readWorkspaceDefaultRaw(lastUsedModelKey(scope)));
+}
+
+function saveModelChoice(key: string | null, model: ModelRef, variant: string | null) {
   if (!key || !model.providerID || !model.modelID || reservedEffort(variant?.trim()) || typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(key, JSON.stringify({ model: { providerID: model.providerID, modelID: model.modelID }, variant }));
@@ -81,7 +97,14 @@ function subscribeWorkspaceDefault(listener: () => void) {
 }
 
 export function useWorkspaceDefaultModel(scope: WorkspaceModelScope | null) {
-  const key = workspaceDefaultModelKey(scope);
+  return useSavedModelChoice(workspaceDefaultModelKey(scope));
+}
+
+export function useLastUsedModel(scope: WorkspaceModelScope | null) {
+  return useSavedModelChoice(lastUsedModelKey(scope));
+}
+
+function useSavedModelChoice(key: string | null) {
   const raw = useSyncExternalStore(subscribeWorkspaceDefault, () => readWorkspaceDefaultRaw(key), () => null);
   return useMemo(() => parseWorkspaceDefault(raw), [raw]);
 }
