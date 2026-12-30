@@ -2,8 +2,7 @@ import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET
 import { CLOUD_CHAT_MAX_FILES, CLOUD_CHAT_MAX_PATH_LENGTH, cloudChatSessionIdSchema, cloudChatStoredFileInfoSchema, cloudChatStoredFileName, cloudRunSchema } from "@openwork/types/den/remote-sessions";
 import { z } from "zod";
 import { personalProviderFailure, type PersonalProviderTestInput, type PersonalProviderTestResult } from "@openwork/types/personal-provider-test";
-import { providerKeyErrorCode } from "./inference-access";
-import { providerFailureEvidence } from "./provider-failure-evidence";
+import { providerFailureEvidence, providerKeyErrorCode } from "./inference-access";
 import { readGatewayUsageScope } from "./gateway-usage-scope";
 import { DenApiError, resolveDenBaseUrls } from "./den";
 import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
