@@ -3,11 +3,12 @@ import { spawnSync } from "node:child_process"
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import test from "node:test"
 import ts from "typescript"
 import { buildCliTarGz } from "../scripts/pack-cli.ts"
-import { extensionTypes, loadExtension } from "../src/extension-source.ts"
+import { clientTypes, extensionTypes, loadExtension } from "../src/extension-source.ts"
 import { BETA, DETAILS, ORG, harness, type Reply } from "./harness.ts"
 
 const metadata = {
@@ -44,6 +45,75 @@ function fixture() {
   writeFileSync(join(dir, "package.json"), '{"scripts":{"prepare":"exit 2"}}')
   return { dir, root, path: join(root, "release.json") }
 }
+
+test("service imports bind exact named exports and keep publication separate from permissions", async t => {
+  const { dir, root } = fixture()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const initial = await loadExtension(dir)
+  assert.throws(() => clientTypes(initial.release, true), /publishes no shared functions/)
+  const publish = (functions: string[]) =>
+    writeFileSync(join(dir, "backend.json"), JSON.stringify({
+      ...binding, descriptor: { ...descriptor, functions: [lookup, { ...lookup, name: "internal" }] }, provides: { functions },
+    }))
+  publish(["notDeclared"])
+  await assert.rejects(loadExtension(dir))
+  publish(["getNote"])
+  const { release } = await loadExtension(dir)
+  const target = join(root, "shared.d.ts")
+  const cli = harness()
+  assert.equal(await cli.run("extensions", "client", dir, "--shared", "--out", target), 0, cli.err.join("\n"))
+  const shared = readFileSync(target, "utf8")
+  assert.equal(shared, clientTypes(release, true))
+  assert.match(shared, /declare module "openwork:service\/field-notes" \{\n  export function getNote/)
+  assert.doesNotMatch(shared, /openwork:backend|internal/)
+  assert.doesNotMatch(clientTypes(release), /openwork:service/)
+  assert.match(extensionTypes(), /declare module "openwork:channels"/)
+  const client = "ui/client.tsx"
+  writeFileSync(join(dir, client), [
+    'import { openChannel } from "openwork:channels"',
+    'import { describeTab } from "openwork:service/browser-lab"',
+    'export const content = { openChannel, describeTab }',
+  ].join("\n"))
+  const watch = "channel.browser-lab.viewport.watch"
+  const control = "channel.browser-lab.viewport.control"
+  const call = "service.browser-lab.describeTab"
+  const source = (keys: string[], extra: object = {}) => writeFileSync(join(dir, "openwork.json"),
+    JSON.stringify({ ...metadata, client, permissions: [...metadata.permissions, ...keys], ...extra }))
+  for (const keys of [[], [watch], [call], [call, control], [watch, call, watch], [watch, "service.browser-lab.*"],
+    [watch, "service.browser-lab.other"], [watch, call, "service.field-notes.getNote"], [watch, "service.other.describeTab"]]) {
+    source(keys)
+    await assert.rejects(loadExtension(dir))
+  }
+  source([], { servicePermissions: [watch, call] })
+  await assert.rejects(loadExtension(dir))
+  source([watch, call, control])
+  const approved = await loadExtension(dir)
+  assert.deepEqual(approved.release.servicePermissions, [watch, call, control])
+  assert.deepEqual(approved.release.permissions, metadata.permissions)
+  assert.match(approved.release.client?.code ?? "", /openwork:service\/browser-lab/)
+  source([watch, call])
+  assert.notEqual((await loadExtension(dir)).digest, approved.digest)
+})
+
+test("the browser viewer typechecks against generated declarations from a separate installation", async t => {
+  const root = mkdtempSync(join(tmpdir(), "browser-types-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const examples = fileURLToPath(new URL("../../../examples/modules/", import.meta.url))
+  const demo = join(examples, "workbench/browser")
+  const { release } = await loadExtension(join(demo, "provider"))
+  const viewer = join(demo, "client")
+  const shared = join(viewer, "provider.d.ts")
+  assert.equal(readFileSync(shared, "utf8"), clientTypes(release, true))
+  const sdk = join(root, "openwork.d.ts")
+  writeFileSync(sdk, extensionTypes())
+  const config = join(examples, "composition/tsconfig.json")
+  const { options } = ts.parseJsonConfigFileContent(ts.readConfigFile(config, ts.sys.readFile).config, ts.sys, dirname(config))
+  const program = ts.createProgram([join(viewer, "client.tsx"), shared, sdk], options)
+  const diagnostics = ts.getPreEmitDiagnostics(program)
+  assert.equal(diagnostics.length, 0, ts.formatDiagnostics(diagnostics, {
+    getCanonicalFileName: file => file, getCurrentDirectory: ts.sys.getCurrentDirectory, getNewLine: () => "\n",
+  }))
+})
 
 test("workspace imports require a reviewed client and keep backend permissions separate", async t => {
   const { dir, root } = fixture()
@@ -409,6 +479,14 @@ test("upgrade, rollback and repeat installations preserve assignment and require
   assert.equal(JSON.parse(cli.out.join("")).unchanged, true)
   const changed = pilots({ installations, write: { body: { revision: 15 } } })
   assert.equal(await changed.run(...command), 1)
+})
+
+test("the custom model behavior limit gives administrators a way to resolve the conflict", async () => {
+  const conflict = { error: "custom_model_behavior_limit", message: "Limit of 32 custom model behaviors per member. Narrow the audience." }
+  const cli = pilots({ write: { status: 409, body: conflict } })
+  assert.equal(await cli.run(...edit, "--everyone", "--json"), 1)
+  assert.deepEqual(JSON.parse(cli.err.join("")), conflict)
+  assert.equal(cli.sent("PUT", audiencePath).length, 1)
 })
 
 test("audience reads and edits use the admin pin, preserve its release revision and check both revisions", async () => {

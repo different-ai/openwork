@@ -499,6 +499,47 @@ test("invalid input and transient service failures preserve edits and the select
   expect(host.querySelector("textarea")).toBe(draft);
 });
 
+test("a provider upgrade stages a restart and never redirects calls from a running viewer", async () => {
+  const js = 'export default host => ({ features: { get: host["openwork:service/lab"].title } })';
+  const source: ExtensionRelease = {
+    ...release, servicePermissions: ["service.lab.title"], client: { abi: 1, code: js, sha256: await sha256(js) },
+  };
+  const viewer = { ...pin, digest: await extensionDigest(source) };
+  const lab = { ...pin, id: "lab", name: "Lab", client: false, actions: ["rpc-lab.title@1"] };
+  let catalog = [viewer, lab];
+  const revisions: number[] = [];
+  const connection = () => extensionSession({ requestOrganization: async (_org, url, options) => {
+    if (url === "/v1/org/extensions") return Response.json({ ...actor, installations: catalog });
+    if (url.endsWith("/service")) {
+      revisions.push(JSON.parse(String(options?.body)).provider.revision);
+      return Response.json({ result: "Guide" });
+    }
+    return Response.json({ ...actor, release: source, pin: viewer });
+  } }, actor.organizationId, actor.userId)(actor.memberId);
+  const current = () => true;
+  const signal = new AbortController().signal;
+  const session = connection();
+  const discover = () => session.discover(current, signal);
+  async function load(scope: typeof session) {
+    const binding = scope.bind(viewer, current, () => {});
+    const bundle = await binding.activate();
+    if (!bundle) throw new Error("Viewer did not load");
+    return Reflect.get(bundle.features, "get") as (input: object) => Promise<string>;
+  }
+  expect((await discover()).staged).toBe(false);
+  const get = await load(session);
+  expect(await get({})).toBe("Guide");
+  catalog = [viewer, lab, { ...lab, id: "other", actions: ["rpc-other.title@1"] }];
+  expect((await discover()).staged).toBe(false);
+  catalog = [viewer, { ...lab, revision: 2, digest: "f".repeat(64) }];
+  expect((await discover()).staged).toBe(true);
+  await expect(get({})).rejects.toThrow();
+  const restarted = connection();
+  expect((await restarted.discover(current, signal)).staged).toBe(false);
+  expect(await (await load(restarted))({})).toBe("Guide");
+  expect(revisions).toEqual([1, 2]);
+});
+
 test("an uncertain write requires user action, while a conflicting installation withdraws the pin", async () => {
   let attempts = 0;
   let failure = "request_already_reserved";

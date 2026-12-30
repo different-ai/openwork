@@ -34,6 +34,7 @@ const automationFailureDetails = [
   "cloud_rejected", "cloud_timeout", "cloud_unreachable", "cloud_invalid_response",
   "provider_request_rejected", "provider_credentials", "provider_payment_required", "provider_access_denied", "provider_not_found",
   "provider_timeout", "provider_rate_limited", "provider_unavailable", "provider_error", "provider_retrying",
+  "context_overflow", "output_limit", "invalid_output",
   "interrupted", "no_reply", "waiting_permission", "waiting_question", "still_working", "status_unread", "unknown",
 ] as const;
 const automationDeliveryFailures = ["rejected", "unreachable"] as const;

@@ -27,8 +27,12 @@ const scheduled = { id: "longWork", label: "Persistent", protocol: "openai.respo
   appendInstructions: "Keep a log of sources.", maxOutputTokens: 512 };
 const persistent = { variant, pin, scheduled, gateways: [{ providerID, modelID }] };
 const plan = { id: "economical", label: "Economical", protocol: "openai.responses", effort: "low", maxOutputTokens: 256 };
-const choice = "ow_behavior_" + digest([organizationId, memberId, pin, plan.id].join(":")).slice(0, 24);
-const behaviors = [{ pin, variant: choice, plan, gateways: persistent.gateways }];
+const behaviors = [plan, { ...plan, id: "unsupported", label: "Unsupported", effort: "medium" },
+  { ...plan, id: "capped", label: "Capped", effort: undefined }].map(plan => ({
+    pin, variant: "ow_behavior_" + digest([organizationId, memberId, pin, plan.id].join(":")).slice(0, 24),
+    plan, gateways: persistent.gateways,
+  }));
+const [{ variant: choice }, { variant: unsupported }, { variant: capped }] = behaviors;
 function metadata(provider: string, model: string) {
   return { openwork: { persistentVariant: variant, persistentProviderID: provider, persistentModelID: model } };
 }
@@ -99,7 +103,11 @@ test("managed Desktop picks up signed-in Persistent routes through fd 3 and chec
       const provider = {
         id: providerID, providerId: "openai", name: "Fixture Gateway", credentialStatus: "ready",
         providerConfig: { npm: "@ai-sdk/openai", options: { baseURL: origin + "/api/v1/providers/" + providerID } },
-        models: [{ id: modelID, name: "Fixture Gateway", upstreamModelId: astra, config: { id: modelID, reasoning: true, tool_call: true } }],
+        models: [{ id: modelID, name: "Fixture Gateway", upstreamModelId: astra, config: {
+          id: modelID, reasoning: true, tool_call: true, options: { reasoningEffort: "high" },
+          reasoning_options: [{ type: "effort", values: ["medium", "high"] }],
+          variants: { medium: { disabled: true }, quick: { reasoningEffort: "low" } },
+        } }],
       };
       return url?.endsWith("/connect")
         ? json({ inferenceProvider: { ...provider, apiKey: gatewayKey } })
@@ -274,6 +282,9 @@ test("managed Desktop picks up signed-in Persistent routes through fd 3 and chec
   assert.equal(checks, before);
   signedIn = true;
   await waitFor(async () => (await listed()).length === 3, "wake session");
+  const variants = (await catalog()).find(model => model.providerID === providerID)?.variants?.map(item => item.id);
+  assert.ok(variants?.includes(choice) && variants.includes(capped));
+  assert.ok(!variants.includes(unsupported));
   const economical = await api("", {
     title: "Economical", location: { directory }, model: { providerID, id: modelID, variant: choice },
   });
@@ -288,6 +299,16 @@ test("managed Desktop picks up signed-in Persistent routes through fd 3 and chec
   assert.equal(calls[7].body.max_output_tokens, 256);
   assert.equal((calls[7].body.reasoning as Item)?.effort, "low");
   assert.ok(!calls[7].body.tools.some(tool => tool.name === "openwork_rest" || tool.type === "clock"));
+  const limited = await api("", {
+    title: "Capped", location: { directory }, model: { providerID, id: modelID, variant: capped },
+  });
+  await api("/" + limited?.id + "/prompt", {
+    text: "Use the provider default.",
+    metadata: { openwork: { ...metadata(providerID, modelID).openwork, persistentVariant: capped } },
+  });
+  await complete("/" + limited?.id);
+  assert.equal(calls[8].body.max_output_tokens, 256);
+  assert.equal((calls[8].body.reasoning as Item)?.effort, "high");
   const wake = (input: Item) => client.fetchJson("/api/rpc/openwork.persistent/wake", {
     method: "POST", directory, body: { input },
   });

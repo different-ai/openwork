@@ -14,13 +14,13 @@ export function persistentPin(value) {
 }
 
 function eligible(model) {
-  return model.protocol === "openai-responses" && aliasPattern.test(model.id) && !!model.gatewayProviderId &&
-    model.capabilities?.reasoning !== false && model.capabilities?.tools !== false
+  return model.protocol === "openai-responses" && aliasPattern.test(model.id) && !!model.gatewayProviderId
 }
 
 export function persistentGrant(model) {
   const { pin, variant } = model.persistent ?? {}
-  if (model.provider !== "openai" || !eligible(model) || !persistentPin(pin) || !persistentVariant(variant) || !variant.startsWith("ow_persist_") ||
+  if (model.provider !== "openai" || !eligible(model) || model.capabilities?.reasoning === false || model.capabilities?.tools === false ||
+      !persistentPin(pin) || !persistentVariant(variant) || !variant.startsWith("ow_persist_") ||
       model.variants?.some(choice => reserved(choice.id))) return
   return { pin, variant, ...(model.persistent.scheduled && { scheduled: model.persistent.scheduled }) }
 }
@@ -31,6 +31,7 @@ export function behaviorGrants(model) {
   return model.behaviors.filter(item => item && persistentPin(item.pin) &&
     typeof item.variant === "string" && /^ow_behavior_[a-f0-9]{24}$/.test(item.variant) &&
     item.plan?.protocol === "openai.responses" && !item.plan.persistent &&
+    (!item.plan.effort || (model.capabilities?.reasoning !== false && model.variants?.some(choice => choice.effort === item.plan.effort))) &&
     item.behaviorId === item.plan.id && item.label === item.plan.label &&
     model.behaviors.filter(other => other?.variant === item.variant).length === 1)
 }

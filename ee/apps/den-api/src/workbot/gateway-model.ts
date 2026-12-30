@@ -2,6 +2,7 @@ import type { RequestBehavior } from "@openwork-ee/den-db/persistent-approval"
 import type { HeadlessModelAccess, HeadlessModelCatalog } from "@openwork-ee/headless-protocol"
 import { isLiteLlmProviderId, isSupportedGatewayNpm, parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { WORKBOT_DEFAULT_MODEL_ID } from "@openwork/types/den/workbot-settings"
+import { catalogEffortVariants } from "@openwork/types/cloud-model-fast"
 import type { WorkbotAccessReason } from "@openwork/types/den/workbot-settings"
 import type { GatewayProviderSummary } from "@openwork/types/den/gateway"
 import type { PersistentModel } from "@openwork/types/den/remote-sessions"
@@ -49,7 +50,10 @@ function cloudChatGatewayProtocol(config: Record<string, unknown>): CloudChatGat
   return readProviderConfigNpm(config) === "@ai-sdk/google" ? "google" : cloudAgentGatewayProtocol(config)
 }
 
-function projectGatewayModels<Protocol extends CloudChatGatewayProtocol>(summaries: CloudAgentGatewaySummary[], gatewayBaseUrl: string, protocolFor: (config: Record<string, unknown>) => Protocol | null): GatewayModel<Protocol>[] {
+function projectGatewayModels<Protocol extends CloudChatGatewayProtocol>(
+  summaries: CloudAgentGatewaySummary[], gatewayBaseUrl: string, protocolFor: (config: Record<string, unknown>) => Protocol | null,
+  approvals?: Pick<CloudAgentGatewaySnapshot, "persistent" | "behaviors">,
+): GatewayModel<Protocol>[] {
   const models = new Map<string, GatewayModel<Protocol>>()
   for (const summary of summaries) {
     if (summary.status !== "active") continue
@@ -58,7 +62,21 @@ function projectGatewayModels<Protocol extends CloudChatGatewayProtocol>(summari
     const baseUrl = gatewayProviderUrl(gatewayBaseUrl, summary.id)
     for (const model of summary.models) {
       if (!parseGatewayModelAlias(model.id)) continue
-      models.set(model.id, { id: model.id, name: model.name, ...(model.modelProfile ? { modelProfile: true, profileConfig: model.config } : {}), upstreamModelId: model.upstreamModelId, provider: summary.providerId, gatewayProviderId: summary.id, baseUrl, protocol })
+      const row: GatewayModel<Protocol> = { id: model.id, name: model.name, upstreamModelId: model.upstreamModelId,
+        provider: summary.providerId, gatewayProviderId: summary.id, baseUrl, protocol }
+      if (model.modelProfile) {
+        row.modelProfile = true
+        row.profileConfig = model.config
+      } else if (approvals && summary.providerId === "openai" && protocol === "openai-responses") {
+        const persistent = approvals.persistent?.get(model.id)
+        if (persistent) row.persistent = persistent
+        if (approvals.behaviors?.length) {
+          const variants = catalogEffortVariants(model.config, "openai-responses")
+          const behaviors = approvals.behaviors.filter(({ plan }) => !plan.effort || variants.some(v => v.effort === plan.effort))
+          if (behaviors.length) row.behaviors = behaviors
+        }
+      }
+      models.set(model.id, row)
     }
   }
   return [...models.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
@@ -126,12 +144,7 @@ export function createCloudAgentGatewayModelService(deps: CloudAgentGatewayDeps)
     },
     async catalogModels(actor: CloudAgentGatewayActor): Promise<CloudChatGatewayModel[]> {
       const snapshot = await deps.snapshot(actor, { readOnly: true })
-      return projectGatewayModels(snapshot.summaries, snapshot.gatewayBaseUrl, cloudChatGatewayProtocol).map(model => {
-        const persistent = snapshot.persistent?.get(model.id)
-        if (model.modelProfile || model.provider !== "openai" || model.protocol !== "openai-responses") return model
-        return { ...model, ...(persistent && { persistent }),
-          ...(snapshot.behaviors?.length && { behaviors: snapshot.behaviors }) }
-      })
+      return projectGatewayModels(snapshot.summaries, snapshot.gatewayBaseUrl, cloudChatGatewayProtocol, snapshot)
     },
     access(actor: CloudAgentGatewayActor, model: string): Promise<CloudAgentGatewayAccess> {
       return accessModel(actor, model, cloudAgentGatewayProtocol)

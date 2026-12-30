@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { behaviorLabelKey, modelBehaviorPlan } from "@openwork/types/model-behavior"
 export * from "@openwork/types/model-behavior"
+export type { Channel, OpenChannel } from "./channel-api.js"
 import { permissionKeySchema } from "@openwork/types/den/permissions"
 
 export const MAX_EXTENSION_BYTES = 1_048_576
@@ -61,6 +62,22 @@ const workspacePermissions = z.array(z.enum([
 ])).min(1).max(7).refine(distinct).refine(keys =>
   keys.includes("workspace.read") && (!keys.includes("workspace.app") || keys.includes("workspace.guests")) && (!keys.includes("workspace.guests") || keys.includes("workspace.share")))
 
+export const extensionOffers = z.strictObject({
+  functions: z.array(z.string().regex(/^[a-z][a-zA-Z0-9]{0,63}$/)).min(1).max(128).refine(distinct).optional(),
+  channels: z.array(z.strictObject({ id: slug, control: z.boolean() })).min(1).max(16)
+    .refine(items => distinct(items.map(item => item.id))).optional(),
+  machines: z.array(z.strictObject({
+    id: slug, label: label.max(60),
+    tools: z.array(z.enum(["read", "write", "edit", "glob", "grep", "shell"])).min(1).max(6).refine(distinct),
+  })).min(1).max(8).refine(items => distinct(items.map(item => item.id))).optional(),
+}).refine(value => Boolean(value.functions || value.channels || value.machines))
+
+export const servicePermission = z.string().max(150).regex(
+  /^(?:service\.[a-z][a-z0-9-]{0,63}\.[a-z][a-zA-Z0-9]{0,63}|channel\.[a-z][a-z0-9-]{0,63}\.[a-z][a-z0-9-]{0,63}\.(?:watch|control))$/,
+)
+const servicePermissions = z.array(servicePermission).min(1).max(128).refine(distinct).refine(keys =>
+  keys.every(key => !key.startsWith("channel.") || !key.endsWith(".control") || keys.includes(key.slice(0, -7) + "watch")))
+
 export const extensionManifest = z.strictObject({
   format: z.literal(1),
   id: slug,
@@ -72,10 +89,12 @@ export const extensionManifest = z.strictObject({
   behaviors: plans.optional(),
   behaviorPermissions: behaviorPermissions.optional(),
   workspacePermissions: workspacePermissions.optional(),
+  servicePermissions: servicePermissions.optional(),
   modelRoute: modelRoute.optional(),
   backend: z.strictObject({
     binding: slug,
     descriptor: jsonObject,
+    provides: extensionOffers.optional(),
   }).optional(),
 })
 
@@ -92,6 +111,12 @@ export const extensionRelease = extensionManifest.extend({
 }).refine(value => {
   if (!!value.client?.guest !== !!value.workspacePermissions?.includes("workspace.app")) return false
   if (value.workspacePermissions && !value.client) return false
+  if (value.servicePermissions && (!value.client || value.servicePermissions.some(key => key.split(".")[1] === value.id))) return false
+  const published = value.backend?.provides?.functions
+  if (published && !published.every(name => {
+    const exports = value.backend?.descriptor.functions
+    return Array.isArray(exports) && exports.some(fn => fn?.name === name)
+  })) return false
   if (value.modelRoute && !value.variants) return false
   if (!value.behaviors && value.behaviorPermissions) return false
   if (!value.variants && !value.behaviors) return Boolean(value.client || value.backend)
@@ -154,6 +179,8 @@ export function extensionAssigned(raw: unknown, memberId: string) {
 
 export const extensionSourcePin = extensionPin.extend({
   workspacePermissions: extensionManifest.shape.workspacePermissions,
+  servicePermissions: extensionManifest.shape.servicePermissions,
+  provides: extensionOffers.optional(),
   permissions: extensionManifest.shape.permissions, requiredPermissions: extensionManifest.shape.requiredPermissions,
   audience: extensionAudience,
   audienceRevision: z.int().positive(),
@@ -182,6 +209,27 @@ export const extensionSnapshot = z.strictObject({ ...member, pin: extensionPin, 
 export const extensionInvocation = z.strictObject({
   action, input: jsonObject, request: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,95}$/),
 })
+const endpoint = {
+  provider: extensionPin.pick({ id: true, revision: true, digest: true }),
+  memberId: identifier,
+}
+export const serviceInvocation = z.strictObject({
+  ...endpoint, name: z.string().regex(/^[a-z][a-zA-Z0-9]{0,63}$/), ...extensionInvocation.omit({ action: true }).shape,
+})
+export const CHANNEL_FRAME_TYPE = "application/vnd.openwork.frames"
+export const CHANNEL_FRAME_LIMIT = 1_048_576
+export const channelRequest = z.strictObject({
+  ...endpoint, channel: slug, mode: z.enum(["watch", "control"]),
+  operation: z.discriminatedUnion("op", [
+    z.strictObject({ op: z.literal("open") }),
+    z.strictObject({ op: z.literal("next"), id: z.uuidv4() }),
+    z.strictObject({ op: z.literal("send"), id: z.uuidv4(), sequence: z.int().positive(), input: jsonObject }),
+    z.strictObject({ op: z.literal("close"), id: z.uuidv4() }),
+  ]),
+})
+export type ServiceInvocation = z.infer<typeof serviceInvocation>
+export type ChannelRequest = z.infer<typeof channelRequest>
+
 export const extensionChange = z.strictObject({
   organizationId: identifier, id: slug, expectedRevision: z.int().nonnegative(),
   expectedAudienceRevision: z.int().positive().optional(),

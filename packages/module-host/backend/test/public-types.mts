@@ -1,5 +1,5 @@
 import {
-  describeBackend, generateClient, installBackend, protocol, remoteBackend,
+  createProvider, describeBackend, generateClient, installBackend, protocol, remoteBackend,
   reviewInstallation, workerdBackend, type Backend, type Call, type Host, type Operator,
 } from "@openwork/module-host/backend"
 
@@ -32,4 +32,14 @@ const policy: Operator = {
 const release = await installBackend(host, plan, approved, policy)
 release.uninstall()
 declare const call: Call
+const provider = createProvider({
+  descriptor: review.descriptor, token, organizationId: "demo",
+  channels: { viewport: async ({ mode, actor, signal }) => ({
+    next: async () => { signal.throwIfAborted(); return new TextEncoder().encode(actor.memberId) },
+    send: async input => { if (mode !== "control" || !input.type) throw new Error() },
+  }) },
+  machines: { tab: ({ operation }) => operation.op === "execute"
+    ? { output: operation.call.tool, truncated: false } : new Uint8Array([1]) },
+})
+provider.close()
 void source

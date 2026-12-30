@@ -44,6 +44,8 @@ mock.module("../src/app/lib/opencode-session-native", () => ({
   getNativeSessionMessages: async () => [],
 }));
 const { useProviderCredentialHealth } = await import("../src/react-app/domains/connections/provider-auth/credential-health");
+const { rememberFailedTurn } = await import("../src/app/lib/analytics");
+const { taskTurns, taskTurnScope, trackTaskTurn } = await import("../src/react-app/domains/session/sync/task-turn-analytics");
 const { SessionSurface } = await import("../src/react-app/domains/session/surface/session-surface");
 const { sessionHistoryCredential, sessionJobsKey, transcriptKey } = await import("../src/react-app/domains/session/sync/session-sync");
 const { sessionHistoryIdentity } = await import("../src/react-app/domains/session/surface/session-history");
@@ -85,7 +87,7 @@ const sendSelector = 'button[aria-label="Run task"]';
 const fixtureModel: ModelRef = { providerID: "fixture", modelID: "fixture" };
 
 async function openSurface(
-  initialModel = fixtureModel, retired: "pending" | "unavailable" = "pending", layout?: { host: PartHost; approval?: boolean },
+  initialModel = fixtureModel, retired: "pending" | "unavailable" = "pending", layout?: { host: PartHost; approval?: boolean }, track = false,
 ) {
   globalThis.fetch = async () => Response.json({ pendingChanges: false });
   const sessionId = `ses_retry_surface_${++nextSession}`;
@@ -115,7 +117,20 @@ async function openSurface(
         resolveModelAvailability={(model) => model?.providerID !== DEFAULT_MODEL.providerID ? { status: "available" }
           : retired === "pending" ? { status: "pending" } : { status: "unavailable", reason: "provider_blocked" }}
         onModelClick={noop} onModelPickerOpenChange={noop} onModelChange={noop} onOpenConnect={noop} onDraftChange={noop}
-        onSendDraft={(draft) => { attempts.push(draft); const request = Promise.withResolvers<Sent>(); submissions.push(request); return request.promise; }}
+        onSendDraft={async (draft, id, _prepared, _agent, origin, onTurnStarted) => {
+          attempts.push(draft);
+          const request = Promise.withResolvers<Sent>();
+          submissions.push(request);
+          if (!track) return request.promise;
+          const turn = trackTaskTurn({ baseUrl: opencodeBaseUrl, sessionId: id, origin: origin ?? "composer", draft, textLength: draft.text.length });
+          onTurnStarted?.(turn);
+          await turn.send(async () => { await request.promise; });
+          const scope = taskTurnScope(opencodeBaseUrl, id);
+          taskTurns.assistant(scope, "retry-reply", draft.messageId);
+          taskTurns.output(scope, "retry-reply", true);
+          taskTurns.complete(scope, draft.messageId);
+          return request.promise;
+        }}
         cloudMcpSubmissionState={IDLE_CLOUD_MCP_SUBMISSION_GATE_STATE} attachmentsEnabled attachmentsDisabledReason={null}
         modelVariantLabel="Default" modelVariant={null} onModelVariantChange={noop} agentLabel="Default" selectedAgent={null}
         listAgents={async () => []} onSelectAgent={noop} listCommands={async () => []} recentFiles={[]} searchFiles={async () => []} />
@@ -148,9 +163,10 @@ async function openSurface(
       else request.reject(failure);
     });
   };
-  const seedFailedTurn = async () => {
+  const seedFailedTurn = async (previousTurn?: string) => {
     const user: UIMessage = { id: "msg_original", role: "user", parts: [{ type: "text", text: draftText }] };
     const failed = createSessionErrorUIMessage("msg_failed", presentOpencodeSessionError({ name: "TimeoutError" }));
+    if (previousTurn) rememberFailedTurn(failed, previousTurn);
     await act(async () => { queries.setQueryData(transcriptKey("workspace_fixture", sessionId), [user, failed]); });
   };
   const state = () => {
@@ -481,6 +497,53 @@ test("editing a restored composer removes Retry and sends only the edited draft"
   expect(lastActivity()).toBeGreaterThan(0);
   expect(surface.attempts.map((attempt) => attempt.text)).toEqual([draftText, otherText]);
   expect(surface.state()).toEqual({ composer: "", failed: [] });
+});
+
+test("a rate limit keeps the draft and links one explicit retry to the failed turn", async () => {
+  const surface = await openSurface(fixtureModel, "pending", undefined, true);
+  const events = (name: string) => (globalThis.__openwork?.events(500) ?? []).filter(event => event.name === "analytics." + name);
+  const beforeRetry = events("task_turn_retry").length;
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  const error = new Error(JSON.stringify({ name: "APIError", data: { statusCode: 429, message: "Too many requests" } }));
+  await surface.finish(false, error);
+  expect(surface.state()).toEqual({ composer: draftText, failed: [] });
+  expect(surface.host.textContent).toContain("Wait a moment");
+  expect(surface.attempts).toHaveLength(1);
+  expect(events("task_turn_retry")).toHaveLength(beforeRetry);
+  const failed = events("task_send_failed").at(-1)?.data;
+  expect(failed).toMatchObject({ reason: "rate_limited" });
+  const retry = surface.host.querySelector<HTMLButtonElement>(retrySelector);
+  if (!retry) throw new Error("Missing retry action");
+  await act(async () => { retry.click(); retry.click(); });
+  await surface.finish(true);
+  expect(surface.attempts.map(draft => draft.text)).toEqual([draftText, draftText]);
+  expect(surface.state()).toEqual({ composer: "", failed: [] });
+  expect(events("task_turn_retry")).toHaveLength(beforeRetry + 1);
+  const accepted = events("task_message_accepted").at(-1)?.data;
+  if (!failed || typeof failed !== "object" || !("turn_id" in failed)
+    || !accepted || typeof accepted !== "object" || !("turn_id" in accepted)) throw new Error("Missing turn identity");
+  expect(accepted.turn_id).not.toBe(failed.turn_id);
+  const link = events("task_turn_retry").at(-1)?.data;
+  expect(link).toMatchObject({ retry_kind: "draft", turn_id: accepted.turn_id, previous_turn_id: failed.turn_id });
+  expect(JSON.stringify(link)).not.toContain(draftText);
+  expect(events("task_run_completed").at(-1)?.data).toMatchObject({ turn_id: accepted.turn_id, has_text_output: true });
+});
+
+test("a transcript resume links its own error card and a later new message stays separate", async () => {
+  const surface = await openSurface(fixtureModel, "pending", undefined, true);
+  const retries = () => (globalThis.__openwork?.events(500) ?? []).filter(event => event.name === "analytics.task_turn_retry");
+  const count = retries().length;
+  const previous = crypto.randomUUID();
+  await surface.seedFailedTurn(previous);
+  await surface.click('[data-testid="session-error-resume"]');
+  await surface.finish(true);
+  expect(retries()).toHaveLength(count + 1);
+  expect(retries().at(-1)?.data).toMatchObject({ retry_kind: "resume", previous_turn_id: previous });
+  await surface.edit(otherText);
+  await surface.click(sendSelector);
+  await surface.finish(true);
+  expect(retries()).toHaveLength(count + 1);
 });
 
 test("group assignment Retry sends the unsent draft, never a continuation prompt", async () => {

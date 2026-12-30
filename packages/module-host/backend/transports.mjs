@@ -14,24 +14,37 @@ function pinnedOrigin(origin) {
   catch { throw invalid() }
 }
 
-async function readResponse(response, signal) {
+async function readResponse(response, signal, binary) {
   const reader = response.body?.getReader()
   if (!reader) throw failed()
   const stop = () => { void reader.cancel().catch(() => {}) }
   signal.addEventListener("abort", stop, { once: true })
   try {
     const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()
-    if (signal.aborted || response.status !== 200 || response.redirected || type !== "application/json"
+    if (signal.aborted || response.status !== 200 || response.redirected || type !== (binary ? "application/octet-stream" : "application/json")
       || Number(response.headers.get("content-length")) > byteLimit) throw failed()
 
     const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+    const chunks = []
     let size = 0, text = ""
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
       size += value.byteLength
       if (size > byteLimit) throw failed()
-      text += decoder.decode(value, { stream: true })
+      if (binary) chunks.push(value)
+      else text += decoder.decode(value, { stream: true })
+    }
+    if (signal.aborted) throw cancelled()
+    if (binary) {
+      if (!size) throw failed()
+      const bytes = new Uint8Array(size)
+      let offset = 0
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset)
+        offset += chunk.length
+      }
+      return bytes
     }
     const body = parseJSON(text + decoder.decode())
     if (!body || typeof body !== "object" || Array.isArray(body)) throw failed()
@@ -49,7 +62,7 @@ function backend(origin, send, token, timeoutMs = 30_000) {
   if (typeof send !== "function" || typeof token !== "string" || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)
     || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300_000) throw invalid()
 
-  async function exchange(path, call, signal) {
+  async function exchange(path, call, signal, binary = false) {
     if (signal?.aborted) throw cancelled()
     let body
     if (call !== undefined) {
@@ -65,13 +78,13 @@ function backend(origin, send, token, timeoutMs = 30_000) {
     try {
       const request = new Request(origin + path, {
         method: call === undefined ? "GET" : "POST",
-        headers: { Authorization: "Bearer " + token, Accept: "application/json",
+        headers: { Authorization: "Bearer " + token, Accept: binary ? "application/octet-stream" : "application/json",
           ...(body && { "Content-Type": "application/json" }) },
         body, redirect: "manual", credentials: "omit", cache: "no-store", signal: controller.signal,
       })
       // Enforce the same deadline for headers and body, even if a binding ignores the signal.
       const aborted = new Promise((_, reject) => controller.signal.addEventListener("abort", reject, { once: true }))
-      const work = async () => readResponse(await send(request), controller.signal)
+      const work = async () => readResponse(await send(request), controller.signal, binary)
       return await Promise.race([work(), aborted])
     } catch {
       if (signal?.aborted) throw cancelled()
@@ -84,6 +97,9 @@ function backend(origin, send, token, timeoutMs = 30_000) {
   }
 
   return Object.freeze({
+    // Exact paths only. The remote service never chooses a transport destination.
+    channel: (call, { signal } = {}) => exchange("/v1/channel", call, signal, call.operation.op === "next"),
+    machine: (call, { signal } = {}) => exchange("/v1/machine", call, signal, call.operation.op === "file"),
     describe: ({ signal } = {}) => exchange("/v1/describe", undefined, signal),
     async invoke(call, { signal } = {}) {
       const requestId = call?.requestId

@@ -1,10 +1,12 @@
+import { MAX_REQUEST_BEHAVIORS } from "@openwork-ee/den-db/persistent-approval"
 import {
-  extensionAudienceChange, extensionCatalog, extensionChange, extensionInvocation, extensionPin,
+  CHANNEL_FRAME_TYPE, channelRequest, serviceInvocation, extensionAudienceChange, extensionCatalog, extensionChange, extensionInvocation, extensionPin,
   extensionSnapshot, extensionSourceCatalog, extensionStatus, MAX_EXTENSION_BYTES, modelBehaviorCatalog,
 } from "@openwork/types/extensions"
 import {
   guestOpen, guestRead, guestWrite, workspaceChange, workspaceGuestResponse, workspaceGuestView, workspaceRead, workspaceResult, workspaceTurn, type WorkspaceOperation,
 } from "@openwork/types/extension-workspace"
+import { channelOperation, callShared } from "../../modules/extension-links.js"
 import { workspaceRequestFor } from "../../modules/workspaces.js"
 import { guestRequest, type GuestOperation } from "../../modules/workspace-guest.js"
 import type { Context, Hono } from "hono"
@@ -25,6 +27,10 @@ const pinParams = z.object({
   digest: extensionPin.shape.digest,
   revision: z.string().regex(/^[1-9][0-9]{0,9}$/).refine(value => Number(value) <= 0xffff_ffff),
 })
+const frameParams = z.strictObject({
+  provider: pinParams.shape.id, revision: pinParams.shape.revision, digest: pinParams.shape.digest,
+  channel: channelRequest.shape.channel, mode: channelRequest.shape.mode, id: z.uuidv4(),
+})
 const failures = {
   ...moduleErrors,
   504: jsonResponse("The extension request was cancelled or timed out.", z.object({ error: z.literal("extension_aborted") })),
@@ -34,6 +40,10 @@ const pinErrors = {
   409: jsonResponse("Check the current revision or reconcile a previously reserved request before continuing.", z.object({ error: z.string() })),
   502: jsonResponse("The approved service could not be verified or did not return a valid response.", z.object({ error: z.literal("backend_unavailable") })),
 }
+const assignmentConflict = jsonResponse(
+  "Check the current revision and installation limits. For custom_model_behavior_limit, reduce the number of custom model behaviors assigned per member.",
+  z.object({ error: z.string(), message: z.string().optional() }),
+)
 
 function reference(c: Context, params: z.infer<typeof pinParams>) {
   addAuditRequestResource(c, { type: "extension_release", id: params.digest })
@@ -49,10 +59,16 @@ async function respond<T extends ModuleRouteEnv>(c: Context<T>, operation: (prin
   try {
     const result = await operation({ actor: actor(org), sessionId, sessionToken }, signal)
     signal.throwIfAborted()
-    return c.json(result)
+    return result instanceof Response ? result : c.json(result)
   } catch (error) {
     if (signal.aborted) return c.json({ error: "extension_aborted" }, 504)
-    if (error instanceof InstallationError) return c.json({ error: error.code }, error.status)
+    if (error instanceof InstallationError) {
+      if (error.code === "custom_model_behavior_limit") return c.json({
+        error: error.code,
+        message: `This change would exceed the limit of ${MAX_REQUEST_BEHAVIORS} custom model behaviors per member. Narrow the audience or remove other behaviors first.`,
+      }, 409)
+      return c.json({ error: error.code }, error.status)
+    }
     return c.json({ error: "extension_unavailable" }, 503)
   }
 }
@@ -135,7 +151,7 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
   app.put("/v1/org/extensions/:id/audience", describeRoute({
     "x-mcp": false, tags, security, summary: "Change an extension's audience",
     description: "Set explicit membership IDs or everyone on a reviewed installation. This does not grant feature access or change the release revision.",
-    responses: { ...failures, ...bodyErrors, 409: pinErrors[409], 200: jsonResponse("Audience revision.", z.object({
+    responses: { ...failures, ...bodyErrors, 409: assignmentConflict, 200: jsonResponse("Audience revision.", z.object({
       revision: z.int().positive(), audienceRevision: z.int().positive(), unchanged: z.literal(true).optional(),
     })) },
   }), orgMemberRoute(), directSession, enabled, administrator, manage, paramValidator(extension),
@@ -150,7 +166,7 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
   app.put("/v1/org/extensions", describeRoute({
     "x-mcp": false, tags, security, summary: "Install or withdraw a reviewed OpenWork extension",
     description: "An organization owner or admin with Manage Agent Permissions supplies the reviewed release digest and current revision. Specify an explicit audience with revision zero. Updates require expectedAudienceRevision and retain that audience. For removal, send a null release and the installed digest without an audience revision.",
-    responses: { ...failures, ...bodyErrors, 200: jsonResponse("Installation revision.", z.object({ revision: z.int().positive(), unchanged: z.literal(true).optional() })), 409: pinErrors[409] },
+    responses: { ...failures, ...bodyErrors, 200: jsonResponse("Installation revision.", z.object({ revision: z.int().positive(), unchanged: z.literal(true).optional() })), 409: assignmentConflict },
   }), orgMemberRoute(), directSession, enabled, administrator, manage, limitJson(2 * MAX_EXTENSION_BYTES), moduleJson(extensionChange), c => {
     const input = c.req.valid("json")
     addAuditRequestResource(c, { type: "extension", id: input.id, relationship: "target" })
@@ -164,6 +180,51 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
     responses: { ...failures, ...pinErrors, 200: jsonResponse("Verified installation.", extensionSnapshot) },
   }), orgMemberRoute(), directSession, enabled, paramValidator(pinParams), c =>
     respond(c, (principal, signal) => readInstallation(principal, reference(c, c.req.valid("param")), signal)))
+
+  app.post("/v1/org/extensions/:id/:revision/:digest/service", describeRoute({
+    "x-mcp": false, tags, security, summary: "Call a shared extension function",
+    description: "Require both installed releases, member assignment and an approved delegation.",
+    responses: { ...failures, ...bodyErrors, ...pinErrors, 200: jsonResponse("Verified function result.", z.object({ result: z.unknown() })) },
+  }), orgMemberRoute(), directSession, enabled, paramValidator(pinParams), limitJson(MAX_EXTENSION_BYTES), moduleJson(serviceInvocation), c => {
+    const body = c.req.valid("json")
+    c.header("Cache-Control", "private, no-store")
+    addAuditRequestResource(c, { type: "extension_provider", id: body.provider.digest })
+    addAuditRequestResource(c, { type: "extension_function", id: body.name })
+    return respond(c, (principal, signal) => callShared(principal, reference(c, c.req.valid("param")), body, signal))
+  })
+
+  app.get("/v1/org/extensions/:id/:revision/:digest/frames", describeRoute({
+    "x-mcp": false, tags, security, summary: "Read a live extension channel",
+    description: "Read a bounded stream of length-prefixed frames on a session-bound lease. Requires both live grants.",
+    responses: { ...failures, ...pinErrors, 200: { description: "Big-endian length-prefixed frames.",
+      content: { [CHANNEL_FRAME_TYPE]: { schema: { type: "string", format: "binary" } } } } },
+  }), orgMemberRoute(), directSession, enabled, paramValidator(pinParams), queryValidator(frameParams), c => {
+    const { provider, revision, digest, channel, mode, id } = c.req.valid("query")
+    addAuditRequestResource(c, { type: "extension_provider", id: digest })
+    addAuditRequestResource(c, { type: "extension_channel", id: [channel, mode, "frames"].join(".") })
+    return respond(c, (principal, signal) => channelOperation(principal, reference(c, c.req.valid("param")), {
+      memberId: principal.actor.memberId, channel, mode, provider: { id: provider, revision: Number(revision), digest },
+      operation: { op: "next", id },
+    }, signal, true))
+  })
+
+  app.post("/v1/org/extensions/:id/:revision/:digest/channel", describeRoute({
+    "x-mcp": false, tags, security, summary: "Open, read, control or close an extension channel",
+    description: "Scopes a live channel to the member, session, two releases and approved control mode.",
+    responses: { ...failures, ...bodyErrors, ...pinErrors, 200: {
+      description: "Channel receipt or one binary frame.",
+      content: {
+        "application/json": { schema: { type: "object" } },
+        "application/octet-stream": { schema: { type: "string", format: "binary" } },
+      },
+    } },
+  }), orgMemberRoute(), directSession, enabled, paramValidator(pinParams), limitJson(32 * 1024), moduleJson(channelRequest), c => {
+    const body = c.req.valid("json")
+    c.header("Cache-Control", "private, no-store")
+    addAuditRequestResource(c, { type: "extension_provider", id: body.provider.digest })
+    addAuditRequestResource(c, { type: "extension_channel", id: [body.channel, body.mode, body.operation.op].join(".") })
+    return respond(c, (principal, signal) => channelOperation(principal, reference(c, c.req.valid("param")), body, signal))
+  })
 
   app.post("/v1/org/extensions/:id/:revision/:digest/workspaces/read", describeRoute({
     "x-mcp": false, tags, security, summary: "Read a shared extension workspace",
