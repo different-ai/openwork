@@ -249,7 +249,7 @@ function seedModels(...names: string[]) {
 test("model selection and the default checkbox stay native, private and eligible through edits", async () => {
   const install = mock(async (_input: LocalProviderInstallInput) => {});
   const sync = mock(async () => {});
-  const request = interceptRequests(async () => Response.json({ capabilities: ["vision"] }));
+  const request = interceptRequests(async () => Response.json({ capabilities: ["completion", "vision"] }));
   try {
     seedModels("private-first", "private-second");
     const render = (busy: boolean) => show(<OllamaConfig busy={busy} status="private-success" error="private-error" onInstall={install} onSync={sync} />);
@@ -296,7 +296,7 @@ test("model selection and the default checkbox stay native, private and eligible
     expect(request).toHaveBeenCalledTimes(1);
     expect(install).toHaveBeenCalledTimes(1);
     expect(install.mock.calls[0][0]).toMatchObject({
-      providerId: "ollama", modelId: "private-second", setDefault: false, supportsVision: true,
+      providerId: "ollama", modelId: "private-second", setDefault: false, supportsVision: true, supportsTools: false,
     });
   } finally {
     request.mockRestore();

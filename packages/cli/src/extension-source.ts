@@ -12,7 +12,7 @@ import { moduleReader } from "./module-source.ts"
 type Runtime = {
   parseJSON(text: string): unknown
   checkBackend(release: ExtensionManifest): { digest: string, actions: string[], tools: string[] } | undefined
-  declarations(release: ExtensionManifest): string
+  declarations(release: ExtensionManifest, sharedOnly?: boolean): string
 }
 type Compiler = {
   compileGuest(read: ReturnType<typeof moduleReader>, entry: string): Promise<string>
@@ -27,7 +27,10 @@ export function extensionTypes() {
   const file = new URL(packaged ? "./workspace-api.ts" : "../../types/src/workspace-api.ts", import.meta.url)
   const declarations = readFileSync(file, "utf8").trimEnd().split("\n")
   const hooks = ["useWorkspace", "useCollection", "usePresence", "useAgent"]
-  return modelBehaviorTypes() + '\ndeclare module "openwork:workspace" {\n' +
+  const channels = new URL(packaged ? "./channel-api.ts" : "../../types/src/channel-api.ts", import.meta.url)
+  return modelBehaviorTypes() + '\ndeclare module "openwork:channels" {\n' +
+    readFileSync(channels, "utf8").trimEnd().split("\n").map(line => "  " + line).join("\n") +
+    "\n  export const openChannel: OpenChannel\n}\n" + '\ndeclare module "openwork:workspace" {\n' +
     [...declarations, ...hooks.map(name => 'export const ' + name + ': WorkspaceHooks["' + name + '"]')]
       .map(line => line ? "  " + line : "").join("\n") + "\n}\n"
 }
@@ -52,7 +55,7 @@ function parse(text: string) {
 
 async function build(read: ReturnType<typeof moduleReader>, text: string, typesOnly: boolean) {
   const raw = parse(text)
-  if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format") || ["variants", "behaviors", "modelRoute", "behaviorPermissions", "workspacePermissions"].some(key => Object.hasOwn(raw, key))) {
+  if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format") || ["variants", "behaviors", "modelRoute", "behaviorPermissions", "workspacePermissions", "servicePermissions"].some(key => Object.hasOwn(raw, key))) {
     invalid("Use openwork.json for metadata, the client export for variants and backend.json for an optional reviewed binding.")
   }
   const { client, server, guest, ...metadata } = raw
@@ -86,11 +89,15 @@ async function build(read: ReturnType<typeof moduleReader>, text: string, typesO
     }
   }
   const workspace = (key: unknown) => typeof key === "string" && key.startsWith("workspace.")
-  const shared = Array.isArray(metadata.permissions) ? metadata.permissions.filter(workspace) : []
+  const service = (key: unknown) => typeof key === "string" && /^(service|channel)\./.test(key)
+  const keys = Array.isArray(metadata.permissions) ? metadata.permissions : []
+  const shared = keys.filter(workspace)
+  const services = keys.filter(service)
   const result = extensionManifest.safeParse({
     ...metadata, format: 1, ...(backend && { backend: parse(backend) }),
-    ...(shared.length && Array.isArray(metadata.permissions)
-      ? { permissions: metadata.permissions.filter(key => !workspace(key)), workspacePermissions: shared } : {}),
+    ...((shared.length || services.length) && { permissions: keys.filter(key => !workspace(key) && !service(key)) }),
+    ...(shared.length && { workspacePermissions: shared }),
+    ...(services.length && { servicePermissions: services }),
   })
   if (!result.success || backend === "" || (client !== undefined && (typeof client !== "string" || !client))) {
     invalid("Check the id, name, version, client, permissions and requiredPermissions in openwork.json and any backend.json.")
@@ -150,9 +157,10 @@ export async function loadExtension(source: string, mode: "build" | "review" | "
   }
 }
 
-export function clientTypes(release: ExtensionRelease) {
+export function clientTypes(release: ExtensionRelease, sharedOnly = false) {
   if (!release.backend) invalid("A backend descriptor is required to generate a client.")
-  return runtime.declarations(release)
+  if (sharedOnly && !release.backend.provides?.functions?.length) invalid("This provider publishes no shared functions.")
+  return runtime.declarations(release, sharedOnly)
 }
 
 export function saveExtension(path: string, contents: string) {

@@ -603,13 +603,13 @@ export async function waitForEngineV2Catalog(
   };
 }
 
-const CONNECT_NATIVE_SKILLS_CAPABILITY = "native-skills-v1";
+const NATIVE_CAPABILITIES = ["native-skills-v1", "native-mcp-app-v1"];
 
-function withClientCapability(headers: Record<string, string>, capability: string): Record<string, string> {
+function withNativeCapabilities(headers: Record<string, string>): Record<string, string> {
   const key = Object.keys(headers).find((name) => name.toLowerCase() === CONNECT_MCP_APP_HOST_CAPABILITY_HEADER)
     ?? CONNECT_MCP_APP_HOST_CAPABILITY_HEADER;
   const existing = (headers[key] ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
-  return existing.includes(capability) ? headers : { ...headers, [key]: [...existing, capability].join(",") };
+  return { ...headers, [key]: [...new Set([...existing, ...NATIVE_CAPABILITIES])].join(",") };
 }
 
 export function mapRuntimeMcpToV2(value: unknown, name?: string): Record<string, unknown> | undefined {
@@ -635,7 +635,7 @@ export function mapRuntimeMcpToV2(value: unknown, name?: string): Record<string,
   } : value.oauth === false ? false : undefined;
   const headers = strings(value.headers);
   return { type: "remote", url: value.url,
-    headers: name === "openwork-cloud" ? withCloudCodingWorkerProof(withClientCapability(headers, CONNECT_NATIVE_SKILLS_CAPABILITY)) : headers,
+    headers: name === "openwork-cloud" ? withCloudCodingWorkerProof(withNativeCapabilities(headers)) : headers,
     ...(name === "openwork-cloud" ? { protocol: "auto" } : {}),
     ...(oauth === undefined ? {} : { oauth }), ...shared };
 }

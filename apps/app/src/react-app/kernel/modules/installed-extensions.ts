@@ -3,12 +3,13 @@ import * as JSX from "react/jsx-runtime";
 import * as ReactDOM from "react-dom";
 import * as modules from "@openwork/ui/modules";
 import {
-  extensionCatalog, extensionInvocation, extensionSnapshot, sha256, verifyExtensionRelease,
+  CHANNEL_FRAME_TYPE, extensionCatalog, extensionInvocation, extensionSnapshot, sha256, verifyExtensionRelease,
   type ExtensionCatalog, type ExtensionPin,
 } from "@openwork/types/extensions";
 import { z } from "zod";
 import type { PersistentModel } from "@openwork/types/den/remote-sessions";
 import type { DenClient } from "@/app/lib/den";
+import { servicePeers } from "./extension-services";
 import { workspaceHooks } from "./workspace-hooks";
 
 const path = "/v1/org/extensions";
@@ -58,8 +59,10 @@ async function activateBundle(code: string, call: Call, current: Check, signal: 
 
 export function extensionSession(client: Client, organizationId: string, userId: string) {
   const pins = new Map<string, ExtensionPin[]>();
+  const providers = new Map<string, ExtensionPin[]>();
   const revisions = new Map<string, Map<string, number>>();
   return (memberId: string) => {
+    const dependencies = new Map<string, Set<string>>();
     let generation = 0;
     const sameMember = (value: Member) => value.organizationId === organizationId && value.userId === userId && value.memberId === memberId;
     const active = (pin: ExtensionPin) => pins.get(memberId)?.some(item => matching(item, pin)) === true;
@@ -96,11 +99,16 @@ export function extensionSession(client: Client, organizationId: string, userId:
       check(current, signal);
       if (attempt !== generation) throw unavailable();
       pins.set(memberId, selected);
+      const retained = (providers.get(memberId) ?? catalog.installations)
+        .filter(pin => catalog.installations.some(item => matching(item, pin)));
+      providers.set(memberId, retained);
+      const updated = catalog.installations.some(item => !retained.some(pin => pin.id === item.id)
+        && selected.some(pin => dependencies.get(pin.id)?.has(item.id)));
       const latest = revisions.get(memberId) ?? new Map<string, number>();
       revisions.set(memberId, latest);
       for (const pin of catalog.installations) latest.set(pin.id, Math.max(latest.get(pin.id) ?? 0, pin.revision));
       const models = catalog.installations.filter(pin => !pin.client && !pin.actions.length && pin.revision === latest.get(pin.id));
-      return { digest, pins: selected, models, staged: approved.length !== selected.length };
+      return { digest, pins: selected, models, staged: updated || approved.length !== selected.length };
     }
 
     async function read(pin: ExtensionPin, signal: AbortSignal) {
@@ -128,18 +136,34 @@ export function extensionSession(client: Client, organizationId: string, userId:
         if (!release) return;
         if (!release.client || started) throw unavailable();
         started = true;
-        const host = release.workspacePermissions ? Object.freeze({ ...peers, "openwork:workspace": workspaceHooks({
-          memberId, permissions: release.workspacePermissions, current: () => !signal.aborted && current(),
-          send: async (body, request, path) => {
-            check(current, signal);
-            const response = await client.requestOrganization(organizationId, location(pin) + path, {
-              method: "POST", headers: { "Content-Type": "application/json" }, body,
-              signal: AbortSignal.any([signal, request]),
-            }, 40_000);
-            check(current, signal);
-            return response;
-          },
-        }) }) : peers;
+        if (release.servicePermissions) dependencies.set(pin.id, new Set(release.servicePermissions.map(key => key.split(".")[1])));
+        const send = async (body: string, request: AbortSignal, path: string) => {
+          check(current, signal);
+          const response = await client.requestOrganization(organizationId, location(pin) + path, {
+            method: "POST", headers: { "Content-Type": "application/json" }, body,
+            signal: AbortSignal.any([signal, request]),
+          }, 40_000);
+          check(current, signal);
+          return response;
+        };
+        const host = Object.freeze({
+          ...peers,
+          ...(release.workspacePermissions && { "openwork:workspace": workspaceHooks({
+            memberId, permissions: release.workspacePermissions, current, send,
+          }) }),
+          ...(release.servicePermissions && servicePeers({
+            memberId, permissions: release.servicePermissions, signal, send,
+            frames: async (query, request) => {
+              check(current, signal);
+              const response = await client.requestOrganization(organizationId, location(pin) + "/frames?" + query, {
+                headers: { Accept: CHANNEL_FRAME_TYPE }, signal: request,
+              }, 40_000);
+              check(current, signal);
+              return response;
+            },
+            resolve: id => current() ? providers.get(memberId)?.find(item => item.id === id) : undefined,
+          })),
+        });
         return activateBundle(release.client.code, call, current, signal, host);
       }
 

@@ -13,6 +13,7 @@ import {
 
 export type ChatSandbox = {
   deviceId?: string
+  extension?: true
   identity: string
   root: string
   label: string
@@ -20,7 +21,13 @@ export type ChatSandbox = {
   startsWhenNeeded?: boolean
   acquire(signal: AbortSignal): Promise<{ provider: SandboxProvider; handle: SandboxHandle }>
 }
-export type SandboxDirectory = (actor: CloudActor, selectedId?: string) => Promise<ChatSandbox[]>
+export type ExtensionMachine = Omit<ChatSandbox, "acquire"> & {
+  acquire(signal: AbortSignal): Promise<{
+    execute(call: ComputerToolCall, signal: AbortSignal): Promise<SandboxExecutionResult>
+    readFile(path: string, signal: AbortSignal): Promise<Uint8Array>
+  }>
+}
+export type SandboxDirectory = (actor: CloudActor, selectedId?: string) => Promise<(ChatSandbox | ExtensionMachine)[]>
 
 function unavailable() {
   return new ManagedSandboxFailure(409, "computer_offline", "The sandbox isn’t ready. Select it again when it’s available.")
@@ -31,7 +38,8 @@ export function sandboxDirectory(...sources: SandboxDirectory[]) {
     const targets = (await Promise.all(sources.map(source => source(actor, selectedId)))).flat()
     return targets.map(target => {
       const key = JSON.stringify([actor.organizationId, actor.userId, actor.memberId, target.identity, target.root])
-      const id = `sandbox_${createHash("sha256").update(key).digest("hex")}${target.deviceId ? `_${target.deviceId}` : ""}`
+      const suffix = target.extension ? "_ext" : target.deviceId ? "_" + target.deviceId : ""
+      const id = `sandbox_${createHash("sha256").update(key).digest("hex")}${suffix}`
       return { target, entry: { id, kind: "cloud_sandbox" as const, label: target.label, online: target.online, startsWhenNeeded: target.startsWhenNeeded, folder: MANAGED_FOLDER } }
     })
   }
@@ -43,7 +51,7 @@ export function sandboxDirectory(...sources: SandboxDirectory[]) {
       if (!target?.online) throw unavailable()
       signal.throwIfAborted()
       const connection = await target.acquire(signal)
-      if (!(await find())?.online || connection.handle.state !== "running") throw unavailable()
+      if (!(await find())?.online || ("handle" in connection && connection.handle.state !== "running")) throw unavailable()
       signal.throwIfAborted()
       return { ...connection, root: target.root }
     } catch {
@@ -54,7 +62,9 @@ export function sandboxDirectory(...sources: SandboxDirectory[]) {
   return {
     async entries(actor: CloudActor) { return (await list(actor)).map(({ entry }) => entry) },
     async execute(actor: CloudActor, id: string, call: ComputerToolCall, signal: AbortSignal): Promise<SandboxExecutionResult> {
-      const { provider, handle, root } = await acquire(actor, id, signal)
+      const connection = await acquire(actor, id, signal)
+      if ("execute" in connection) return connection.execute(call, signal)
+      const { provider, handle, root } = connection
       try {
         const host = createSandboxToolHost({ provider, acquire: async () => handle, cwd: root })
         const input = call.tool === "shell" ? { ...call.input, cwd: root + call.input.cwd.slice(MANAGED_FOLDER.length) }
@@ -73,7 +83,9 @@ export function sandboxDirectory(...sources: SandboxDirectory[]) {
     },
     async readFile(actor: CloudActor, id: string, path: string, signal: AbortSignal) {
       if (!insideSharedFolder(path, ["/shared"])) throw unavailable()
-      const { provider, handle, root } = await acquire(actor, id, signal)
+      const connection = await acquire(actor, id, signal)
+      if ("readFile" in connection) return new Uint8Array(await connection.readFile(path, signal))
+      const { provider, handle, root } = connection
       const files = provider.blocks?.files
       const absolute = root + path.slice(7)
       const opts = { timeoutMs: 30_000 }
@@ -90,7 +102,7 @@ export function sandboxDirectory(...sources: SandboxDirectory[]) {
 }
 
 async function ownedRuntime(actor: CloudActor, selectedId?: string): Promise<ChatSandbox[]> {
-  if (selectedId?.includes("_rdv_")) return []
+  if (selectedId?.includes("_rdv_") || selectedId?.endsWith("_ext")) return []
   const { cloudRuntimeStore, cloudRuntimeAvailable, cloudRuntimeOrchestratorConfig, cloudToolProvider } = await import("../workers/cloud-runtime.js")
   if (!cloudRuntimeAvailable()) return []
   const { findMemberCloudWorker, memberCloudComputersAvailable } = await import("../routes/cloud/index.js")
@@ -184,4 +196,10 @@ export async function registered(actor: CloudActor, selectedId?: string, provide
   return matches.filter(item => item !== null)
 }
 
-export const chatSandboxes = sandboxDirectory(ownedRuntime, registered)
+async function extensions(actor: CloudActor, selectedId?: string) {
+  if (!process.env.DEN_EXTENSION_BINDINGS_FILE || (selectedId && !selectedId.endsWith("_ext"))) return []
+  const { extensionMachines } = await import("./extension-machines.js")
+  return extensionMachines(actor).catch(() => [])
+}
+
+export const chatSandboxes = sandboxDirectory(ownedRuntime, registered, extensions)

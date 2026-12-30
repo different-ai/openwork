@@ -27,6 +27,9 @@ test("new chats use only a confirmed preference or the managed sandbox, even wit
   const scope = "cloud:member:org";
   const cache = new QueryClient();
   try {
+    const extension = { ...cloud, id: cloud.id + "_ext" };
+    expect(newChatComputer([extension], scope)).toBeUndefined();
+    expect(newChatComputer([extension, cloud], scope)).toBeUndefined();
     expect(newChatComputer([tower, vm], scope)).toBeUndefined();
     expect(newChatComputer([tower, vm, cloud, managed], scope)).toBe(managed);
     expect(newChatComputer([cloud], scope)).toBeUndefined();
@@ -34,7 +37,7 @@ test("new chats use only a confirmed preference or the managed sandbox, even wit
     let reads = 0;
     const client = { async listCloudChatComputers() {
       reads++;
-      return { computers: [tower, vm, cloud] };
+      return { computers: [tower, vm, cloud, extension] };
     } };
     expect(await resolveNewChatComputer(cache, client, "org", scope)).toBeUndefined();
     expect(reads).toBe(0);
@@ -46,13 +49,18 @@ test("new chats use only a confirmed preference or the managed sandbox, even wit
     expect(newChatComputer([vm, cloud], scope)).toBeUndefined();
     expect(newChatComputer([tower, cloud], scope)).toBe(tower);
     rememberCloudComputer(scope, cloud.id);
+    expect(newChatComputer([extension, cloud], scope)).toBe(cloud);
     expect(newChatComputer([tower, cloud, managed], scope)).toBe(cloud);
     expect((await resolveNewChatComputer(cache, client, "org", scope))?.id).toBe(cloud.id);
     expect(reads).toBe(2);
+    rememberCloudComputer(scope, extension.id);
+    expect(newChatComputer([extension, cloud, managed], scope)).toBe(extension);
+    expect((await resolveNewChatComputer(cache, client, "org", scope))?.id).toBe(extension.id);
+    expect(reads).toBe(3);
     rememberCloudComputer(scope, null);
     expect(newChatComputer([tower, cloud], scope)).toBeUndefined();
     expect(await resolveNewChatComputer(cache, client, "org", scope)).toBeUndefined();
-    expect(reads).toBe(2);
+    expect(reads).toBe(3);
   } finally {
     rememberCloudComputer(scope, null);
     cache.clear();

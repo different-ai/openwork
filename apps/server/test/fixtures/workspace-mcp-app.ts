@@ -1,9 +1,13 @@
 import { mcpAppResourceUri, mcpAppServerPath } from "@openwork/types/mcp-app";
 import { z } from "zod";
 
-const rpcRequest = z.object({ method: z.string(), id: z.union([z.number(), z.string()]).optional(), params: z.object({ name: z.string().optional() }).optional() });
+const rpcRequest = z.object({ method: z.string(), id: z.union([z.number(), z.string()]).optional(), params: z.object({ name: z.string().optional(), arguments: z.record(z.string(), z.unknown()).optional() }).optional() });
 export const RESOURCE_URI = "ui://board/app.html";
 const readOnly = { readOnlyHint: true, destructiveHint: false };
+
+export const boardLaunch = { connectionId: "emc_board", toolName: "show_items", resourceUri: RESOURCE_URI, arguments: { limit: 3 } };
+export const boardCall = { name: "mcp:emc_board:show_items", arguments: boardLaunch.arguments };
+export const boardContent = [{ type: "text", text: "3 items" }];
 
 export function artifactResult(tool: "create_app" | "execute_capability") {
   const suffix = tool === "create_app" ? "1" : "2";
@@ -50,6 +54,20 @@ export function startAppServer(
           return reply({ contents: [{ uri: RESOURCE_URI, mimeType: "text/html;profile=mcp-app", text: "<!doctype html><p>Board</p>" }] });
         case "tools/call":
           if (kind === "cloud" && body.params?.name === "execute_capability") {
+            if (body.params.arguments?.name === boardCall.name) {
+              const native = request.headers.get("x-openwork-mcp-client-capabilities")?.split(",").includes("native-mcp-app-v1");
+              if (!body.params.arguments.arguments) {
+                const launch = { ...boardLaunch, arguments: {} };
+                return reply({
+                  content: [{ type: "text", text: '{"count":2}' }], _meta: { "openwork/mcpApp": launch },
+                  ...(native ? { structuredContent: { "openwork/nativeMcpAppV1": launch } } : {}),
+                });
+              }
+              return reply({
+                content: boardContent, _meta: { "openwork/mcpApp": boardLaunch },
+                structuredContent: native ? { "openwork/nativeMcpAppV1": boardLaunch, structuredContent: { count: 3 } } : { count: 3 },
+              });
+            }
             const result = artifactResult(body.params.name);
             return reply({ content: [{ type: "text", text: result.app.textFallback }], structuredContent: result, _meta: { "openwork/mcpApp": result.launch } });
           }
