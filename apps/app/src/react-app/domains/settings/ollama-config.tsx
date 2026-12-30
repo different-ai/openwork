@@ -293,7 +293,7 @@ export function OllamaConfig(props: OllamaConfigProps) {
     void (async () => {
       setCheckingCapabilities(true);
       try {
-        const { supportsVision, thinkingLevels } = await fetchOllamaModelCapabilities(activeModelId, OLLAMA_PROVIDER_CONFIG.baseURL);
+        const capabilities = await fetchOllamaModelCapabilities(activeModelId, OLLAMA_PROVIDER_CONFIG.baseURL);
         await props.onInstall({
           providerId: OLLAMA_PROVIDER_CONFIG.providerId,
           name: OLLAMA_PROVIDER_CONFIG.name,
@@ -301,8 +301,7 @@ export function OllamaConfig(props: OllamaConfigProps) {
           modelId: activeModelId,
           modelName: activeModelId,
           setDefault,
-          supportsVision,
-          thinkingLevels,
+          ...capabilities,
         });
       } finally {
         setCheckingCapabilities(false);
