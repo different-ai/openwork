@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { Columns2 } from "lucide-react";
+
 import { useEffect, useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -7,8 +7,11 @@ import { Popover, PopoverContent } from "@/components/ui/popover";
 import { t } from "@/i18n";
 import { replySelection } from "./selection-quote";
 
-export function SelectionSideChat({ scope, onStart }: {
+const actionClass = "h-auto min-h-7 shrink rounded-none border-0 px-2 text-[13px] font-normal whitespace-normal hover:bg-muted focus-visible:bg-muted";
+
+export function SelectionSideChat({ scope, onStart, onAdd }: {
   scope: HTMLElement | null;
+  onAdd?: (text: string) => void;
   onStart: (text: string) => void;
 }) {
   const [picked, setPicked] = useState<{ text: string; range: Range } | null>(null);
@@ -49,6 +52,11 @@ export function SelectionSideChat({ scope, onStart }: {
   }, [picked, scope]);
 
   if (!picked || !anchor) return null;
+  const apply = (action: (text: string) => void) => {
+    document.getSelection()?.removeAllRanges();
+    setPicked(null);
+    action(picked.text);
+  };
   return (
     <Popover open onOpenChange={(open) => { if (!open) setPicked(null); }}>
       <PopoverContent
@@ -60,20 +68,18 @@ export function SelectionSideChat({ scope, onStart }: {
         finalFocus={false}
         data-selection-side-chat=""
         onMouseDown={(event) => event.preventDefault()}
-        className="w-auto gap-0 rounded-lg bg-foreground p-0.5 text-background shadow-none ring-0 data-open:animate-none data-closed:animate-none"
+        className="w-max flex-row gap-0 overflow-hidden rounded-[10px] p-0 shadow-md data-open:animate-none data-closed:animate-none"
       >
-        <Button
-          variant="ghost"
-          size="xs"
-          className="gap-1.5 rounded-md px-2 text-background hover:bg-background/15 hover:text-background"
-          onClick={() => {
-            onStart(picked.text);
-            document.getSelection()?.removeAllRanges();
-            setPicked(null);
-          }}
-        >
-          <Columns2 className="size-3.5 opacity-70" />
-          {t("session_tree.start_side_chat")}
+        {onAdd ? (
+          <>
+            <Button variant="ghost" size="xs" className={actionClass} onClick={() => apply(onAdd)}>
+              {t("session_tree.add_to_chat")}
+            </Button>
+            <span aria-hidden="true" className="w-px shrink-0 bg-border" />
+          </>
+        ) : null}
+        <Button variant="ghost" size="xs" className={actionClass} onClick={() => apply(onStart)}>
+          {t("session_tree.ask_in_side_chat")}
         </Button>
       </PopoverContent>
     </Popover>

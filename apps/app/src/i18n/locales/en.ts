@@ -3067,6 +3067,8 @@ export default {
   "session_tree.side_chat": "Side chat",
   "session_tree.started_by_agent": "Started by the agent",
   "session_tree.start_side_chat": "Start a side chat",
+  "session_tree.add_to_chat": "Add to chat",
+  "session_tree.ask_in_side_chat": "Ask in side chat",
   "session_management.pinned": "Pinned",
   "session_management.archive_session": "Archive session",
   "session_management.unarchive_session": "Unarchive session",

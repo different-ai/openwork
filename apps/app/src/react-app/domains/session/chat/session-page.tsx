@@ -122,6 +122,8 @@ import { FloatingSlotProvider, SessionFloatingLayer } from "../panel/floating-sl
 import { useCloudChatAccess } from "../status/use-desktop-feature";
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope";
 import { SelectionSideChat } from "../links/selection-side-chat";
+import { appendQuoteToDraft } from "../links/selection-quote";
+import { getComposerDraft, useComposerStateStore } from "../surface/composer-state-store";
 import { RetainedArtifactSurface } from "../../dashboard/retained-artifact-surface";
 import { CloudComputerControl } from "../computer/cloud-computer-control";
 import { ComputerControl } from "../computer/computer-control";
@@ -2313,7 +2315,18 @@ export function SessionPage(pageProps: SessionPageProps) {
                         ) : null}
                         <div className="min-h-0 flex-1" ref={setPrimaryChatElement}>
                           {props.onStartSideChatWithQuote ? (
-                            <SelectionSideChat scope={primaryChatElement} onStart={props.onStartSideChatWithQuote} />
+                            <SelectionSideChat
+                              key={props.selectedSessionId}
+                              scope={primaryChatElement}
+                              onStart={props.onStartSideChatWithQuote}
+                              onAdd={currentSessionArchive?.archived ? undefined : (text) => {
+                                const id = props.selectedSessionId;
+                                if (!id) return;
+                                const composer = useComposerStateStore.getState();
+                                composer.setDraft(id, appendQuoteToDraft(getComposerDraft(composer, id), text));
+                                focusPaneComposerSoon("primary");
+                              }}
+                            />
                           ) : null}
                           <SessionSurface
                             {...props.surface!}
