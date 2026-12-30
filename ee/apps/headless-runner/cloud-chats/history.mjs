@@ -11,7 +11,7 @@ async function native(host, path, body) {
     method: body ? "POST" : "GET",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
-    redirect: "error",
+    redirect: "manual",
   }))
   if (!response.ok) {
     await response.body?.cancel()
