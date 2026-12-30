@@ -452,6 +452,12 @@
     "reason": "This context sets feature access and selects a file renderer before the application mounts. Extensions customize the rendered document cards."
   },
   {
+    "file": "apps/app/src/react-app/shell/cloud-chat-web.tsx",
+    "owner": "HostedProjectEntry",
+    "reviewer": "Cloud chat routing",
+    "reason": "Only the host may resolve the authenticated Cloud runtime and route a verified member to their own organization and native chat ID. The sidebar owns its public controls."
+  },
+  {
     "file": "apps/app/src/react-app/shell/control/composition-provider.tsx",
     "owner": "CompositionProvider",
     "control": "Navigate",
