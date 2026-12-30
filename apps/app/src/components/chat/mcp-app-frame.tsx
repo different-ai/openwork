@@ -31,9 +31,12 @@ import { createMcpAppActions, type McpAppOrigin } from "./mcp-app-origin"
 import { McpAppSignInPrompts, signInPromptFromToolResult, useMcpAppSignIn } from "./mcp-app-sign-in"
 import { changedMcpAppTool, McpAppChangedToolPrompt } from "./mcp-app-tool-change"
 import { cn } from "@/lib/utils"
+import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature"
+import { useDenAuth } from "@/react-app/kernel/den-auth-context"
+import { connectMedia, permissionKey, type MediaView } from "@/app/lib/mcp-app-media"
+import { AppDevices } from "./mcp-app-devices"
 import { McpAppLoading } from "./mcp-app-loading"
 import { Button } from "@/components/ui/button"
-import { t } from "@/i18n"
 import {
   formatMcpAppDiagnostic,
   safeMcpAppDiagnosticMessage,
@@ -340,7 +343,7 @@ export function McpAppDiagnosticNotice({ error, notice, onRetry, resolveView, en
   const compact = engine === "v2" && (error.causeCode === "server_unavailable" || error.causeCode === "mcp_unreachable")
   const [detailsCopied, setDetailsCopied] = useState(false)
   const details = formatMcpAppDiagnostic(error)
-  const label = compact ? "Retry view" : t("common.retry")
+  const label = "Retry view"
   const actionClass = compact ? "px-0" : "mt-1 px-0"
   const resolve = error.stage === "resource-resolution" ? resolveView : undefined
   const action = resolve ?? onRetry
@@ -408,7 +411,23 @@ export type McpAppSandboxViewProps = {
   openKey?: string
 }
 
-export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInPlace = false, liveReady = false, renewsLease = true, toolName, inputArguments, result, connectionController, updateMode = "replace", onReady, unavailableNotice, onRequestTeardown, initialHeight, onHeightChange, presentation = "inline", onError, onRetry, onAppToolResult, onFixChangedTool, onKeptRead, openKey }: McpAppSandboxViewProps) {
+export function McpAppSandboxView(props: McpAppSandboxViewProps) {
+  return props.app.access && props.app.provider && props.app.launchId && !props.origin.readOnly
+    ? <LiveAppView {...props} /> : <SandboxView {...props} />
+}
+
+function LiveAppView(props: McpAppSandboxViewProps) {
+  const enabled = useDesktopFeature("mcpAppPermissions")
+  const { verifiedIdentity, status } = useDenAuth()
+  const provider = props.app.provider
+  const active = enabled && provider && (verifiedIdentity || (status === "signed_out" && !provider.connectionId))
+  const storageKey = active && provider ? permissionKey(verifiedIdentity, provider.connectionId ?? provider.id) : undefined
+  return <SandboxView {...props} storageKey={storageKey} />
+}
+
+function SandboxView({ storageKey, origin, app, resolveLiveActions, goesLiveInPlace = false, liveReady = false, renewsLease = true, toolName, inputArguments, result, connectionController, updateMode = "replace", onReady, unavailableNotice, onRequestTeardown, initialHeight, onHeightChange, presentation = "inline", onError, onRetry, onAppToolResult, onFixChangedTool, onKeptRead, openKey }: McpAppSandboxViewProps & { storageKey?: string }) {
+  const [media, setMedia] = useState<MediaView | null>(null)
+  const devices = storageKey && !app.csp.frameDomains.length ? app.access?.devices : undefined
   const openworkServerClient = origin.client
   const workspaceId = origin.workspaceId
   const readOnly = origin.readOnly
@@ -522,6 +541,22 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
       return
     }
     const sandbox = openworkServerClient.mcpAppSandbox(app, window.location.origin)
+    const proxy = new URL(sandbox.url)
+    if (devices?.length) {
+      proxy.searchParams.set("capture", "1")
+      sandbox.url = proxy.href
+    }
+    const provider = app.provider
+    if (storageKey && app.access?.dedicated && provider?.viewKey && /^[a-f0-9]{32}$/.test(provider.id)
+      && /^[-a-f0-9]{36}$/.test(provider.viewKey) && proxy.protocol === "http:"
+      && ["127.0.0.1", "localhost", "[::1]"].includes(proxy.hostname) && sandbox.expectedOrigin !== "null") {
+      proxy.searchParams.set("view", provider.id)
+      proxy.hash = provider.viewKey
+      const dedicated = `http://mcp-${provider.id}.localhost:${proxy.port}`
+      proxy.searchParams.set("csp", JSON.stringify({ ...app.csp, frameDomains: [dedicated] }))
+      sandbox.url = proxy.href
+    }
+    let closeMedia: (() => void) | undefined
     if (sandbox.expectedOrigin === window.location.origin) {
       fail(
         "MCP_APP_SANDBOX_ORIGIN_INVALID",
@@ -772,6 +807,11 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
       if (disposed || failed || !navigationStarted
         || !fromSandbox(event)
         || !isRecord(event.data)) return
+      if (event.data.method === "openwork/media-ready" && event.isTrusted && event.ports.length === 1) {
+        closeMedia?.()
+        closeMedia = connectMedia(event.ports[0], devices ?? [], storageKey ?? "", setMedia)
+        return
+      }
       if (event.data.method === "ui/notifications/sandbox-resource-loaded") {
         const params = isRecord(event.data.params) ? event.data.params : {}
         sandboxDocument = {
@@ -870,6 +910,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
     stopSandbox = () => {
       if (stopped) return
       stopped = true
+      closeMedia?.()
       stopWaitingForVisibility?.()
       if (deliverToolDataRef.current === deliverToolData) deliverToolDataRef.current = null
       actions.dispose()
@@ -932,7 +973,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
       stopHostContextSync?.()
       stopSandbox?.()
     }
-  }, [app, replacementInput, openworkServerClient, replacementResult, toolName, workspaceId, readOnly, origin, origin.sessionId, origin.engine, presentation, updateMode, connectionController, retryAttempt, resolveLiveActions, openKey])
+  }, [app, replacementInput, openworkServerClient, replacementResult, toolName, workspaceId, readOnly, origin, origin.sessionId, origin.engine, presentation, updateMode, connectionController, retryAttempt, resolveLiveActions, openKey, devices, storageKey])
 
   const reload = onRetry ?? (() => {
     setError(null)
@@ -941,6 +982,8 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
   if (error) return <McpAppDiagnosticNotice error={error} notice={unavailableNotice} onRetry={reload} engine={origin.engine} />
   return (
     <>
+      {storageKey && app.provider && devices?.length ? <AppDevices name={app.provider.name} state={media} storageKey={storageKey} devices={devices} /> : null}
+      {storageKey && app.access?.devices.length && app.csp.frameDomains.length ? <p role="status" className="mt-2 text-xs text-muted-foreground">Camera and microphone are unavailable in views that embed other sites.</p> : null}
       <McpAppSignInPrompts prompts={signIn.prompts} appTitle={signIn.appTitle} scope={app.resourceUri}
         className={presentation === "dashboard" ? undefined : "mt-3"}
         onSignedIn={(connectionId) => {

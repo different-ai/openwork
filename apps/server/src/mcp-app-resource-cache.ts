@@ -9,6 +9,7 @@ const resourceSchema = z.object({
   csp: z.object({ connectDomains: z.array(z.string()), resourceDomains: z.array(z.string()),
     frameDomains: z.array(z.string()), baseUriDomains: z.array(z.string()) }),
   prefersBorder: z.boolean(),
+  access: z.object({ dedicated: z.boolean(), devices: z.array(z.enum(["camera", "microphone"])) }).optional(),
 });
 export type CachedMcpAppResource = z.infer<typeof resourceSchema>;
 const storedSchema = z.object({ savedAt: z.number(), digest: z.string(), resource: resourceSchema });

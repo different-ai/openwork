@@ -70,6 +70,7 @@ import {
   resolveMcpAppResource,
   resolveSameServerMcpAppResource,
   releaseMcpAppLaunch,
+  serveMcpView,
   type McpAppLaunchContext,
 } from "./mcp-app-host.js";
 import { CONNECT_MCP_SERVER_NAME_PREFIX } from "./connect-mcp-server-catalog.js";
@@ -912,6 +913,8 @@ export async function startServer(
     port: config.port,
     fetch: async (request: Request) => {
       const url = new URL(request.url);
+      const view = serveMcpView(config, request, url);
+      if (view) return view;
       const startedAt = Date.now();
       let authMode: AuthMode = "none";
       let proxyService: "opencode" | undefined;

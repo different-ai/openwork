@@ -1,3 +1,5 @@
+import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
+import { setPreferences, permissionKey } from "@/app/lib/mcp-app-media";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { featureAnalytics } from "@/app/lib/analytics";
 
@@ -48,6 +50,8 @@ async function disconnectMemberAccount(
   orgId: string,
   connection: Pick<DenExternalMcpConnection, "id" | "nativeProviderKey">,
 ): Promise<void> {
+  const identity = getVerifiedDenIdentity();
+  if (identity?.organizationId === orgId) setPreferences(permissionKey(identity, connection.id), {});
   if (isNativeProviderConnectionId(connection.id, connection.nativeProviderKey)) {
     await client.disconnectOauthProviderAccount(orgId, connection.id);
     return;

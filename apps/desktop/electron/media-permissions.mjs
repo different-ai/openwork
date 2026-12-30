@@ -21,12 +21,15 @@ export function shouldAllowMainWindowPermission(input) {
   if (permission === "display-capture") return false;
   if (permission !== "media" && permission !== "audioCapture") return true;
   const mediaType = typeof details.mediaType === "string" ? details.mediaType : "";
-  if (mediaType && mediaType !== "audio") return false;
   const mediaTypes = Array.isArray(details.mediaTypes) ? details.mediaTypes : [];
+  if (mediaType === "video" || mediaTypes.includes("video")) {
+    return permission === "media" && details.isMainFrame === true && input.cameraRequested === true;
+  }
+  if (mediaType && mediaType !== "audio") return false;
   return mediaType === "audio" || (mediaTypes.includes("audio") && !mediaTypes.includes("video"));
 }
 
-export function installMediaPermissionHandlers(session, getMainWindow) {
+export function installMediaPermissionHandlers(session, getMainWindow, cameraRequested = () => false) {
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
     callback(shouldAllowMainWindowPermission({
       webContents,
@@ -34,6 +37,7 @@ export function installMediaPermissionHandlers(session, getMainWindow) {
       origin: details?.requestingUrl,
       details: details ?? {},
       mainWindow: getMainWindow(),
+      cameraRequested: cameraRequested(webContents),
     }));
   });
   session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => (
@@ -43,6 +47,7 @@ export function installMediaPermissionHandlers(session, getMainWindow) {
       origin: requestingOrigin,
       details: details ?? {},
       mainWindow: getMainWindow(),
+      cameraRequested: cameraRequested(webContents),
     })
   ));
 }

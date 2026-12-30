@@ -47,38 +47,28 @@ export function parseMcpAppSandboxCsp(value: string | null): McpAppSandboxCsp {
   }
 }
 
-export function buildMcpAppSandboxCsp(csp: McpAppSandboxCsp): string {
+export function buildMcpAppSandboxCsp(csp: McpAppSandboxCsp, isolated = false): string {
+  const self = isolated ? "" : "'self' ";
   const resources = csp.resourceDomains.join(" ");
   const withResources = (source: string) => resources ? `${source} ${resources}` : source;
   return [
     "default-src 'none'",
-    `script-src ${withResources("'self' 'unsafe-inline'")}`,
-    `style-src ${withResources("'self' 'unsafe-inline'")}`,
+    `script-src ${withResources(self + "'unsafe-inline'")}`,
+    `style-src ${withResources(self + "'unsafe-inline'")}`,
     `connect-src ${sourceList(csp.connectDomains, "'none'")}`,
-    `img-src ${withResources("'self' data: blob:")}`,
-    `font-src ${withResources("'self' data:")}`,
-    `media-src ${withResources("'self' blob:")}`,
-    `frame-src ${sourceList(["'self'", ...csp.frameDomains], "'self'")}`,
-    `base-uri ${sourceList(csp.baseUriDomains, "'self'")}`,
-    `worker-src ${withResources("'self' blob:")}`,
+    `img-src ${withResources(self + "data: blob:")}`,
+    `font-src ${withResources(self + "data:")}`,
+    `media-src ${withResources(self + "blob:")}`,
+    `frame-src ${sourceList(isolated ? csp.frameDomains : ["'self'", ...csp.frameDomains], "'none'")}`,
+    `base-uri ${sourceList(csp.baseUriDomains, isolated ? "'none'" : "'self'")}`,
+    `worker-src ${withResources(self + "blob:")}`,
     "object-src 'none'",
     "form-action 'none'",
   ].join("; ");
 }
 
-export const MCP_APP_SANDBOX_PROXY_SCRIPT = String.raw`
-(() => {
-  if (window.self === window.top) throw new Error("Invalid MCP App sandbox embedding context.");
-  const declaredHostOrigin = new URL(window.location.href).searchParams.get("hostOrigin");
-  const referrerOrigin = document.referrer ? new URL(document.referrer).origin : null;
-  if (declaredHostOrigin && referrerOrigin && declaredHostOrigin !== referrerOrigin) throw new Error("MCP App sandbox host origin mismatch.");
-  const hostOrigin = referrerOrigin || declaredHostOrigin;
-  if (!hostOrigin) throw new Error("MCP App sandbox host origin is unavailable.");
-  const hostTargetOrigin = hostOrigin === "null" ? "*" : hostOrigin;
-  // OpenWork delivery diagnostics are deliberately outside JSON-RPC so the
-  // stable MCP Apps transport never mistakes them for protocol messages.
-  const notifyHost = (method, params = {}) => window.parent.postMessage({ method, params }, hostTargetOrigin);
-  function interactionBootstrap() {
+const INTERACTION_BOOTSTRAP = String.raw`
+  function interactionBootstrap(capture) {
     const call = Function.prototype.call.bind(Function.prototype.call);
     const listen = EventTarget.prototype.addEventListener;
     const readData = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data").get;
@@ -111,9 +101,93 @@ export const MCP_APP_SANDBOX_PROXY_SCRIPT = String.raw`
       call(post, port, { id: data.id, approved });
     });
     call(start, port);
-    sendReady({ method: "openwork/interaction-ready" }, "*", [channel.port2]);
+    if (!capture) {
+      sendReady({ method: "openwork/interaction-ready" }, "*", [channel.port2]);
+      return;
+    }
+    // Transfer a separate port for capture. No application script gets the proof port.
+    const media = new MessageChannel();
+    const devicePort = media.port1;
+    const pending = new Map();
+    let sequence = 0;
+    const denied = () => new DOMException("Device access was not granted.", "NotAllowedError");
+    call(listen, devicePort, "message", ({ data }) => {
+      const request = pending.get(data.id);
+      if (!request) return;
+      pending.delete(data.id);
+      if (!data.tracks) return request.reject(denied());
+      try {
+        const tracks = data.tracks.map(({ kind, frames }) => {
+          const track = new MediaStreamTrackGenerator({ kind });
+          const stop = track.stop.bind(track);
+          const release = () => {
+            stop();
+            call(post, devicePort, { stop: data.id, kind });
+          };
+          track.stop = release;
+          const decoded = new TransformStream({
+            transform(chunk, controller) {
+              controller.enqueue(kind === "audio" ? new AudioData(chunk) : new VideoFrame(chunk.data, chunk));
+            }
+          });
+          frames.pipeThrough(decoded).pipeTo(track.writable).then(release, release);
+          return track;
+        });
+        request.resolve(new MediaStream(tracks));
+      } catch {
+        call(post, devicePort, { stop: data.id });
+        request.reject(denied());
+      }
+    });
+    call(start, devicePort);
+    const getUserMedia = (constraints = {}) => new Promise((resolve, reject) => {
+      if (!active || !navigator.userActivation.isActive || timeOrigin + now() - lastClickAt > 1500 ||
+          typeof MediaStreamTrackGenerator !== "function" || pending.size) return reject(denied());
+      const id = ++sequence;
+      pending.set(id, { resolve, reject });
+      call(post, devicePort, { id, audio: !!constraints.audio, video: !!constraints.video });
+    });
+    if (navigator.mediaDevices) Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: getUserMedia });
+    else Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia } });
+    call(listen, window, "pagehide", () => call(post, devicePort, { close: true }));
+    sendReady({ method: "openwork/interaction-ready" }, "*", [channel.port2, media.port2]);
   }
-  const bootstrap = "<script>(" + interactionBootstrap.toString() + ")();<\/script>";
+`;
+
+export function dedicatedViewResponse(html: string, csp: McpAppSandboxCsp, capture = false): Response {
+  const doctype = html.match(/^\s*<!doctype\s+html\s*>/i)?.[0] ?? "";
+  const start = `<script>(${INTERACTION_BOOTSTRAP})(${capture});</script>`;
+  return new Response(doctype + start + html.slice(doctype.length), { headers: {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Security-Policy": "sandbox allow-scripts allow-same-origin; " + buildMcpAppSandboxCsp(csp, true),
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-write=()",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  } });
+}
+
+export const MCP_APP_SANDBOX_PROXY_SCRIPT = String.raw`
+(() => {
+  if (window.self === window.top) throw new Error("Invalid MCP App sandbox embedding context.");
+  const declaredHostOrigin = new URL(window.location.href).searchParams.get("hostOrigin");
+  const referrerOrigin = document.referrer ? new URL(document.referrer).origin : null;
+  if (declaredHostOrigin && referrerOrigin && declaredHostOrigin !== referrerOrigin) throw new Error("MCP App sandbox host origin mismatch.");
+  const hostOrigin = referrerOrigin || declaredHostOrigin;
+  if (!hostOrigin) throw new Error("MCP App sandbox host origin is unavailable.");
+  const hostTargetOrigin = hostOrigin === "null" ? "*" : hostOrigin;
+  // OpenWork delivery diagnostics are deliberately outside JSON-RPC so the
+  // stable MCP Apps transport never mistakes them for protocol messages.
+  const notifyHost = (method, params = {}) => window.parent.postMessage({ method, params }, hostTargetOrigin);
+  const isolated = new URL(location.href).searchParams.get("view");
+  const key = location.hash.slice(1);
+  const dedicated = location.protocol === "http:" && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)
+    && /^[a-f0-9]{32}$/.test(isolated) && /^[a-f0-9-]{36}$/.test(key)
+    ? "http://mcp-" + isolated + ".localhost:" + location.port : null;
+  const expected = dedicated || "null";
+  ${INTERACTION_BOOTSTRAP}
+  const capture = new URL(location.href).searchParams.get("capture") === "1";
+  const bootstrap = "<script>(" + interactionBootstrap.toString() + ")(" + capture + ");<\/script>";
   let resourceAssigned = false;
   let generation = 0;
   let proofPort = null;
@@ -132,7 +206,7 @@ export const MCP_APP_SANDBOX_PROXY_SCRIPT = String.raw`
     const frame = document.createElement("iframe");
     frame.title = "MCP App view";
     frame.style.cssText = "display:block;width:100%;height:100%;border:0;background:transparent";
-    frame.setAttribute("sandbox", "allow-scripts");
+    frame.setAttribute("sandbox", dedicated ? "allow-scripts allow-same-origin" : "allow-scripts");
     frame.addEventListener("load", () => {
       if (!resourceAssigned || frame !== inner) return;
       notifyHost("ui/notifications/sandbox-resource-loaded", { readyState: null, hasHtmlRoot: null, scriptCount: null });
@@ -185,7 +259,8 @@ export const MCP_APP_SANDBOX_PROXY_SCRIPT = String.raw`
           const previous = inner;
           inner = createInner();
           const doctype = html.match(/^\s*<!doctype\s+html\s*>/i)?.[0] || "";
-          inner.srcdoc = doctype + bootstrap + html.slice(doctype.length);
+          if (dedicated) inner.src = dedicated + "/view/" + key;
+          else inner.srcdoc = doctype + bootstrap + html.slice(doctype.length);
           document.body.replaceChild(inner, previous);
           resourceAssigned = true;
           notifyHost("ui/notifications/sandbox-resource-accepted");
@@ -194,14 +269,15 @@ export const MCP_APP_SANDBOX_PROXY_SCRIPT = String.raw`
         }
         return;
       }
-      inner.contentWindow?.postMessage(event.data, "*");
+      inner.contentWindow?.postMessage(event.data, dedicated || "*");
       return;
     }
-    if (resourceAssigned && event.isTrusted && event.source === inner.contentWindow && event.origin === "null") {
+    if (resourceAssigned && event.isTrusted && event.source === inner.contentWindow && event.origin === expected) {
       if (event.data?.method === "openwork/interaction-ready") {
         if (handshakeReceived) return;
         handshakeReceived = true;
-        if (event.ports.length !== 1) return;
+        if (event.ports.length !== 1 && event.ports.length !== 2) return;
+        if (event.ports.length === 2) window.parent.postMessage({ method: "openwork/media-ready" }, hostTargetOrigin, [event.ports[1]]);
         proofPort = event.ports[0];
         const assignedGeneration = generation;
         proofPort.addEventListener("message", (reply) => {
@@ -215,6 +291,7 @@ export const MCP_APP_SANDBOX_PROXY_SCRIPT = String.raw`
         forwardToolCall(event.data);
         return;
       }
+      if (event.data?.method === "openwork/media-ready") return;
       window.parent.postMessage(event.data, hostTargetOrigin);
     }
   });

@@ -458,5 +458,35 @@
     "control": "Navigate",
     "reviewer": "Settings routing",
     "reason": "Only the router may redirect a missing or inaccessible project to an authorized workspace."
+  },
+  {
+    "file": "apps/app/src/components/chat/mcp-app-devices.tsx",
+    "owner": "ConnectionDeviceSettings",
+    "reviewer": "Apps",
+    "reason": "Scopes device access to the verified member and connector before rendering the host permission controls."
+  },
+  {
+    "file": "apps/app/src/components/chat/mcp-app-devices.tsx",
+    "owner": "DeviceSettings",
+    "reviewer": "Apps",
+    "reason": "Changing a device grant revokes live capture. The host owns every consent and reset control."
+  },
+  {
+    "file": "apps/app/src/components/chat/mcp-app-devices.tsx",
+    "owner": "AppDevices",
+    "reviewer": "Apps",
+    "reason": "A connected app cannot replace the trusted consent dialog, active capture indicator or stop button."
+  },
+  {
+    "file": "apps/app/src/components/chat/mcp-app-frame.tsx",
+    "owner": "LiveAppView",
+    "reviewer": "Apps",
+    "reason": "Binds a live view to the verified account and device policy outside replaceable presentation."
+  },
+  {
+    "file": "apps/app/src/components/chat/mcp-app-frame.tsx",
+    "owner": "SandboxView",
+    "reviewer": "Apps",
+    "reason": "Owns the sandbox frame, its origin checks and the private channel for revoking device access."
   }
 ]

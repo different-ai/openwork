@@ -203,6 +203,24 @@ const audioHelper = path.join(app.isPackaged ? path.join(process.resourcesPath, 
   process.platform === "win32" ? "openwork-dictation.exe" : "openwork-dictation");
 const [macMajor, macMinor] = process.platform === "darwin" ? process.getSystemVersion().split(".").map(Number) : [0, 0];
 const canPickAppAudio = (macMajor > 15 || (macMajor === 15 && macMinor >= 2)) && existsSync(audioHelper);
+// Only the trusted shell can open a short camera request window. The app
+// iframe never gets Chromium camera permission, even during that window.
+let cameraFrame = null;
+let cameraUntil = 0;
+ipcMain.handle("openwork:media:camera", async (event, enable) => {
+  const frame = event.senderFrame;
+  const url = frame && URL.parse(frame.url);
+  if (!frame || event.sender !== mainWindow?.webContents || frame !== event.sender.mainFrame
+    || !url || !desktopDocument || url.protocol !== desktopDocument.protocol || url.host !== desktopDocument.host
+    || (url.protocol === "file:" && url.pathname !== desktopDocument.pathname)) return false;
+  if (!enable) { cameraFrame = null; return true; }
+  if (!mainWindow.isFocused()) return false;
+  if (process.platform === "darwin" && !await systemPreferences.askForMediaAccess("camera")) return false;
+  if (event.sender.isDestroyed() || frame !== event.sender.mainFrame) return false;
+  cameraFrame = frame;
+  cameraUntil = Date.now() + 10000;
+  return true;
+});
 ipcMain.on("openwork:media:application-available", event => {
   event.returnValue = canPickAppAudio && event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame;
 });
@@ -3702,7 +3720,8 @@ or use: pnpm dev:worktree`);
     holdSpellcheckerUntilActivation(workspaceStore.readDesktopBootstrapConfigSync());
     const systemCaCertificates = await runtimeManager.systemCaCertificates();
     session.defaultSession.setCertificateVerifyProc(createSystemCaCertificateVerifyProc(systemCaCertificates));
-    installMediaPermissionHandlers(session, () => mainWindow);
+    installMediaPermissionHandlers(session, () => mainWindow, contents =>
+      Boolean(cameraFrame && contents?.mainFrame === cameraFrame && Date.now() < cameraUntil));
     await runPendingNukeCleanup({
       env: process.env,
       homedir: os.homedir(),
