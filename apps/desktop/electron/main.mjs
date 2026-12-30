@@ -40,6 +40,7 @@ import { createPrivateTextFilter } from "./private-text-filter.mjs";
 import { createApplicationMenu } from "./app-menu.mjs";
 import { createNativeContextMenus } from "./context-menu.mjs";
 import { createNativeDictation, createSpeechDictation } from "./native-dictation.mjs";
+import { applicationAudio } from "./application-audio.mjs";
 import { applyBrandAppName } from "./brand-app-name.mjs";
 import { createBrowserPanel } from "./browser-panel.mjs";
 import { deferBrowserStop } from "@openwork/computer-use/browser-navigation";
@@ -198,10 +199,17 @@ const desktopDocument = URL.parse(desktopStartUrl || pathToFileURL(desktopIndexP
 const startNativeDictation = createNativeDictation({
   platform: process.platform, menu: Menu, processId: process.pid, systemRoot: process.env.SystemRoot,
 });
+const audioHelper = path.join(app.isPackaged ? path.join(process.resourcesPath, "helpers") : path.resolve(__dirname, "..", "resources", "helpers"),
+  process.platform === "win32" ? "openwork-dictation.exe" : "openwork-dictation");
+const [macMajor, macMinor] = process.platform === "darwin" ? process.getSystemVersion().split(".").map(Number) : [0, 0];
+const canPickAppAudio = (macMajor > 15 || (macMajor === 15 && macMinor >= 2)) && existsSync(audioHelper);
+ipcMain.on("openwork:media:application-available", event => {
+  event.returnValue = canPickAppAudio && event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame;
+});
+ipcMain.on("openwork:media:application-audio", applicationAudio({ getWindow: () => mainWindow, document: desktopDocument, helper: audioHelper, supported: canPickAppAudio }));
 const speechDictation = createSpeechDictation({
   platform: process.platform,
-  helperPath: path.join(app.isPackaged ? path.join(process.resourcesPath, "helpers") : path.resolve(__dirname, "..", "resources", "helpers"),
-    process.platform === "win32" ? "openwork-dictation.exe" : "openwork-dictation"),
+  helperPath: audioHelper,
   infoPlist: path.resolve(path.dirname(process.execPath), "..", "Info.plist"),
   exists: existsSync,
   readText: (file) => readFileSync(file, "utf8"),

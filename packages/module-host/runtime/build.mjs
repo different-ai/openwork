@@ -51,12 +51,16 @@ function localFiles(read) {
   return { files, resolve }
 }
 
-function bundlePlugin({ files, resolve }, backend, shared, permissions = []) {
+function bundlePlugin({ files, resolve }, backend, shared, permissions = [], media) {
   return { name: "openwork-client", setup(engine) {
     engine.onResolve({ filter: /.*/ }, ref => {
       if (ref.kind === "entry-point") return resolve("", ref.path)
       if (ref.kind !== "import-statement") throw new Error("Use static imports.")
       if (ref.namespace === "backend" && ref.path === "openwork:generated") return { path: ref.path, namespace: "generated" }
+      if (ref.path === "openwork:media") {
+        if (!media) throw new Error("Declare media sources and their purposes in openwork.json before importing openwork:media.")
+        return { path: ref.path, namespace: "host" }
+      }
       if (ref.path === "openwork:channels") {
         if (!permissions.some(key => key.startsWith("channel."))) throw new Error("Request a channel watch permission.")
         return { path: ref.path, namespace: "host" }
@@ -105,7 +109,7 @@ export async function compileClient(read, manifest, entry) {
   const bundle = await build({
     bundle: true, write: false, metafile: true, format: "esm", platform: "browser", target: "es2022",
     jsx: "automatic", keepNames: true, charset: "utf8", legalComments: "inline", logLevel: "silent",
-    tsconfigRaw: {}, entryPoints: [entry], plugins: [bundlePlugin(sources, checkBackend(manifest), manifest.workspacePermissions?.includes("workspace.read"), manifest.servicePermissions)],
+    tsconfigRaw: {}, entryPoints: [entry], plugins: [bundlePlugin(sources, checkBackend(manifest), manifest.workspacePermissions?.includes("workspace.read"), manifest.servicePermissions, manifest.media)],
   })
   const [output] = Object.values(bundle.metafile.outputs)
   if (output.exports.includes("variants")) {

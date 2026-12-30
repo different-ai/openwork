@@ -63,6 +63,46 @@ node -p 'require(process.argv[1]).client.code' "$out/release.json"
 
 Read the generated code as well as the source, permissions, ID and version. The **release digest** covers the entire release including the optional backend. The client hash only covers JavaScript. A digest verifies content, so authenticate the publisher separately.
 
+### Ask for media access
+
+For trusted, installed member clients, declare each optional source and its purpose in `openwork.json`. Include where the data goes. The release digest covers the wording. Installing the release does **not** grant device access.
+
+```json
+{
+  "media": {
+    "microphone": "Transcribe your voice on this device.",
+    "appAudio": "Transcribe all windows of your chosen app on this device. No video is saved."
+  }
+}
+```
+
+Call `request` from a click, before awaiting other work. OpenWork shows the reviewed name, scope and purpose. The OS or browser may ask separately. Each successful request returns one track, a release function and an abort signal. Do not clone tracks. Keep Stop available while sharing, even after navigating away. Release on teardown or use your own abort signal. Stopping one source does not release another.
+
+```ts
+import { available, request } from "openwork:media"
+
+async function onChooseApp(signal: AbortSignal) {
+  if (!available("appAudio")) return "App audio needs a compatible Mac."
+  const capture = await request("appAudio", { signal })
+  if (!capture.ok) return capture.message
+  try {
+    await transcribe(capture.stream, capture.signal)
+  } finally {
+    capture.release()
+  }
+}
+```
+
+| Source | Where | What the extension receives |
+| --- | --- | --- |
+| `microphone` | Web and Desktop | Audio input only |
+| `camera` | Supported browsers | Camera video only |
+| `screen` | Supported browsers | Video only from the user's picker selection |
+| `tabAudio` | Browsers that identify the shared tab | One tab's audio. The required video track is stopped before delivery. |
+| `appAudio` | Compatible Mac Desktop, macOS 15.2+ | Audio from one application selected in the system picker, including its other windows. No screen track or system-wide fallback. |
+
+`available` reports declared platform support, not authorization. A request can return `undeclared`, `unsupported`, `gesture`, `busy`, `cancelled`, `denied`, `missing`, `unavailable` or `revoked`. Do not retry automatically. Losing the activation releases current grants and cancels pending requests; some OS pickers can stay visible, but late tracks are discarded. Use a session hold for background work. This API is a consent flow for trusted code, **not a sandbox**: review full-page client code for raw device calls, copied streams and network destinations. Guest and backend entries cannot import this peer.
+
 ### Start with one tester
 
 Sign in with your [CLI profile](/cloud/cli). Choose a test organization from `org list`. Enter its immutable ID and the release digest you reviewed. Pick a member from the directory. The dry run shows the version, requested permissions and resolved audience. Check the membership ID before installing.

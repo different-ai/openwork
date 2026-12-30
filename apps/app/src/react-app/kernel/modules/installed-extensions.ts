@@ -12,6 +12,7 @@ import type { DenClient } from "@/app/lib/den";
 import { createExtensionHolds } from "./extension-holds";
 import { servicePeers } from "./extension-services";
 import { workspaceHooks } from "./workspace-hooks";
+import { mediaAccess } from "./media-access";
 
 const path = "/v1/org/extensions";
 const peers = Object.freeze({ react: React, "react/jsx-runtime": JSX, "react-dom": ReactDOM, "@openwork/ui/modules": modules });
@@ -149,6 +150,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
         };
         const host = Object.freeze({
           ...peers,
+          ...(release.media && { "openwork:media": mediaAccess(pin.name, release.media, current, signal) }),
           ...(release.workspacePermissions && { "openwork:workspace": workspaceHooks({
             memberId, permissions: release.workspacePermissions, current, send,
           }) }),

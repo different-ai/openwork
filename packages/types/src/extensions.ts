@@ -2,6 +2,7 @@ import { z } from "zod"
 import { behaviorLabelKey, modelBehaviorPlan } from "@openwork/types/model-behavior"
 export * from "@openwork/types/model-behavior"
 export type { Channel, OpenChannel } from "./channel-api.js"
+export type { MediaAccess, MediaFailure, MediaLease, MediaResult, MediaSourceKind } from "./media-api.js"
 import { permissionKeySchema } from "@openwork/types/den/permissions"
 
 export const MAX_EXTENSION_BYTES = 1_048_576
@@ -89,6 +90,9 @@ export const extensionManifest = z.strictObject({
   behaviors: plans.optional(),
   behaviorPermissions: behaviorPermissions.optional(),
   workspacePermissions: workspacePermissions.optional(),
+  media: z.partialRecord(z.enum(["microphone", "camera", "screen", "tabAudio", "appAudio"]),
+    z.string().min(1).max(180).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u).refine(s => s === s.trim()))
+    .refine(value => Object.keys(value).length > 0).optional(),
   servicePermissions: servicePermissions.optional(),
   modelRoute: modelRoute.optional(),
   backend: z.strictObject({
@@ -110,7 +114,7 @@ export const extensionRelease = extensionManifest.extend({
   }).optional(),
 }).refine(value => {
   if (!!value.client?.guest !== !!value.workspacePermissions?.includes("workspace.app")) return false
-  if (value.workspacePermissions && !value.client) return false
+  if ((value.workspacePermissions || value.media) && !value.client) return false
   if (value.servicePermissions && (!value.client || value.servicePermissions.some(key => key.split(".")[1] === value.id))) return false
   const published = value.backend?.provides?.functions
   if (published && !published.every(name => {
@@ -179,6 +183,7 @@ export function extensionAssigned(raw: unknown, memberId: string) {
 
 export const extensionSourcePin = extensionPin.extend({
   workspacePermissions: extensionManifest.shape.workspacePermissions,
+  media: extensionManifest.shape.media,
   servicePermissions: extensionManifest.shape.servicePermissions,
   provides: extensionOffers.optional(),
   permissions: extensionManifest.shape.permissions, requiredPermissions: extensionManifest.shape.requiredPermissions,

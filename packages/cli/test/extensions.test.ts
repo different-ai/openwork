@@ -115,6 +115,30 @@ test("the browser viewer typechecks against generated declarations from a separa
   }))
 })
 
+test("media imports require specific reviewed purposes on a member client", async t => {
+  const { dir, root } = fixture()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const client = "ui/client.tsx"
+  const write = (media: unknown, entry: string | null = client) => writeFileSync(join(dir, "openwork.json"),
+    JSON.stringify({ ...metadata, client: entry ?? undefined, media }))
+  writeFileSync(join(dir, client), 'import { request } from "openwork:media"; export const content = { request }')
+  for (const media of [undefined, {}, { microphone: "" }, { screen: "x\ny" }, { all: "Record" }]) {
+    write(media)
+    await assert.rejects(loadExtension(dir))
+  }
+  write({ microphone: "Dictate text" }, null)
+  await assert.rejects(loadExtension(dir))
+  write({ microphone: "Dictate text" })
+  const { release, digest } = await loadExtension(dir)
+  assert.deepEqual(release.media, { microphone: "Dictate text" })
+  assert.match(release.client?.code ?? "", /openwork:media/)
+  write({ microphone: "Dictate text", appAudio: "Transcribe the selected app" })
+  assert.notEqual((await loadExtension(dir)).digest, digest)
+  const cli = harness()
+  assert.equal(await cli.run("extensions", "review", dir), 0)
+  assert.equal(JSON.parse(cli.out.join("\n")).media.appAudio, "Transcribe the selected app")
+})
+
 test("workspace imports require a reviewed client and keep backend permissions separate", async t => {
   const { dir, root } = fixture()
   t.after(() => rmSync(root, { recursive: true, force: true }))

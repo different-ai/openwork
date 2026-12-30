@@ -20,6 +20,10 @@ The rest of this guide covers the existing declarative path. It uses its own sch
 
 See [Extending the composer and launching independent apps](EXTENDING.md) for editable controls, speech bindings, scoped rewrites, layered previews and the [Workbench](../../../examples/modules/workbench/README.md). The independent [Artifact shelf](../../../examples/modules/artifact-shelf/README.md) adds a note store, a create-only agent operation and a guest reader.
 
+## Request a media source
+
+Installed clients can [request one media source](../../../packages/docs/extensions/install.mdx#ask-for-media-access) from a user action. The existing `openworkModules` rollout applies. A reviewed purpose is not a user grant. The prompt belongs to the host, not to replaceable extension content. Verify a native Mac release with two independently audible apps: select one, confirm only its sound reaches the stream, stop from Control Center, then repeat with Cancel and with the extension disabled. Do not authorize broad display capture as a fallback.
+
 ## Offer a floating view
 
 A trusted extension can ask the host to display a component outside the main window. The host chooses whether the surface is available, limits its size and owns the native window. Keep an inline fallback. A surface is a presentation choice, not a background task or a new permission.
