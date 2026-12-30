@@ -254,7 +254,7 @@ export function createAgentTools(env, owner, storage, fetcher = globalThis.fetch
               const skills = await library.listSkills({ query }, context.signal)
               const target = skills.find(skill => skill.capability.startsWith("plugin:") && skill.capability.endsWith(`:${query}`))
               if (!target) throw new Error("Choose a skill you can access in the Library.")
-              skillNames.set(args, target.name)
+              skillNames.set(args, target.title ?? target.name)
             }
             const detail = toolDetail(tool, args, skillNames.get(args))
             return { resources: [tool.name], metadata: { description: detail }, detail }

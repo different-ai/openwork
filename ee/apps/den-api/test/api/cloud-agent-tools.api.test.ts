@@ -159,16 +159,16 @@ test("Cloud saves a private skill, reads it back and publishes edits only for it
   const skillMarkdown = "---\nname: weekly-summary\ndescription: Prepare the weekly summary.\n---\n\nSummarize the week."
   const files = [{ path: "templates/outline.md", text: "Decisions and follow-ups" }]
   const input = { pluginName, skillMarkdown, files }
-  const created = success(await call("create_skill", input), "create_skill")
+  const created = output(await call("create_skill", input), "create_skill")
+  assert.ok(isRecord(created))
+  const pluginId = text(created.pluginId, "created plugin")
+  const skillId = text(created.skillId, "created skill")
   const matches = ok(await internal("POST", path, { action: "list", query: "weekly-summary" }))
-  const confirmation = text(field(created, "text"), "saved skill")
-  const pluginId = /^Plugin ID: (.+)$/m.exec(confirmation)?.[1]
-  const skillId = /^Skill ID: (.+)$/m.exec(confirmation)?.[1]
-  assert.ok(pluginId && skillId)
   const capability = `plugin:${pluginId}:${skillId}`
-  assert.ok(list(field(matches, "skills")).some(skill => skill.capability === capability))
+  const listed = list(field(matches, "skills")).find(skill => skill.capability === capability)
+  assert.ok(listed)
   const lookup = { action: "list", query: skillId }
-  assert.deepEqual(ok(await internal("POST", path, lookup)), matches)
+  assert.deepEqual(ok(await internal("POST", path, lookup)), { skills: [{ ...listed, title: created.name }] })
   assert.deepEqual(ok(await internal("POST", path, lookup, viewerKey)), { skills: [] })
   const read = { action: "get", name: capability }
   assert.equal((await internal("POST", path, read, viewerKey)).status, 404)
@@ -184,7 +184,11 @@ test("Cloud saves a private skill, reads it back and publishes edits only for it
     assert.equal(field(ok(await call("update_skill", edit, key)), "isError"), true, "unauthorized edit")
   }
   assert.deepEqual(ok(await internal("POST", path, read)), original)
-  success(await call("update_skill", edit), "update_skill")
+  const published = output(await call("update_skill", edit), "update_skill")
+  assert.ok(isRecord(published))
+  assert.equal(published.mode, "updated")
+  assert.equal(published.skillId, skillId)
+  assert.equal(published.pluginId, pluginId)
   const edited = ok(await internal("POST", path, read, viewerKey))
   assert.match(text(field(edited, "content"), "edited"), /Add milestones/)
   const file = { ...read, file: files[0]!.path }

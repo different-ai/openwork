@@ -143,7 +143,18 @@ test("skill saves need current membership and one approval even with artifact se
     assert.equal((await bridge.call(actor, { ...input, approval: undefined })).status, 403)
     bridge.memberIsCurrent.mock.mockImplementationOnce(async () => false)
     assert.deepEqual(await bridge.call(actor, input), unsupported)
-    assert.equal((await bridge.call(actor, input)).status, 200)
+    const saved = {
+      schemaVersion: "1", mode: name === "create_skill" ? "created" : "updated",
+      name: "Weekly summary", description: "Summarize notes.", skillId: connectionId, pluginId: createDenTypeId("plugin"), libraryUrl: null,
+    }
+    bridge.dispatch.mock.mockImplementationOnce(async () => ({
+      content: [textPart("Fallback")], structuredContent: { ...saved, unexpected: "private" }, _meta: { unexpected: "private" },
+    }))
+    const result = await bridge.call(actor, input)
+    assert.equal(result.status, 200)
+    assert.ok("text" in result.body)
+    assert.deepEqual(JSON.parse(result.body.text), saved)
+    assert.deepEqual(Object.keys(result.body), ["text"])
   }
   assert.deepEqual(bridge.dispatch.mock.calls.slice(1).map(c => c.arguments.slice(0, 3)), names.map(name => [
     actor, { method: "tools/call", params: { name, arguments: {} } }, [DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE],

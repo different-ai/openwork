@@ -3,6 +3,7 @@ import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { anthropicSafeToolSchema } from "@openwork/agent-rules/models/anthropic-tool-schema"
 import { providerSafeToolSchema, providerSchemaProblems } from "@openwork/agent-rules/models/provider-safe-tool-schema"
 import { mcpAppIdSchema, mcpAppRevisionIdSchema } from "@openwork/types/mcp-app"
+import { skillCreatedPayloadSchema } from "@openwork/types/skill-created-app"
 import { isDraining } from "../drain-state.js"
 import { z } from "zod"
 import { MARKETPLACE_CAPABILITY_PREFIX } from "../mcp/marketplace-capability-name.js"
@@ -240,14 +241,17 @@ export function createCloudAgentTools(deps: Dependencies) {
       const response = await deps.dispatch(actor, { method: "tools/call", params: { name, arguments: wireArgs } }, scopes, artifactCapability, signal)
       if (response === launchUnavailable) return capabilityNotAvailable
       const result = readMcpCall(response)
-      const text = result.content.flatMap(part => part.type === "text" && typeof part.text === "string" ? [part.text] : []).join("\n")
+      const skillSave = name === "create_skill" || name === "update_skill"
+      const text = skillSave && !result.isError
+        ? JSON.stringify(skillCreatedPayloadSchema.parse(result.structuredContent))
+        : result.content.flatMap(part => part.type === "text" && typeof part.text === "string" ? [part.text] : []).join("\n")
       if (name === "search_capabilities") return searchResponse(result, text)
       const meta = appLaunchMetaSchema.safeParse(result._meta)
       return { status: 200, body: {
         text: text.slice(0, maxText),
         ...(text.length > maxText ? { truncated: true } : {}),
         ...(result.isError !== undefined ? { isError: result.isError } : {}),
-        ...(meta.success ? { meta: meta.data } : {}),
+        ...(!skillSave && meta.success ? { meta: meta.data } : {}),
       } } as const
     },
   }

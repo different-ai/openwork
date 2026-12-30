@@ -55,7 +55,7 @@ test("resolves only the exact authorized Library skill ID for an update approval
   const misleading = { ...skill, description: id }
   const lookup = () => call({ action: "list", query: id })
   const handle = createCloudChatSkills({ ...deps, marketplaceSkills: async () => [misleading, target] })
-  assert.deepEqual(await (await handle(actor, lookup())).json(), { skills: [summary(target)] })
+  assert.deepEqual(await (await handle(actor, lookup())).json(), { skills: [{ ...summary(target), title: target.title }] })
   const unavailable = createCloudChatSkills({ ...deps, marketplaceSkills: async () => [misleading] })
   assert.deepEqual(await (await unavailable(actor, lookup())).json(), { skills: [] })
 })

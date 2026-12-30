@@ -50,7 +50,7 @@ async function fixture({ mode = "auto", storage = storageFixture(), payload = ma
       assert.equal(action, "list")
       if (query === "cob_hidden") return Response.json({ skills: [] })
       assert.equal(query, "cob_fixture")
-      return Response.json({ skills: [{ name: "weekly-summary", description: "Weekly notes", capability: "plugin:fixture:cob_fixture" }] })
+      return Response.json({ skills: [{ name: "weekly-summary-abcd1234", title: "Weekly summary", description: "Weekly notes", capability: "plugin:fixture:cob_fixture" }] })
     }
     assert.ok(url.endsWith("/agent/call"))
     assert.equal(init.method, "POST")
@@ -214,10 +214,10 @@ test("skill writes identify the target and file changes, ask once per save and n
     const details = approvals.map(request => request.metadata.description)
     assert.equal(details.length, 4)
     assert.match(details[0], /Create a private skill.*Weekly\\u000asummary.*\n.*1 supporting file/)
-    assert.match(details[1], /weekly-summary.*\n.*everyone with access.*\n.*[Kk]eep/)
+    assert.match(details[1], /Weekly summary.*\n.*everyone with access.*\n.*[Kk]eep/)
     assert.match(details[2], /[Rr]eplace all supporting files/)
     assert.match(details[3], /[Rr]emove all supporting files/)
-    for (const detail of details) assert.doesNotMatch(detail, /cob_fixture|Private supporting text|Read the notes/)
+    for (const detail of details) assert.doesNotMatch(detail, /cob_fixture|abcd1234|Private supporting text|Read the notes/)
   }
   const denied = await fixture({ payload, approve: () => { throw new Error("Denied") } })
   await assert.rejects(denied.registry.run("create_skill", create, context("build")), /Denied/)

@@ -53,11 +53,14 @@ export function createCloudChatSkills(deps: {
       .sort((a, b) => a.name.localeCompare(b.name) || a.capability.localeCompare(b.capability))
     if (input.action === "list") {
       const { query } = input
+      const bySkillId = query && isDenTypeId("configObject", query)
       const exact = skills.find((skill) => skill.capability === query)
-      const matches = query && isDenTypeId("configObject", query)
+      const matches = bySkillId
         ? skills.filter((skill) => skill.capability.startsWith("plugin:") && skill.capability.endsWith(`:${query}`))
         : exact ? [exact] : filterRemoteSkills(skills, query)
-      return reply({ skills: matches.map(({ name, description, capability }) => ({ name, description, capability })) })
+      return reply({ skills: matches.map(({ name, title, description, capability }) => ({
+        name, description, capability, ...(bySkillId ? { title } : {}),
+      })) })
     }
 
     const skill = findSkill(skills, input.name)

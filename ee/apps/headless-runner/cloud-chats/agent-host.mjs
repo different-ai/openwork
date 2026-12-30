@@ -5,7 +5,7 @@ import { callbackHeaders } from "./den-callback.mjs"
 const maxResponseBytes = 512 * 1024
 const unavailable = "Cloud Library is temporarily unavailable."
 const invalid = "Cloud Library returned an invalid response."
-const catalogSchema = z.object({ skills: z.array(librarySkillEntry) })
+const catalogSchema = z.object({ skills: z.array(librarySkillEntry.extend({ title: z.string().optional() })) })
 
 async function boundedJson(response, signal) {
   if (!response.body) throw new Error(invalid)
