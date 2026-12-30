@@ -3117,6 +3117,7 @@ export default {
   "session_management.group_actions": "Group actions",
   "session_management.new_session_in_group": "New session in group",
   "session_management.rename_group": "Rename Group",
+  "session_management.unsent_before_delete": "Send or discard these drafts before deleting.",
   "session_management.delete_group": "Delete Group",
   "session_management.group_name": "Group name",
   "session_management.move_sessions_to": "Move sessions to",

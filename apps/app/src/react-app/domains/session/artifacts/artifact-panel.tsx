@@ -510,7 +510,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
               </PublicPart>
               <PublicPart path="artifacts.panel.status" value={{ missing: target.exists === false, saving, saveFailed: Boolean(retryTextSave) }}>
                 <span className="shrink-0 text-xs text-muted-foreground">
-                  {target.exists === false ? "missing" : retryTextSave ? t("file_actions.save_failed") : isEditingSurface ? (saving ? "Saving\u2026" : "Saved") : ""}
+                  {target.exists === false ? "missing" : retryTextSave ? t("file_actions.save_failed") : isEditingSurface ? (saving ? "Saving\u2026" : "Saved") : readOnly ? "View only" : ""}
                 </span>
                 {failure?.owner !== owner ? retryTextSave : null}
               </PublicPart>

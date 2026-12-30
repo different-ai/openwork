@@ -66,7 +66,7 @@ const assigned = (workspaceId: string) => useSessionManagementStore.getState().g
 
 let root: Root | undefined;
 let container: HTMLElement;
-const calls = { open: mock((..._: string[]) => {}), pane: mock((..._: unknown[]) => {}), archive: mock((..._: unknown[]) => {}), retry: mock(() => {}) };
+const calls = { draft: mock((..._: unknown[]) => {}), open: mock((..._: string[]) => {}), pane: mock((..._: unknown[]) => {}), archive: mock((..._: unknown[]) => {}), retry: mock(() => {}) };
 
 beforeEach(() => {
   localStorage.clear();
@@ -104,7 +104,7 @@ async function openSidebar({ statuses = {}, inventory = folders, history, target
       chatHistoryStatus={history} onRetryChatHistory={calls.retry}
       workspaceSessionGroups={inventory} selectedWorkspaceId="home" selectedSessionId={null} developerMode={false}
       sessionStatusById={statuses} connectingWorkspaceId={null} workspaceConnectionStateById={{}} newTaskDisabled={false}
-      onSelectWorkspace={noop} onOpenSession={calls.open} onCreateTaskInWorkspace={noop} onCreateSplitTaskInWorkspace={noop}
+      onSelectWorkspace={noop} onOpenSession={calls.open} draftScope={scope} onCreateTaskInWorkspace={calls.draft} onCreateSplitTaskInWorkspace={noop}
       onArchiveSession={calls.archive} onOpenRenameWorkspace={noop} onRevealWorkspace={noop} onForgetWorkspace={noop}
       onOpenCreateWorkspace={noop} onOpenExtensions={noop}
       status={{} as Parameters<typeof AppSidebar>[0]["status"]}
@@ -412,4 +412,55 @@ test("Remove from section takes a chat out of that section only", async () => {
   await click(button("Remove from section"));
   expect([chats(section("sales")), chats(section("travel"))]).toEqual([["North quote"], ["Lunch"]]);
   expect(chats(recents())).not.toContain("Lunch");
+});
+
+async function openSectionRemoval() {
+  const trigger = section("sales").querySelector("button")!;
+  await act(async () => { trigger.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+  await click(button("Edit section"));
+  await click(document.querySelector('[data-session-group-actions="sales"] button')!);
+  await click(button("Delete project section"));
+  const alerts = document.querySelectorAll<HTMLElement>('[role="dialog"]');
+  return alerts[alerts.length - 1]!;
+}
+
+test("deleting a section with an unsent draft takes the user back to that draft", async () => {
+  const { saveSessionDraft, clearSessionDraft } = await import("../src/react-app/domains/session/sync/draft-store");
+  const { newSessionDraftSlot } = await import("../src/react-app/domains/session/chat/new-session-destination");
+  const slot = newSessionDraftSlot({ workspaceId: "North", groupId: "sales" });
+  saveSessionDraft(scope, "North", slot, { text: "Unfinished draft", mode: "prompt" });
+  await openSidebar();
+  try {
+    const dialog = await openSectionRemoval();
+    expect(dialog.textContent).toContain("Unfinished draft");
+    expect(dialog.querySelector('[data-destination-group-id]')).toBeNull();
+    await click(button("Unfinished draft, Draft", dialog));
+    expect(calls.draft).toHaveBeenCalledWith("North", "sales");
+    expect(assigned("North")?.["North quote"]).toBe("sales");
+  } finally {
+    await act(async () => { clearSessionDraft(scope, "North", slot); });
+  }
+});
+
+test("section removal responds to drafts in the same workspace while the dialog is open", async () => {
+  const { saveSessionDraft, clearSessionDraft } = await import("../src/react-app/domains/session/sync/draft-store");
+  const { newSessionDraftSlot } = await import("../src/react-app/domains/session/chat/new-session-destination");
+  const slot = newSessionDraftSlot({ workspaceId: "North", groupId: "sales" });
+  saveSessionDraft(scope, "South", slot, { text: "Other workspace", mode: "prompt" });
+  await openSidebar();
+  try {
+    const dialog = await openSectionRemoval();
+    expect(dialog.querySelector("[data-destination-group-id]")).not.toBeNull();
+    await act(async () => { saveSessionDraft(scope, "North", slot, { text: "Keep me", mode: "prompt" }); });
+    expect(dialog.textContent).toContain("Keep me");
+    expect(dialog.querySelector("[data-destination-group-id]")).toBeNull();
+    await act(async () => { clearSessionDraft(scope, "North", slot); });
+    await click(button("Confirm", dialog));
+    expect(assigned("North")?.["North quote"]).toBeUndefined();
+  } finally {
+    await act(async () => {
+      clearSessionDraft(scope, "South", slot);
+      clearSessionDraft(scope, "North", slot);
+    });
+  }
 });

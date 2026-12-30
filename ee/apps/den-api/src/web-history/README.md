@@ -17,3 +17,5 @@ For a stopped source, pass the provider-confirmed Unix stop time in milliseconds
 A completed native v1 upgrade leaves obsolete tables behind. In that case the transfer reads the current v2 tables only. Partial upgrades, pending turns, unreadable files and conflicting source sessions stop inspection. The transfer never follows external file links. Each converted session must fit the 30 MiB request limit. Runtime settings, computer bindings, permissions and provider credentials stay on the source computer.
 
 The test in `test/web-history.test.ts` includes a local workerd round trip. Set `WORKERD_BIN` and `NODE_PATH` using the Cloud chat host setup, then run `node --conditions=development --import tsx --test test/web-history.test.ts` from the Den API directory.
+
+Side chats keep their main chat ID and sidebar ownership. The importer reads only the side link from session metadata and copies the main chat first. Forks and delegated tasks ignore inherited links. If the main chat was deleted, its side chat remains available on its own. Deploy the history reader in the Cloud worker first and repeat inspection before copying a source with links.

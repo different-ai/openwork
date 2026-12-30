@@ -29,6 +29,11 @@ const historyMessage = z.discriminatedUnion("type", [
 export const webHistoryChatSchema = z.strictObject({
   id: cloudChatSessionIdSchema,
   parentID: cloudChatSessionIdSchema.optional(),
+  metadata: z.strictObject({
+    openworkSessionLink: z.strictObject({
+      kind: z.literal("side"), parentID: cloudChatSessionIdSchema, owned: z.literal(true).optional(),
+    }),
+  }).optional(),
   title: z.string().optional(),
   revert: z.strictObject({ messageID: messageId }).optional(),
   outcome: outcome.optional(),

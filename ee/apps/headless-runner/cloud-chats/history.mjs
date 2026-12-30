@@ -70,6 +70,7 @@ async function readBack(host, storage, sessionId) {
   }
   return webHistoryChatSchema.parse({
     id, parentID, title, cost, tokens, time, outcome, revert, messages: data.messages,
+    ...(data.info.metadata?.openworkSessionLink ? { metadata: { openworkSessionLink: data.info.metadata.openworkSessionLink } } : {}),
   })
 }
 
@@ -86,7 +87,10 @@ export async function transferHistory({ owner, host, conversations }, storage, {
   if (!existing) {
     if (marker?.complete || await conversations.reserved(sessionId)) return conflict()
     const { messages, ...fields } = chat
-    if (fields.parentID && !await conversations.find(fields.parentID)) return conflict()
+    const link = fields.metadata?.openworkSessionLink
+    if (link && (fields.parentID || link.parentID === sessionId)) return invalid()
+    const parent = fields.parentID ?? link?.parentID
+    if (parent && !await conversations.find(parent)) return conflict()
     // The private marker precedes the native commit. After an interruption
     // only the exact same owner and content can resume an incomplete import.
     await storage.put(key(sessionId), { digest, complete: false })
