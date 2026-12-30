@@ -9,6 +9,7 @@ import {
 import { z } from "zod";
 import type { PersistentModel } from "@openwork/types/den/remote-sessions";
 import type { DenClient } from "@/app/lib/den";
+import { createExtensionHolds } from "./extension-holds";
 import { servicePeers } from "./extension-services";
 import { workspaceHooks } from "./workspace-hooks";
 
@@ -57,7 +58,7 @@ async function activateBundle(code: string, call: Call, current: Check, signal: 
   }
 }
 
-export function extensionSession(client: Client, organizationId: string, userId: string) {
+export function extensionSession(client: Client, organizationId: string, userId: string, holds = createExtensionHolds()) {
   const pins = new Map<string, ExtensionPin[]>();
   const providers = new Map<string, ExtensionPin[]>();
   const revisions = new Map<string, Map<string, number>>();
@@ -198,7 +199,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
       return { activate, current, call, started: () => started, dispose: () => lifetime.abort() };
     }
 
-    return { organizationId, discover, bind, behavior };
+    return { organizationId, discover, bind, behavior, holds };
   };
 }
 

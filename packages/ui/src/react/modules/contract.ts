@@ -13,7 +13,9 @@ export type ViewState = {
 export type Services = {
   call(operation: string, input?: unknown, signal?: AbortSignal, requestId?: string): Promise<unknown>
 }
+export type ExtensionHold = Readonly<{ signal: AbortSignal; release(): void }>
 export type PageProps = Services & ViewState & {
+  hold?: () => ExtensionHold
   discover(signal?: AbortSignal): Promise<string[]>
   close(): void
   reportRecording(active: boolean): void

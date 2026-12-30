@@ -1,4 +1,3 @@
-import { reportRecordingActivity } from "./recording-activity";
 import type { ClientApp, Decisions, Release } from "@openwork/ui/modules";
 import { appPreferences, readPreferences } from "./composition-preferences";
 
@@ -114,7 +113,6 @@ export function recordingStore(store?: Pick<ReturnType<typeof compositionStore>,
         if (!listeners.size) {
           controller.abort();
           live.clear();
-          reportRecordingActivity(live, false);
           release?.();
           release = undefined;
         }
@@ -126,7 +124,6 @@ export function recordingStore(store?: Pick<ReturnType<typeof compositionStore>,
       if (active) live.add(id);
       else live.delete(id);
       if (wasRecording === (live.size > 0)) return;
-      reportRecordingActivity(live, live.size > 0);
       if (live.size) release = store?.holdRecording();
       else { release?.(); release = undefined; }
       for (const fn of listeners) fn();

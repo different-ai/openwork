@@ -2,6 +2,8 @@ import type { ReactNode } from "react"
 import type { Glyph } from "../contract"
 
 export type Parts = {
+  /** @preserve */
+  "app.session": {}
   "app.layout": {
     section: "workspace" | "settings"
     mobile: boolean

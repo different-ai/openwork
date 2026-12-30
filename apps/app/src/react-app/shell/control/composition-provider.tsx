@@ -10,6 +10,7 @@ import { glyph, SourceButton, SourceContext, SourceProblem, type SourceUI } from
 import { loadReviewedClient } from "@/react-app/kernel/modules/activation";
 import { InstalledBehavior, InstalledBehaviors } from "@/react-app/kernel/modules/installed-behavior";
 import { useLocalUiData } from "@/react-app/kernel/modules/local-ui-data";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { useInstalledExtensions } from "@/react-app/kernel/modules/use-installed-extensions";
 import { compositionStore, recordingStore } from "@/react-app/kernel/modules/composition-store";
 import { CompositionReview, type Draft } from "@/react-app/kernel/modules/composition-review";
@@ -231,6 +232,7 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
       return {
         ...resolved.report.state, services: { [source]: resolved.report.state.services?.[source] ?? [] }, Button: SourceButton,
         ...access(source),
+        ...(lifetime && { hold: () => lifetime.hold(source) }),
         close: () => { if (current() && (!lifetime || lifetime.active(source))) navigate(backToChat); },
         reportRecording: live => {
           if (!current()) return;
@@ -329,7 +331,10 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
     <SourceProblem.Provider value={problem}>
       <InstalledBehavior.Provider value={persistent}>
         <InstalledBehaviors.Provider value={behaviors}>
-          <PublicParts environment={environment} plan={resolved?.parts} recording={recording}>{children}</PublicParts>
+          <PublicParts environment={environment} plan={resolved?.parts} recording={recording}>
+            {children}
+            {ui && <PublicPart key={ui.instance} path="app.session" value={{}}>{null}</PublicPart>}
+          </PublicParts>
         </InstalledBehaviors.Provider>
       </InstalledBehavior.Provider>
     </SourceProblem.Provider>

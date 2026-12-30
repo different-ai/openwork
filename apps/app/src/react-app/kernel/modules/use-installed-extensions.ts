@@ -1,4 +1,4 @@
-import { useRecordingActivity } from "./recording-activity";
+import { useExtensionHolds } from "./extension-holds";
 import { useMemo, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ExtensionPin } from "@openwork/types/extensions";
@@ -24,6 +24,7 @@ type Entry = {
   binding?: ReturnType<ExtensionConnection["bind"]>;
   source?: ClientSource;
   choices?: Approval[];
+  hold(): ReturnType<ExtensionConnection["holds"]["acquire"]>;
   recordings: Map<string, () => void>;
   retries: number;
   nextPoll: number;
@@ -61,6 +62,10 @@ function visit(connection: ExtensionConnection, retired: Set<string>, visible: (
     }) : undefined;
     const entry: Entry = {
       pin, binding, retries: 0, nextPoll: 0, recordings: new Map(),
+      hold() {
+        if (!binding?.current() || !entry.source || entry.source.failed) throw new Error("This extension is unavailable.");
+        return connection.holds.acquire(controller.signal);
+      },
       dispose() {
         controller.abort();
         binding?.dispose();
@@ -129,13 +134,23 @@ function visit(connection: ExtensionConnection, retired: Set<string>, visible: (
     },
     read: () => snapshot,
     preferences,
+    hold(source: string) {
+      const entry = entries.get(source);
+      if (!entry) throw new Error("This extension is unavailable.");
+      return entry.hold();
+    },
     report(source: string, id: string, live: boolean, report: (key: string, value: boolean) => void) {
       const entry = entries.get(source);
       if (!entry?.binding?.current() || !entry.source || entry.source.failed) return;
       const key = source + "/" + id;
-      if (live) entry.recordings.set(key, () => report(key, false));
-      else entry.recordings.delete(key);
-      report(key, live);
+      if (!live) {
+        entry.recordings.get(key)?.();
+        entry.recordings.delete(key);
+      } else if (!entry.recordings.has(key)) {
+        const hold = entry.hold();
+        entry.recordings.set(key, () => { hold.release(); report(key, false); });
+        report(key, true);
+      }
     },
     current: () => !!visible() && snapshot.clients.some(source => !source.failed && entries.get(source.id)?.binding?.current()),
     active: (source: string) => entries.get(source)?.binding?.current() === true,
@@ -162,9 +177,9 @@ export function useInstalledExtensions(connection: ExtensionConnection | undefin
   const cache = useQueryClient();
   const queryKey = useMemo(() => ["den", "installed-extensions", session], [session]);
   const retired = useMemo(() => new Set<string>(), [queryKey]);
-  const recording = useRecordingActivity();
+  const held = useExtensionHolds(connection?.holds);
   const catalog = useQuery<Installations>({
-    refetchIntervalInBackground: recording,
+    refetchIntervalInBackground: held,
     queryKey, enabled: !!connection && !!session, retry: false, gcTime: 0,
     staleTime: ({ state }) => idle(state.data) ? 90_000 : ttl,
     refetchOnWindowFocus: "always",
