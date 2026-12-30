@@ -3656,7 +3656,7 @@ export function createClientV2(
   };
 
   const listCommands = async (options?: RequestOptions): Promise<FieldsResult<V2CommandListItem[]>> => {
-    if (cloudEngine) {
+    if (cloudEngine && externalOperations?.prompt) {
       return localResult(baseUrl, "/api/command", cloudChatCommands.map(({ name, description }) => ({ name, description, source: "command" as const })));
     }
     let commands = await request("GET", "/api/command", undefined, options?.signal);
