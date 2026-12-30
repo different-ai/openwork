@@ -127,7 +127,7 @@ export async function transferWebHistory(input: WebHistoryTransfer): Promise<Web
     }
   } catch (error) {
     if (error instanceof WebHistoryError) throw error
-    fail("invalid_source")
+    return fail("invalid_source")
   } finally {
     for (const db of databases) db.close()
   }
