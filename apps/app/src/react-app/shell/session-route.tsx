@@ -377,6 +377,7 @@ import {
   workspaceSettingsRoute,
 } from "./workspace-routes";
 import { WorkspaceProvider } from "./workspace-provider";
+import { ArtifactWindowHost } from "./artifact-window";
 import { sameOpenTargets, type OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
 import { SettingsSurface } from "./settings-route";
 import { projectModelScope, readWorkspaceDefaultModel, setWorkspaceDefaultModel, useWorkspaceDefaultModel, workspaceModelScope, writeStoredDefaultModel } from "@/react-app/kernel/model-config";
@@ -4516,6 +4517,7 @@ export function SessionRoute() {
     {cloudEngine || projects.active ? cloudFolder.dialog : null}
     <CloudFileRenderer.Provider value={cloudEngine ? CloudFileChip : null}>
     <CloudEngineCatalogContext.Provider value={engineCatalog}>
+    <ArtifactWindowHost>
     <SessionPage
       sandboxTrialNotice={<SandboxTrialNotice />}
       startupComposerRef={startupComposerRef}
@@ -4933,6 +4935,7 @@ export function SessionRoute() {
       extensionsActive={extensionsMainOpen}
       onAccessibleTargetsChange={updatePaletteAccessibleTargets}
     />
+    </ArtifactWindowHost>
     </CloudEngineCatalogContext.Provider>
     </CloudFileRenderer.Provider>
     </ComputerAccessBridge>

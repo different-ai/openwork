@@ -87,6 +87,8 @@ function workspaceDetails(release: ExtensionSourcePin | ExtensionRelease) {
   const keys = release.workspacePermissions
   const { provides, servicePermissions } = services(release)
   return [
+    ...Object.entries(release.systemPermissions ?? {}).map(([source, purpose]) => `May guide Mac permission setup for ${source} (no control grant)  ${purpose}`),
+    ...Object.entries(release.media ?? {}).map(([source, purpose]) => `May request ${source} with user consent  ${purpose}`),
     ...(servicePermissions?.map(key => "Uses  " + key) ?? []),
     ...(servicePermissions?.some(key => key.startsWith("channel.") && key.endsWith(".control"))
       ? ["Control allows the extension to send live input as the signed-in member."] : []),
@@ -133,7 +135,7 @@ async function inspect(context: Context, mode: "build" | "review") {
     : client ? "Native client code runs with full page privileges in signed-in sessions." : "Backend only."
   const report = {
     id, name, version, permissions, requiredPermissions, digest, output, review, trust, variants: release.variants,
-    workspacePermissions: release.workspacePermissions, ...services(release),
+    workspacePermissions: release.workspacePermissions, media: release.media, systemPermissions: release.systemPermissions, ...services(release),
     behaviors: release.behaviors, behaviorPermissions: release.behaviorPermissions, modelRoute: release.modelRoute,
     guest: client?.guest && { abi: client.guest.abi, sha256: client.guest.sha256, bytes: Buffer.byteLength(client.guest.code) },
     client: client && { abi: client.abi, sha256: client.sha256, bytes: Buffer.byteLength(client.code) },
@@ -285,7 +287,7 @@ const activation = "Members also need the openworkModules feature grant and requ
 function privileges(release: ExtensionSourcePin | ExtensionRelease) {
   const { permissions, requiredPermissions } = release
   return {
-    details: { permissions, requiredPermissions, workspacePermissions: release.workspacePermissions, ...services(release), client: Boolean(release.client), activation },
+    details: { permissions, requiredPermissions, workspacePermissions: release.workspacePermissions, media: release.media, systemPermissions: release.systemPermissions, ...services(release), client: Boolean(release.client), activation },
     lines: [
       ...(release.client ? ["Trusted native client with full page privileges."] : []),
       ...workspaceDetails(release),

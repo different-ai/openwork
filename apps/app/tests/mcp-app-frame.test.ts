@@ -1,7 +1,6 @@
 import { afterAll, describe, expect, jest, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { act, createElement } from "react"
-import { createRoot } from "react-dom/client"
 import { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js"
@@ -26,6 +25,7 @@ import { markCloudCredentialRefreshed } from "../src/react-app/domains/connectio
 
 // happy-dom 21 loads no iframe page by default, so frames would have no window to talk to.
 GlobalRegistrator.register({ url: "https://web.example/", settings: { enableIframePageLoading: true } })
+const { createRoot } = await import("react-dom/client")
 const originalObserver = globalThis.IntersectionObserver
 class VisibleFrameObserver {
   constructor(private readonly report: (entries: Pick<IntersectionObserverEntry, "target" | "isIntersecting">[]) => void) {}
