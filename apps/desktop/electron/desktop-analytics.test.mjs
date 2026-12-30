@@ -264,6 +264,113 @@ test("PostHog batch confirmation does not confuse transport success with an unex
   assert.equal(await check(Response.json({ status: "Ok" }, { status: 503 })), false);
 });
 
+test("a returning launch reports its full startup duration without treating slow work as a timeout", (t) => {
+  const f = fixture(t);
+  const analytics = f.launch({ summarizeStartup: () => ({ startup_duration_ms: 68_000, last_completed_phase: "runtime.start" }) });
+  f.start(analytics);
+  analytics.enqueue("startup_ready", { run_number: 2, os: "windows", official_build: true });
+  const [, summary, ready] = f.state().events;
+  assert.equal(summary.properties.startup_type, "returning");
+  assert.equal(summary.properties.official_build, true);
+  assert.equal(ready.properties.startup_duration_ms, 68_000);
+  assert.equal(ready.properties.last_completed_phase, "runtime.start");
+  assert.equal(ready.properties.failure_code, undefined);
+});
+
+test("links a native v1 deadline, open work and the first retry without collecting error text", async (t) => {
+  const { createStartupLog, startupPhase } = await import("./startup-log.mjs");
+  const f = fixture(t);
+  let clock = 0;
+  const log = createStartupLog({ directory: f.directory, now: () => clock });
+  t.after(() => log.close());
+  const analytics = f.launch({ summarizeStartup: log.summarize });
+  const resolve = startupPhase("engine.v1.resolve");
+  const window = startupPhase("window.show");
+  clock = 200;
+  resolve();
+  const serve = startupPhase("engine.v1.serve");
+  clock = 75_205;
+  serve(true);
+  analytics.runtimeSettled("failed", Object.assign(new Error("private stdout"), {
+    code: "ENGINE_START_TIMEOUT", configuredTimeoutMs: 60_000, effectiveTimeoutMs: 75_000, engineWaitMs: 75_005,
+    path: "/private/home",
+  }));
+  assert.equal(existsSync(f.file), false);
+  f.start(analytics);
+  analytics.enqueue("startup_failed", { failure_reason: "engine_start_failed", run_number: 1, os: "windows" });
+  window();
+  analytics.runtimeSettled("ready");
+  analytics.runtimeSettled("failed");
+  analytics.enqueue("startup_retry_outcome", { arbitrary: "private" });
+  const [, summary, failure, retry] = f.state().events;
+  assert.equal(summary.event, "startup_phase_summary");
+  assert.equal(summary.properties.failed_phase, "engine.v1.serve");
+  assert.equal(summary.properties["phase_open_ms.window.show"], 75_205);
+  assert.equal(summary.properties["phase_ms.engine.v1.serve"], 75_005);
+  assert.equal(failure.event, "startup_failed");
+  assert.equal(failure.properties.startup_duration_ms, 75_205);
+  assert.equal(failure.properties.last_completed_phase, "engine.v1.resolve");
+  for (const item of [summary, failure]) {
+    const expected = {
+      launch_id: analytics.launchId, startup_type: "first", os: "windows", run_number: 1,
+      engine_version: "v1",
+      failure_code: "ENGINE_START_TIMEOUT", configured_timeout_ms: 60_000, effective_timeout_ms: 75_000, engine_wait_ms: 75_005,
+    };
+    for (const [name, value] of Object.entries(expected)) assert.equal(item.properties[name], value, name);
+  }
+  assert.equal(retry.event, "startup_retry_outcome");
+  assert.equal(retry.properties.launch_id, analytics.launchId);
+  assert.equal(retry.properties.retry_outcome, "runtime_ready");
+  assert.equal(retry.properties.original_failure_code, "ENGINE_START_TIMEOUT");
+  assert.equal(f.state().events.length, 4);
+  assert.doesNotMatch(JSON.stringify(f.state()), /private/);
+});
+
+test("keeps health deadlines distinct, rejects invalid measurements and clears retry state on opt-out", (t) => {
+  const f = fixture(t);
+  const analytics = f.launch({ summarizeStartup: () => ({ last_completed_phase: "/private" }) });
+  f.start(analytics);
+  analytics.runtimeSettled("failed", { code: "ENGINE_HEALTH_TIMEOUT", engineWaitMs: -1, configuredTimeoutMs: "private" });
+  analytics.enqueue("startup_failed", { failure_reason: "engine_start_failed" });
+  const failure = f.state().events.at(-1).properties;
+  assert.equal(failure.engine_version, "v2");
+  assert.equal(failure.failure_code, "ENGINE_HEALTH_TIMEOUT");
+  assert.equal(failure.engine_wait_ms, undefined);
+  assert.equal(failure.configured_timeout_ms, undefined);
+  assert.doesNotMatch(JSON.stringify(f.state()), /private/);
+  analytics.configure(null, "");
+  f.start(analytics);
+  analytics.runtimeSettled("ready");
+  assert.deepEqual(f.state().events.map(({ event }) => event), ["desktop_launch_started"]);
+});
+
+test("a failed retry is separate from the original launch failure", (t) => {
+  const f = fixture(t);
+  const analytics = f.launch({ summarizeStartup: () => ({}) });
+  f.start(analytics);
+  analytics.runtimeSettled("failed", new AggregateError([{ code: "ENGINE_START_TIMEOUT" }, new Error("private cleanup")]));
+  analytics.enqueue("startup_failed", { failure_reason: "engine_start_failed" });
+  analytics.runtimeSettled("failed", { code: "ENOENT" });
+  analytics.runtimeSettled("ready");
+  const retry = f.state().events.at(-1);
+  assert.equal(retry.event, "startup_retry_outcome");
+  assert.equal(retry.properties.retry_outcome, "runtime_failed");
+  assert.equal(retry.properties.original_failure_code, "ENGINE_START_TIMEOUT");
+  assert.equal(retry.properties.failure_code, undefined);
+  assert.equal(f.state().events.length, 4);
+});
+
+test("other startup errors never imply a timeout or a retry", (t) => {
+  const f = fixture(t);
+  const analytics = f.launch({ summarizeStartup: () => ({}) });
+  f.start(analytics);
+  analytics.runtimeSettled("failed", { code: "ENOENT", message: "ENGINE_START_TIMEOUT" });
+  analytics.enqueue("startup_failed", { failure_reason: "engine_start_failed", failure_code: "ENGINE_START_TIMEOUT", engine_version: "v1" });
+  analytics.runtimeSettled("ready");
+  assert.equal(f.state().events.at(-1).event, "startup_failed");
+  assert.doesNotMatch(JSON.stringify(f.state()), /ENOENT|failure_code|engine_version|TIMEOUT/);
+});
+
 test("queues one allowlisted phase summary even when startup settles before consent confirmation", (t) => {
   const f = fixture(t);
   const analytics = f.launch({ summarizeStartup: () => ({

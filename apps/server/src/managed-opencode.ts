@@ -286,6 +286,9 @@ async function startManagedOpencodeServer(
         }
         fail(Object.assign(new Error(`Timeout waiting for OpenCode server after ${budgetMs}ms\n${output()}`), {
           code: "ENGINE_START_TIMEOUT",
+          configuredTimeoutMs: minimumMs,
+          effectiveTimeoutMs: budgetMs,
+          engineWaitMs: Math.round(performance.now() - startedAt),
         }));
       };
       let timeout = setTimeout(checkDeadline, budgetMs);

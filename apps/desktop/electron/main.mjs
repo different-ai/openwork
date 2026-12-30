@@ -2077,6 +2077,7 @@ async function bootRuntimeForSelectedWorkspace(attempt) {
 function startRuntimeBootstrap() {
   const attempt = { failureReason: "workspace_bootstrap_failed" };
   runtimeBootstrapPromise = withStartupPhase("runtime.start", () => bootRuntimeForSelectedWorkspace(attempt)).catch(async (error) => {
+    desktopAnalytics?.runtimeSettled("failed", attempt.failureReason === "engine_start_failed" ? error : undefined);
     // Startup diagnostics only carry "engine_failed"; Sentry gets the real
     // error, with the member's workspace folders redacted.
     const list = await workspaceStore.readWorkspaceState().catch(() => null);
@@ -2098,6 +2099,7 @@ function startRuntimeBootstrap() {
 function recordStartupEngineSettled(result) {
   // Cosmetic Shell work never precedes the initial runtime readiness attempt.
   if (result?.ok !== false) resolveShortcutRuntimeReady();
+  if (result?.ok && !result.skipped) desktopAnalytics?.runtimeSettled("ready");
   if (startupTimings.engineSettledAt !== null) return;
   startupTimings.engineSettledAt = Date.now();
   startupTimings.engine = result?.ok === false ? "failed" : result?.skipped ? "skipped" : "ready";

@@ -48,8 +48,12 @@ test("both engines ignore a tiny env value, but honor explicit deadlines on nois
     process.env.OPENWORK_ENGINE_SPAWN_TIMEOUT_MS = "120000";
     await expect(createManagedOpencodeServer({ bin, cwd, timeoutMs: 250 })).rejects.toMatchObject({
       code: "ENGINE_START_TIMEOUT", message: expect.stringContaining("after 250ms"),
+      configuredTimeoutMs: 250, effectiveTimeoutMs: 250, engineWaitMs: expect.any(Number),
     });
-    await expect(createManagedOpencodeV2Server({ bin, rootDir, bootTimeoutMs: 250 })).rejects.toThrow("Timed out waiting 250ms");
+    await expect(createManagedOpencodeV2Server({ bin, rootDir, bootTimeoutMs: 250 })).rejects.toMatchObject({
+      code: "ENGINE_HEALTH_TIMEOUT", message: expect.stringContaining("Timed out waiting 250ms"),
+      configuredTimeoutMs: 250, effectiveTimeoutMs: 250, engineWaitMs: expect.any(Number),
+    });
     process.env.OPENWORK_ENGINE_SPAWN_TIMEOUT_MS = "1";
     const v1 = await createManagedOpencodeServer({ bin, cwd });
     try {
