@@ -26,7 +26,7 @@ const MAX_READ_COLUMNS = 60;
 const MAX_READ_CELL_CHARS = 200;
 const READABLE_EXTENSIONS = new Set([".xlsx", ".xlsm"]);
 
-const SPREADSHEET_INSTRUCTIONS = `## Spreadsheets and Excel workbooks
+export const SPREADSHEET_INSTRUCTIONS = `## Spreadsheets and Excel workbooks
 - .xlsx files are binary: never open them with the read tool or cat. Call spreadsheet_inspect (sheets, used ranges, sizes, header rows) and then spreadsheet_read (any sheet, A1 range, or page of rows; pass formulas: true to see formulas instead of values) to work with a workbook. Attached workbooks arrive as a preview that names their workspace path; use these tools for every sheet, range, and row beyond the preview.
 - Create or replace .xlsx deliverables with spreadsheet_write: one or more sheets of rows where numbers stay numeric, booleans stay booleans, strings are always text (even when they start with "="), a formula is written only when you pass { formula: "SUM(B2:B9)" }, and the first row is a bold frozen header unless header: false. Formulas that fetch remote data or run programs (WEBSERVICE, RTD, IMPORT*, IMAGE, DDE references) are refused. It replaces the whole file, so include every sheet you want to keep, and pass overwrite: true only when the user expects that file to change. The destination folder must already exist; create it first (bash mkdir -p) when it does not.
 - Use .csv (write tool) for one flat table; use .xlsx for several sheets, formulas, or when the user asks for Excel. Prefer these tools over python/openpyxl/npx scripts for .xlsx; shell out only for charts, cell styling, pivot tables, or legacy .xls, and say so.`;
@@ -210,96 +210,111 @@ const writeArgsSchema = z.object({
   overwrite: z.boolean().optional().describe("Replace an existing file at path. Without it, writing over an existing workbook fails so user files are never clobbered by accident."),
 });
 
+type SpreadsheetToolDefinition = {
+  description: string;
+  schema: z.ZodObject<z.ZodRawShape>;
+  execute(rawArgs: unknown, context?: unknown): Promise<string>;
+};
+
+export function createSpreadsheetTools(factoryContext: RuntimeContext = {}): Record<"spreadsheet_inspect" | "spreadsheet_read" | "spreadsheet_write", SpreadsheetToolDefinition> {
+  return {
+    spreadsheet_inspect: {
+      description: "Inspect an Excel workbook (.xlsx/.xlsm) in the workspace: every sheet with its used range, row and column counts, formula count, merged ranges, number formats, and header row. Call this before spreadsheet_read to pick the right sheet and rows.",
+      schema: inspectArgsSchema,
+      async execute(rawArgs: unknown, context?: unknown) {
+        const args = inspectArgsSchema.parse(rawArgs);
+        const root = workspaceRoot(factoryContext, context);
+        const { file, bytes } = await readWorkbookFile(root, args.path);
+        const workbook = await openXlsxWorkbook(bytes);
+        const sheets = await Promise.all(workbook.sheets.map(async (info) => {
+          try {
+            return sheetFacts(await workbook.readSheet(info));
+          } catch (cause) {
+            return { position: info.position, name: info.name, hidden: info.hidden, error: cause instanceof Error ? cause.message : String(cause) };
+          }
+        }));
+        return JSON.stringify({
+          ok: true,
+          path: file.relativePath,
+          bytes: bytes.byteLength,
+          sha256: sha256(bytes),
+          dateSystem: workbook.date1904 ? "1904" : "1900",
+          sharedStrings: workbook.sharedStringCount,
+          ...(workbook.omittedSheets ? { omittedSheets: workbook.omittedSheets } : {}),
+          sheets,
+          next: `spreadsheet_read({ path: ${JSON.stringify(file.relativePath)}, sheet: <name>, startRow: 1, maxRows: ${DEFAULT_READ_ROWS} })`,
+        }, null, 2);
+      },
+    },
+    spreadsheet_read: {
+      description: "Read rows from one sheet of an Excel workbook (.xlsx/.xlsm) as a Markdown grid with real row numbers and column letters. Supports a sheet name or position, an A1 range, paging with startRow/maxRows, and formulas: true to see formulas instead of values.",
+      schema: readArgsSchema,
+      async execute(rawArgs: unknown, context?: unknown) {
+        const args = readArgsSchema.parse(rawArgs);
+        const root = workspaceRoot(factoryContext, context);
+        const { file, bytes } = await readWorkbookFile(root, args.path);
+        const workbook = await openXlsxWorkbook(bytes);
+        const sheet = await workbook.readSheet(findSheet(workbook, args.sheet));
+        const maxRows = args.maxRows ?? DEFAULT_READ_ROWS;
+        const table = renderSheetTable(sheet, {
+          startRow: args.startRow,
+          maxRows,
+          maxColumns: MAX_READ_COLUMNS,
+          maxCellChars: MAX_READ_CELL_CHARS,
+          formulas: args.formulas,
+          range: args.range,
+        });
+        const lines = [
+          `path: ${file.relativePath}`,
+          sheetSummaryLine(sheet, workbook.sheets.length),
+          `showing: ${table.renderedRows} non-empty row${table.renderedRows === 1 ? "" : "s"}${args.startRow ? ` from row ${args.startRow}` : ""}${args.range ? ` within ${args.range}` : ""}; ${args.formulas ? "formulas" : "values (pass formulas: true for formulas)"}`,
+          table.text,
+        ];
+        if (table.truncatedColumns > 0) lines.push(`more_columns: ${table.truncatedColumns} not shown; pass a range such as ${columnLetters(MAX_READ_COLUMNS + 1)}1:${columnLetters(sheet.lastColumn)}${sheet.lastRow} to read them.`);
+        if (table.nextStartRow !== null) lines.push(`next: spreadsheet_read({ path: ${JSON.stringify(file.relativePath)}, sheet: ${JSON.stringify(sheet.info.name)}, startRow: ${table.nextStartRow}, maxRows: ${maxRows} })`);
+        if (sheet.omittedCells > 0) lines.push(`omitted_cells: ${sheet.omittedCells} beyond the per-sheet parse limit.`);
+        if (!args.formulas && sheet.formulaCount > 0) {
+          const formulas = formulaSummary(sheet, 8);
+          lines.push(`formulas: ${formulas.join("; ")}${sheet.formulaCount > formulas.length ? `; … ${sheet.formulaCount - formulas.length} more (pass formulas: true)` : ""}`);
+        }
+        return boundedText(lines.join("\n"));
+      },
+    },
+    spreadsheet_write: {
+      description: `Create or replace an Excel workbook (.xlsx) in the workspace from rows of values: one or more sheets, numeric cells, booleans, text (strings are never treated as formulas), formulas passed as { formula: "SUM(B2:B9)" }, a bold frozen header row, and auto-sized columns. Writes the whole file, so include every sheet to keep; requires overwrite: true to replace an existing file. Up to ${XLSX_WRITE_MAX_CELLS} cells.`,
+      schema: writeArgsSchema,
+      async execute(rawArgs: unknown, context?: unknown) {
+        const args = writeArgsSchema.parse(rawArgs);
+        const root = workspaceRoot(factoryContext, context);
+        const file = resolveWorkspacePath(root, args.path);
+        if (extname(file.absolutePath).toLowerCase() !== ".xlsx") throw new Error(`spreadsheet_write only creates .xlsx workbooks; ${JSON.stringify(file.relativePath)} has a different extension.`);
+        const result = await writeXlsxWorkbook(args.sheets);
+        const { replaced } = await writeWorkbookFile(root, file, result.bytes, args.overwrite ?? false);
+        return JSON.stringify({
+          ok: true,
+          path: file.relativePath,
+          replaced,
+          bytes: result.bytes.byteLength,
+          sha256: sha256(result.bytes),
+          sheets: result.sheets,
+          note: `Mention ${file.relativePath} in your reply so the user can open it from the artifact panel.`,
+        }, null, 2);
+      },
+    },
+  };
+}
+
 export const OpenWorkSpreadsheets = async (factoryInput?: unknown) => {
   const factoryContext = normalizeOpenCodeContext(factoryInput);
+  const tools = createSpreadsheetTools(factoryContext);
   return {
     "experimental.chat.system.transform": async (_input: unknown, output: { system: string[] }) => {
       appendAgentInstructions(output.system, createInstructionSection("spreadsheets", SPREADSHEET_INSTRUCTIONS));
     },
-    tool: {
-      spreadsheet_inspect: {
-        description: "Inspect an Excel workbook (.xlsx/.xlsm) in the workspace: every sheet with its used range, row and column counts, formula count, merged ranges, number formats, and header row. Call this before spreadsheet_read to pick the right sheet and rows.",
-        args: inspectArgsSchema.shape,
-        async execute(rawArgs: unknown, context?: unknown) {
-          const args = inspectArgsSchema.parse(rawArgs);
-          const root = workspaceRoot(factoryContext, context);
-          const { file, bytes } = await readWorkbookFile(root, args.path);
-          const workbook = await openXlsxWorkbook(bytes);
-          const sheets = await Promise.all(workbook.sheets.map(async (info) => {
-            try {
-              return sheetFacts(await workbook.readSheet(info));
-            } catch (cause) {
-              return { position: info.position, name: info.name, hidden: info.hidden, error: cause instanceof Error ? cause.message : String(cause) };
-            }
-          }));
-          return JSON.stringify({
-            ok: true,
-            path: file.relativePath,
-            bytes: bytes.byteLength,
-            sha256: sha256(bytes),
-            dateSystem: workbook.date1904 ? "1904" : "1900",
-            sharedStrings: workbook.sharedStringCount,
-            ...(workbook.omittedSheets ? { omittedSheets: workbook.omittedSheets } : {}),
-            sheets,
-            next: `spreadsheet_read({ path: ${JSON.stringify(file.relativePath)}, sheet: <name>, startRow: 1, maxRows: ${DEFAULT_READ_ROWS} })`,
-          }, null, 2);
-        },
-      },
-      spreadsheet_read: {
-        description: "Read rows from one sheet of an Excel workbook (.xlsx/.xlsm) as a Markdown grid with real row numbers and column letters. Supports a sheet name or position, an A1 range, paging with startRow/maxRows, and formulas: true to see formulas instead of values.",
-        args: readArgsSchema.shape,
-        async execute(rawArgs: unknown, context?: unknown) {
-          const args = readArgsSchema.parse(rawArgs);
-          const root = workspaceRoot(factoryContext, context);
-          const { file, bytes } = await readWorkbookFile(root, args.path);
-          const workbook = await openXlsxWorkbook(bytes);
-          const sheet = await workbook.readSheet(findSheet(workbook, args.sheet));
-          const maxRows = args.maxRows ?? DEFAULT_READ_ROWS;
-          const table = renderSheetTable(sheet, {
-            startRow: args.startRow,
-            maxRows,
-            maxColumns: MAX_READ_COLUMNS,
-            maxCellChars: MAX_READ_CELL_CHARS,
-            formulas: args.formulas,
-            range: args.range,
-          });
-          const lines = [
-            `path: ${file.relativePath}`,
-            sheetSummaryLine(sheet, workbook.sheets.length),
-            `showing: ${table.renderedRows} non-empty row${table.renderedRows === 1 ? "" : "s"}${args.startRow ? ` from row ${args.startRow}` : ""}${args.range ? ` within ${args.range}` : ""}; ${args.formulas ? "formulas" : "values (pass formulas: true for formulas)"}`,
-            table.text,
-          ];
-          if (table.truncatedColumns > 0) lines.push(`more_columns: ${table.truncatedColumns} not shown; pass a range such as ${columnLetters(MAX_READ_COLUMNS + 1)}1:${columnLetters(sheet.lastColumn)}${sheet.lastRow} to read them.`);
-          if (table.nextStartRow !== null) lines.push(`next: spreadsheet_read({ path: ${JSON.stringify(file.relativePath)}, sheet: ${JSON.stringify(sheet.info.name)}, startRow: ${table.nextStartRow}, maxRows: ${maxRows} })`);
-          if (sheet.omittedCells > 0) lines.push(`omitted_cells: ${sheet.omittedCells} beyond the per-sheet parse limit.`);
-          if (!args.formulas && sheet.formulaCount > 0) {
-            const formulas = formulaSummary(sheet, 8);
-            lines.push(`formulas: ${formulas.join("; ")}${sheet.formulaCount > formulas.length ? `; … ${sheet.formulaCount - formulas.length} more (pass formulas: true)` : ""}`);
-          }
-          return boundedText(lines.join("\n"));
-        },
-      },
-      spreadsheet_write: {
-        description: `Create or replace an Excel workbook (.xlsx) in the workspace from rows of values: one or more sheets, numeric cells, booleans, text (strings are never treated as formulas), formulas passed as { formula: "SUM(B2:B9)" }, a bold frozen header row, and auto-sized columns. Writes the whole file, so include every sheet to keep; requires overwrite: true to replace an existing file. Up to ${XLSX_WRITE_MAX_CELLS} cells.`,
-        args: writeArgsSchema.shape,
-        async execute(rawArgs: unknown, context?: unknown) {
-          const args = writeArgsSchema.parse(rawArgs);
-          const root = workspaceRoot(factoryContext, context);
-          const file = resolveWorkspacePath(root, args.path);
-          if (extname(file.absolutePath).toLowerCase() !== ".xlsx") throw new Error(`spreadsheet_write only creates .xlsx workbooks; ${JSON.stringify(file.relativePath)} has a different extension.`);
-          const result = await writeXlsxWorkbook(args.sheets);
-          const { replaced } = await writeWorkbookFile(root, file, result.bytes, args.overwrite ?? false);
-          return JSON.stringify({
-            ok: true,
-            path: file.relativePath,
-            replaced,
-            bytes: result.bytes.byteLength,
-            sha256: sha256(result.bytes),
-            sheets: result.sheets,
-            note: `Mention ${file.relativePath} in your reply so the user can open it from the artifact panel.`,
-          }, null, 2);
-        },
-      },
-    },
+    tool: Object.fromEntries(Object.entries(tools).map(([name, def]) => [name, {
+      description: def.description,
+      args: def.schema.shape,
+      execute: def.execute,
+    }])),
   };
 };
