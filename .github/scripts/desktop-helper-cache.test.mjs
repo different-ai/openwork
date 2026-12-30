@@ -38,7 +38,7 @@ test("packaging preflight fixture", () => {
   writeFileSync(join(native, "Package.swift"), "// fixture package");
   const computerSource = join(native, "Sources/ComputerUse/main.swift");
   writeFileSync(computerSource, "// fixture computer use");
-  for (const name of ["main.swift", "audio-input.swift", "transcript.swift", "speech-analyzer.swift"]) {
+  for (const name of ["main.swift", "audio-input.swift", "transcript.swift", "speech-analyzer.swift", "application-audio.swift"]) {
     writeFileSync(join(dictation, name), "// fixture dictation");
   }
   const preload = join(root, "platform.cjs");
@@ -95,6 +95,8 @@ test("desktop helper reuse builds cold, skips warm and rebuilds changed or missi
     writeFileSync(computerSource, "// changed computer use");
     assert.deepEqual(run(), ["swift"]);
     writeFileSync(join(dictation, "audio-input.swift"), "// changed audio input");
+    assert.deepEqual(run(), ["swiftc"]);
+    writeFileSync(join(dictation, "application-audio.swift"), "// changed application audio");
     assert.deepEqual(run(), ["swiftc"]);
     rmSync(join(root, "apps/desktop/resources/helpers/OpenWork Computer Use.app/Contents/MacOS/ComputerUse"));
     rmSync(join(root, "apps/desktop/resources/helpers/openwork-dictation"));
