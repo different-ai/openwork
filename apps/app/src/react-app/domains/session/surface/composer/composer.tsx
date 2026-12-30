@@ -1963,6 +1963,13 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
           <div className={`px-4 pt-3 pb-2${props.answeringQuestion || props.questionPlaceholder ? "" : moduleSlots.toneClass}`}>
             {view ? <ComposerView view={view} editorRef={editorRef} text={props.draft} dictation={dictation}
               onChange={handleEditorChange} onSubmit={handleEditorSubmit} disabled={sendPreparing} label={t("composer.run_task")} /> : <>
+            {engineCatalog && (mentionSearchActive || props.attachments.length > 0) ? (
+              <div role="status" className="mb-1 text-xs text-muted-foreground">
+                {mentionSearchActive
+                  ? "Search this chat for earlier attachments. Attach other files from your device."
+                  : "Files are attached to this chat. The selected computer does not receive a copy."}
+              </div>
+            ) : null}
             <LexicalPromptEditor
               ref={editorRef}
               value={props.draft}

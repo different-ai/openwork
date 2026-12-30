@@ -106,6 +106,7 @@ test("the Cloud chat file pane runs a page from a computer with its own styleshe
   expect(frame?.getAttribute("srcdoc")).not.toContain('href="style.css')
   expect(frame?.getAttribute("srcdoc")).toContain("https://example.com/font.css")
   expect(view.host.querySelector('section[data-cloud-file-pane="site/index.html"]')?.getAttribute("aria-label")).toBe("Preview of index.html")
+  expect(view.host.textContent).toContain("View only")
   expect(view.buttons()).toEqual(["Preview", "Code", "Reload file", "Artifact actions", "Close artifact"])
   await act(async () => view.host.querySelector<HTMLButtonElement>('[aria-label="Close artifact"]')?.click())
   expect(view.closed()).toBe(1)
