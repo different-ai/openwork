@@ -37,6 +37,9 @@ await createClient({
     { name: "@hey-api/client-fetch", exportFromIndex: false, baseUrl: "https://api.openworklabs.com" },
   ],
 });
+// Use the same public author declarations as "openwork extensions sdk".
+await writeFile(join(output, "model-behavior-api.ts"),
+  await readFile(join(repoDir, "packages/types/src/model-behavior-api.ts"), "utf8"));
 const generatedFiles = await files(output);
 for (const file of generatedFiles) {
   const path = join(output, file);

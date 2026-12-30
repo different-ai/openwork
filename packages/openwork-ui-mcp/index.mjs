@@ -248,6 +248,7 @@ server.tool(
     const result = await bridgeRequest("/execute", {
       method: "POST",
       body: { actionId, args: args ?? {} },
+      timeoutMs: actionId.startsWith("module.") ? 57_000 : BRIDGE_TIMEOUT_MS,
     });
     if (!result.ok && result.error) {
       return { content: [{ type: "text", text: `Error executing ${actionId}: ${result.error}` }], isError: true };
@@ -290,6 +291,7 @@ server.tool(
     const result = await bridgeRequest("/command", {
       method: "POST",
       body: { id, args: args ?? {}, expectedRevision, actor },
+      timeoutMs: id.startsWith("module.") ? 57_000 : BRIDGE_TIMEOUT_MS,
     });
     if (!result.ok && result.error) {
       return { content: [{ type: "text", text: `Error executing ${id}: ${result.error}` }], isError: true };

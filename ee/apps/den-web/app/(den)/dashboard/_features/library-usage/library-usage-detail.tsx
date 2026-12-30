@@ -6,6 +6,7 @@ import { PersonLead } from "../computers/computer-parts";
 import Link from "next/link";
 import { ArrowLeft, FileText, Package, Plug, User, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { PublicPart } from "@openwork/ui/modules";
 import { DenButton } from "../../../_components/ui/button";
 import { DenNotice } from "../../../_components/ui/notice";
 import { DenSkeleton } from "../../../_components/ui/skeleton";
@@ -80,7 +81,9 @@ export function UsageLanes({ row, now, tracksFailures, people }: {
 }
 
 export function UsageRowsLoading({ label, rows = 3 }: { label: string; rows?: number }) {
-  return <div role="status" aria-label={label}><RowListSkeleton rows={rows} /></div>;
+  return <PublicPart path="dashboard.usage.library.loading" value={{}}>
+    <div role="status" aria-label={label}><RowListSkeleton rows={rows} /></div>
+  </PublicPart>;
 }
 
 export function libraryItemHref(kind: LibraryUsageKind, row: Pick<LibraryUsageRow, "id" | "pluginId">, orgSlug: string | null | undefined) {
@@ -92,9 +95,11 @@ export function libraryItemHref(kind: LibraryUsageKind, row: Pick<LibraryUsageRo
 function DetailHeading({ backHref, backLabel, title, action, testId }: { backHref: string; backLabel: string; title: string; action?: ReactNode; testId: string }) {
   return <div className="flex flex-wrap items-center justify-between gap-3" data-testid={testId}>
     <div className="flex min-w-0 items-center gap-2">
-      <Link href={backHref} aria-label={backLabel} title={backLabel} className="rounded-lg p-2 text-[var(--dls-text-secondary)] outline-none hover:bg-[var(--dls-hover)] hover:text-[var(--dls-text-primary)] focus-visible:ring-2 focus-visible:ring-gray-300">
-        <ArrowLeft className="h-4 w-4" aria-hidden />
-      </Link>
+      <PublicPart path="dashboard.usage.library.back" value={{ label: backLabel, Icon: ArrowLeft }}>
+        {({ label, Icon }) => <Link href={backHref} aria-label={label} title={label} className="rounded-lg p-2 text-[var(--dls-text-secondary)] outline-none hover:bg-[var(--dls-hover)] hover:text-[var(--dls-text-primary)] focus-visible:ring-2 focus-visible:ring-gray-300">
+          <Icon className="h-4 w-4" aria-hidden />
+        </Link>}
+      </PublicPart>
       <h2 className="truncate text-[16px] font-semibold tracking-[-0.01em] text-[var(--dls-text-primary)]">{title}</h2>
     </div>
     {action}
@@ -112,11 +117,13 @@ function StatsLoading({ cards }: { cards: number }) {
 }
 
 function ChartLoading() {
-  return <div className={`${AUTOMATION_CARD_CLASS} p-4`} role="status" aria-label="Loading uses per day" data-testid="library-usage-daily-loading">
-    <DenSkeleton className="h-3.5 w-24" /><DenSkeleton className="mt-2 h-3 w-20" />
-    <DenSkeleton className="mt-4 h-[168px] w-full" />
-    <div className="mt-3 flex justify-between"><DenSkeleton className="h-2.5 w-10" /><DenSkeleton className="h-2.5 w-10" /></div>
-  </div>;
+  return <PublicPart path="dashboard.usage.library.chartLoading" value={{ label: "Loading uses per day" }}>
+    {({ label }) => <div className={`${AUTOMATION_CARD_CLASS} p-4`} role="status" aria-label={label} data-testid="library-usage-daily-loading">
+      <DenSkeleton className="h-3.5 w-24" /><DenSkeleton className="mt-2 h-3 w-20" />
+      <DenSkeleton className="mt-4 h-[168px] w-full" />
+      <div className="mt-3 flex justify-between"><DenSkeleton className="h-2.5 w-10" /><DenSkeleton className="h-2.5 w-10" /></div>
+    </div>}
+  </PublicPart>;
 }
 
 function RefreshFailed({ onRetry }: { onRetry: () => void }) {
@@ -130,9 +137,11 @@ function DailyUses({ kind, days, scope }: { kind: LibraryUsageKind; days: Librar
   const points = dailyLibraryUsage(daily.data);
   const failed = kind !== "skills" && points.some((point) => point.failures > 0);
   return <div data-testid="library-usage-daily">
-    <TrendChart title="Uses per day" subtitle={`Last ${days} days`} intervalLabel=""
-      weeks={points.map((point) => ({ weekStart: point.date }))}
-      series={[{ label: "Uses", values: points.map((point) => point.uses) }, ...(failed ? [{ label: "Failed", values: points.map((point) => point.failures) }] : [])]} />
+    <PublicPart path="dashboard.usage.library.chart" value={{ title: "Uses per day" }}>
+      {({ title }) => <TrendChart title={title} subtitle={`Last ${days} days`} intervalLabel=""
+        weeks={points.map((point) => ({ weekStart: point.date }))}
+        series={[{ label: "Uses", values: points.map((point) => point.uses) }, ...(failed ? [{ label: "Failed", values: points.map((point) => point.failures) }] : [])]} />}
+    </PublicPart>
   </div>;
 }
 
@@ -140,7 +149,9 @@ function StartedBy({ rows }: { rows: readonly LibraryUsageBreakdownRow[] }) {
   const sources = sumLibraryUsageSources(rows);
   if (sources.length === 0) return null;
   return <section className={`${AUTOMATION_CARD_CLASS} p-4`} aria-label="Started by" data-testid="library-usage-sources">
-    <h3 className={CARD_TITLE_CLASS}>Started by</h3>
+    <PublicPart path="dashboard.usage.library.sourcesHeading" value={{ label: "Started by" }}>
+      {({ label }) => <h3 className={CARD_TITLE_CLASS}>{label}</h3>}
+    </PublicPart>
     <ul className="mt-2 divide-y divide-[var(--den-list-line)]">
       {sources.map((entry) => <li key={entry.source} data-source={entry.source} className="flex items-center justify-between gap-4 py-2 text-[13px]">
         <span className="text-[var(--dls-text-primary)]">{entry.label}</span>

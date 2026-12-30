@@ -219,6 +219,9 @@ test("cheap source guards need no install, build or classification", () => {
   const importCheck = staticJob.indexOf("\n          node scripts/check-node-source-imports.mjs\n");
   assert.ok(importCheck > staticJob.indexOf('--filter "@different-ai/openwork-workspace"'), "check Node's source imports after installing the root's dependencies");
   assert.ok(staticJob.indexOf('--filter "@different-ai/openwork-workspace"') !== -1);
+  const cliInstall = staticJob.indexOf('--filter "@openwork/cli..."');
+  assert.ok(cliInstall !== -1 && staticJob.indexOf("node --test packages/cli/test/*.test.ts") > cliInstall,
+    "the installer tests pack the CLI's shared module validator and its runtime dependency");
   // Every .github/scripts test runs in the quick check.
   const tests = readdirSync(new URL(".", import.meta.url)).filter((name) => name.endsWith(".test.mjs"));
   for (const name of tests) assert.ok(staticJob.includes(`.github/scripts/${name}`), name);

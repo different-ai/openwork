@@ -23,6 +23,8 @@ export type ToolPermissionDispatchInput = {
   actingMemberId?: string
   teamIds?: readonly string[]
   browserApprovalUserId?: string
+  requirePreapproved?: boolean
+  moduleApproval?: { id: `module:${string}`; label: string; onClaim: () => void }
   recordPermission?: (toolAlreadyAllows: boolean) => Promise<RecordPermissionDecision>
 }
 
@@ -33,7 +35,7 @@ export type ToolPermissionRefusal =
 
 async function ordinaryToolPermissionRefusal(input: ToolPermissionDispatchInput): Promise<ToolPermissionRefusal | null> {
   const { connection, tool, scopes } = input
-  if (env.features.deployment !== "cloud") return null
+  if (env.features.deployment !== "cloud" && !input.requirePreapproved) return null
   const organizationId = normalizeDenTypeId("organization", connection.organizationId)
   const memberId = input.actingMemberId && normalizeDenTypeId("member", input.actingMemberId)
   const teamIds = memberId ? (await listTeamsForMember({ organizationId, memberId })).map(({ id }) => id) : undefined
@@ -42,10 +44,15 @@ async function ordinaryToolPermissionRefusal(input: ToolPermissionDispatchInput)
   const title = personalAgentToolTitle(tool)
   if (access === "block") return personalAgentPolicyRefusal(`${title} is blocked by your organization's tool permissions.`)
   if (access === "allow") return null
+  if (input.requirePreapproved && (!input.moduleApproval || env.features.deployment !== "cloud")) {
+    return personalAgentPolicyRefusal(`${title} requires approval and cannot run automatically.`)
+  }
   if (!memberId) return { error: "forbidden", message: "This tool needs an active organization member to approve it." }
   if (tool.name.length > 128 || tool.name === "*") return personalAgentPolicyRefusal("This tool cannot be approved.")
   const runId = automationRunId(scopes)
-  let context: ToolApprovalKey["context"] = { kind: "chat", id: null, label: null, runId: null }
+  let context: ToolApprovalKey["context"] = input.moduleApproval
+    ? { kind: "chat", id: input.moduleApproval.id, label: input.moduleApproval.label, runId: null }
+    : { kind: "chat", id: null, label: null, runId: null }
   if (runId !== undefined) {
     const [automation] = isDenTypeId("automationRun", runId) ? await db.$primary.select({ id: AutomationTable.id, name: AutomationTable.name })
       .from(AutomationRunTable).innerJoin(AutomationTable, eq(AutomationTable.id, AutomationRunTable.automation_id))
@@ -55,8 +62,11 @@ async function ordinaryToolPermissionRefusal(input: ToolPermissionDispatchInput)
     context = { kind: "automation", id: automation.id, label: automation.name, runId }
   }
   const approval = await claimOrRequestToolApproval({ organizationId, memberId, context, connectionId: connection.id,
-    connectionName: connection.name, toolName: tool.name, toolTitle: title })
-  if (approval.status === "claimed") return null
+    connectionName: connection.name, toolName: tool.name, toolTitle: input.moduleApproval ? `${input.moduleApproval.label}: ${title}` : title })
+  if (approval.status === "claimed") {
+    input.moduleApproval?.onClaim()
+    return null
+  }
   if (approval.status === "member_missing") return { error: "forbidden", message: "This tool needs an active organization member to approve it." }
   if (context.kind === "chat" && input.browserApprovalUserId) {
     const next = "This tool did not run and will not resume automatically. Do not retry unless the person approves and explicitly asks you to try again."
@@ -142,5 +152,8 @@ async function agentToolPermissionRefusal(input: ToolPermissionDispatchInput, ex
 
 export function toolPermissionRefusal(input: ToolPermissionDispatchInput): Promise<ToolPermissionRefusal | null> {
   const execution = personalAgentExecution(input.scopes)
+  if (execution && input.requirePreapproved) {
+    return Promise.resolve(personalAgentPolicyRefusal("This tool cannot run in an unattended agent context."))
+  }
   return execution ? agentToolPermissionRefusal(input, execution) : ordinaryToolPermissionRefusal(input)
 }

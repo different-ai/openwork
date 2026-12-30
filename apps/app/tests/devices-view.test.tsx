@@ -462,19 +462,20 @@ test("two similarly named computers stay distinct; grants and optimistic revoke 
   expect(control(source("Studio Mac")).getAttribute("aria-checked")).toBe("false");
   expect(control(source("Studio Mac (2)")).closest("li")?.textContent).toContain("Offline, last seen");
   await toggleSharing(source("Studio Mac (2)"));
-  await until(settled);
+  await until(() => settled() && control(source("Studio Mac (2)")).getAttribute("aria-checked") === "true");
   await toggleSharing(source("Workbot"));
-  await until(settled);
+  await until(() => settled() && control(source("Workbot")).getAttribute("aria-checked") === "true");
   const pendingWrite = Promise.withResolvers<void>();
   fixture.beforeWrite = () => pendingWrite.promise;
   try {
     await toggleSharing(source("Studio Mac (2)"));
+    await until(() => !settled() && sharingWrites(requests).length === 3);
     expect(control(source("Studio Mac (2)")).getAttribute("aria-checked")).toBe("false");
     expect(fixture.state.settings.sources).toHaveLength(2);
   } finally {
     pendingWrite.resolve();
   }
-  await until(settled);
+  await until(() => settled() && fixture.state.settings.sources.length === 1);
   expect(sharingWrites(requests)).toEqual([
     { enabled: true, folders: [], sources: [{ kind: "computer", id: "travel" }] },
     { enabled: true, folders: [], sources: [{ kind: "computer", id: "travel" }, { kind: "workbot" }] },

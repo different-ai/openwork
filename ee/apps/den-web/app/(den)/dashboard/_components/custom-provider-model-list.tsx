@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useState } from "react";
 import { ChevronRight, Plus, Search, Trash2 } from "lucide-react";
+import { PublicPart } from "@openwork/ui/modules";
 import { GATEWAY_CUSTOM_MATCH_PROVIDER_ID } from "@openwork/types/den/gateway-custom-providers";
 import { DenButton } from "../../_components/ui/button";
 import { DenCheckbox } from "../../_components/ui/checkbox";
@@ -47,11 +48,15 @@ function TemplatePicker({ templates, busy, ariaLabel, placeholder, onPick, testI
 }) {
   const options = useMemo(() => templates.map((template) => ({ value: template.id, label: template.name, description: template.id })), [templates]);
   return (
-    <div className="w-[300px] max-w-full" data-testid={testId}>
-      <DenCombobox ariaLabel={ariaLabel} value="" options={options} disabled={disabled || busy} placeholder={busy ? "Loading known models…" : placeholder}
-        searchPlaceholder="Search models" emptyLabel="No models match. Try another name."
-        onChange={(id) => { const template = templates.find((entry) => entry.id === id); if (template) onPick(template); }} />
-    </div>
+    <PublicPart path="dashboard.gateway.editor.customModels.templateSearch" value={{ placeholder: "Search models" }}>
+      {({ placeholder: searchPlaceholder }) => (
+        <div className="w-[300px] max-w-full" data-testid={testId}>
+          <DenCombobox ariaLabel={ariaLabel} value="" options={options} disabled={disabled || busy} placeholder={busy ? "Loading known models…" : placeholder}
+            searchPlaceholder={searchPlaceholder} emptyLabel="No models match. Try another name."
+            onChange={(id) => { const template = templates.find((entry) => entry.id === id); if (template) onPick(template); }} />
+        </div>
+      )}
+    </PublicPart>
   );
 }
 
@@ -170,8 +175,16 @@ export function CustomProviderModelList(props: ModelListProps) {
       {templates.error ? <DenNotice className="mt-3" tone="neutral" presentation="inline" message={templates.error} action={<DenButton size="sm" variant="secondary" onClick={templates.retry}>Retry</DenButton>} /> : null}
       {drafts.length ? (
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          {drafts.length > 8 ? <div className="w-[200px]"><DenInput type="search" icon={Search} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter models" aria-label="Filter models" className="h-8 text-[12px]" data-testid="custom-model-filter" /></div> : null}
-          <span className="text-[12px] text-gray-500" data-testid="custom-model-count">{selectedCount} of {drafts.length} selected</span>
+          {drafts.length > 8 ? (
+            <PublicPart path="dashboard.gateway.editor.customModels.search" value={{ placeholder: "Filter models", Icon: Search }}>
+              {({ placeholder, Icon }) => (
+                <div className="w-[200px]"><DenInput type="search" icon={Icon} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={placeholder} aria-label={placeholder} className="h-8 text-[12px]" data-testid="custom-model-filter" /></div>
+              )}
+            </PublicPart>
+          ) : null}
+          <PublicPart path="dashboard.gateway.editor.customModels.summary" value={{}}>
+            <span className="text-[12px] text-gray-500" data-testid="custom-model-count">{selectedCount} of {drafts.length} selected</span>
+          </PublicPart>
           <span className="ml-auto flex items-center gap-3 text-[12px]">
             <button type="button" disabled={disabled} className="font-medium text-gray-700 hover:text-gray-900 disabled:opacity-50" data-testid="custom-model-select-all" onClick={() => props.onSetAll(true)}>Select all</button>
             <button type="button" disabled={disabled} className="font-medium text-gray-700 hover:text-gray-900 disabled:opacity-50" data-testid="custom-model-clear" onClick={() => props.onSetAll(false)}>Clear</button>
@@ -207,7 +220,9 @@ export function CustomProviderModelList(props: ModelListProps) {
                 <div className="flex flex-wrap items-center gap-2 px-9 pb-3">
                   <TemplatePicker templates={templates.templates} busy={templates.busy} disabled={disabled} ariaLabel={`Copy settings for ${label} from a known model`} placeholder="Copy settings from a known model…" testId="custom-model-template"
                     onPick={(template) => props.onApplyTemplate(draft.key, template)} />
-                  <DenButton size="sm" variant="secondary" disabled={disabled} data-testid="custom-model-manual" onClick={() => props.onSetUpManually(draft.key)}>Set up yourself</DenButton>
+                  <PublicPart path="dashboard.gateway.editor.customModels.manual" value={{ label: "Set up yourself" }}>
+                    {({ label }) => <DenButton type="button" size="sm" variant="secondary" disabled={disabled} data-testid="custom-model-manual" onClick={() => props.onSetUpManually(draft.key)}>{label}</DenButton>}
+                  </PublicPart>
                 </div>
               ) : null}
               {open && draft.configured ? (
@@ -223,14 +238,28 @@ export function CustomProviderModelList(props: ModelListProps) {
             </li>
           );
         })}
-        {!drafts.length ? <li className="px-2 py-3 text-[13px] text-gray-500" data-testid="custom-model-empty">No models yet. Add one from the list of known models, or set one up yourself.</li> : null}
-        {drafts.length > 0 && !visible.length ? <li className="px-2 py-3 text-[12px] text-gray-500">No models match that filter.</li> : null}
+        {!drafts.length ? (
+          <li className="px-2 py-3 text-[13px] text-gray-500" data-testid="custom-model-empty">
+            <PublicPart path="dashboard.gateway.editor.customModels.empty" value={{ label: "No models yet. Add one from the list of known models, or set one up yourself." }}>
+              {({ label }) => label}
+            </PublicPart>
+          </li>
+        ) : null}
+        {drafts.length > 0 && !visible.length ? (
+          <li className="px-2 py-3 text-[12px] text-gray-500">
+            <PublicPart path="dashboard.gateway.editor.customModels.noMatches" value={{ label: "No models match that filter." }}>
+              {({ label }) => label}
+            </PublicPart>
+          </li>
+        ) : null}
       </ul>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {templates.busy && !templates.templates.length ? <DenSkeleton className="h-9 w-[300px]" /> : (
           <TemplatePicker templates={templates.templates} busy={templates.busy} disabled={disabled} ariaLabel="Add a known model" placeholder="Add a known model…" testId="custom-model-add-template" onPick={props.onAddTemplate} />
         )}
-        <DenButton size="sm" variant="secondary" icon={Plus} disabled={disabled} data-testid="custom-model-add-custom" onClick={props.onAddCustom}>Add a custom model</DenButton>
+        <PublicPart path="dashboard.gateway.editor.customModels.addCustom" value={{ label: "Add a custom model", Icon: Plus }}>
+          {({ label, Icon }) => <DenButton type="button" size="sm" variant="secondary" icon={Icon} disabled={disabled} data-testid="custom-model-add-custom" onClick={props.onAddCustom}>{label}</DenButton>}
+        </PublicPart>
       </div>
     </div>
   );

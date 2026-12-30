@@ -2,6 +2,7 @@ import { CLOUD_CHAT_MAX_FILES, CLOUD_CHAT_MAX_FILE_BYTES } from "@openwork/types
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import type { ComposerSessionState } from "../surface/composer-state-store";
 import { COMPOSER_DRAFT_TOKEN_RE } from "../surface/composer/composer-pills";
 import { decodeComposerMentionValue, encodeComposerMentionValue } from "../surface/composer/mention-encoding";
@@ -53,9 +54,11 @@ export function ConfirmCloudFiles({ paths, close, send }: { paths: string[]; clo
         <DialogTitle>Send {paths.length === 1 ? "this file" : "these files"} to Cloud?</DialogTitle>
         <DialogDescription>This chat will keep a copy. Later changes on your computer won’t sync.</DialogDescription>
       </DialogHeader>
-      <ul className="max-h-48 overflow-auto rounded-lg bg-muted px-3 py-2 text-sm">
-        {paths.map(path => <li key={path} className="wrap-anywhere py-0.5">{path}</li>)}
-      </ul>
+      <PublicPart path="session.newTask.cloud.files" value={{ count: paths.length }}>
+        <ul className="max-h-48 overflow-auto rounded-lg bg-muted px-3 py-2 text-sm">
+          {paths.map(path => <li key={path} className="wrap-anywhere py-0.5">{path}</li>)}
+        </ul>
+      </PublicPart>
       <DialogFooter>
         <Button variant="outline" onClick={close}>Cancel</Button>
         <Button onClick={send}>Send to Cloud</Button>

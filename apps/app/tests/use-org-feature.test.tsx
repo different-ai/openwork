@@ -2,12 +2,13 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AutomationsDenContext } from "../src/react-app/domains/automations/use-automations";
 
 const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
+const { createRoot } = await import("react-dom/client");
 const { createDenClient } = await import("../src/app/lib/den");
 const automations = await import("../src/react-app/domains/automations/use-automations");
 const { useOrgFeature, useOrgFeatureState } = await import("../src/react-app/domains/cloud/use-org-feature");
@@ -55,7 +56,7 @@ async function renderFeatures(options: { desktopOnly?: boolean; active?: boolean
     const computer = useOrgFeature("webFeature");
     const missing = useOrgFeature("missingFeature");
     const state = useOrgFeatureState("sampleFeature", options);
-    return <div data-dictation={dictation} data-computer={computer} data-missing={missing} data-state={state.data} />;
+    return <div data-dictation={dictation} data-computer={computer} data-missing={missing} data-state={state.data} data-resolved={state.resolved} />;
   }
   await act(async () => {
     root?.render(<QueryClientProvider client={queryClient}><Features /></QueryClientProvider>);
@@ -109,4 +110,17 @@ test("cache updates turn off the feature without keeping a previous true selecti
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
   expect(node?.getAttribute("data-dictation")).toBe("false");
+});
+
+test("a failed organization refresh leaves the cached value unresolved for gated features", async () => {
+  const node = await renderFeatures();
+  expect(node?.getAttribute("data-resolved")).toBe("true");
+  if (!context.client) throw new Error("Missing organization client.");
+  spyOn(context.client, "getOrgFeatures").mockRejectedValue(new Error("unavailable"));
+  await act(async () => {
+    await queryClient.refetchQueries();
+    await new Promise(resolve => setTimeout(resolve, 5));
+  });
+  expect(node?.getAttribute("data-state")).toBe("true");
+  expect(node?.getAttribute("data-resolved")).toBe("false");
 });

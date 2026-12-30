@@ -31,10 +31,11 @@ const logger = appLogger.child({ component: "headless_resume_grants" })
 type GrantRow = typeof HeadlessResumeGrantTable.$inferSelect
 const grantBindingSchema = z.strictObject({
   memberId: z.string().min(1),
+  turnReadOnly: z.literal(false).optional(),
   selection: z.strictObject({ model: z.string().min(1), authorizedModel: z.string().min(1) }).optional(),
 })
 type GrantBinding = z.infer<typeof grantBindingSchema>
-type GrantModelInput = { model?: string; authorizedModel?: string; memberId?: string }
+type GrantBindingInput = { turnReadOnly?: boolean; model?: string; authorizedModel?: string; memberId?: string }
 
 const BINDING_PREFIX = "openwork:resume-binding:"
 
@@ -89,7 +90,7 @@ export async function mintHeadlessResumeGrant(input: {
   scopes?: readonly string[]
   ttlMs?: number
   now?: Date
-} & GrantModelInput): Promise<{ grant: string; grantId: string; expiresAt: Date }> {
+} & GrantBindingInput): Promise<{ grant: string; grantId: string; expiresAt: Date }> {
   const now = input.now ?? new Date()
   const actor = {
     organizationId: normalizeDenTypeId("organization", input.organizationId),
@@ -101,6 +102,7 @@ export async function mintHeadlessResumeGrant(input: {
   }
   const binding: GrantBinding = {
     memberId,
+    ...(input.readOnly && input.turnReadOnly === false ? { turnReadOnly: false } : {}),
     ...(input.model ? { selection: { model: input.model, authorizedModel: input.authorizedModel ?? input.model } } : {}),
   }
   await pruneExpiredHeadlessResumeGrants(now)
@@ -139,7 +141,7 @@ export async function resumeGrantForTurn(input: {
   scopes?: readonly string[]
   ttlMs?: number
   authorizedAt: Date
-} & GrantModelInput): Promise<Awaited<ReturnType<typeof mintHeadlessResumeGrant>> | undefined> {
+} & GrantBindingInput): Promise<Awaited<ReturnType<typeof mintHeadlessResumeGrant>> | undefined> {
   const { sessionId, messageId } = input
   if (!boundId(sessionId) || !boundId(messageId)) return undefined
   try {
@@ -155,6 +157,7 @@ export async function mintHeadlessTurnCredentials(input: {
   organizationId: string
   ttlMs?: number
   readOnly?: boolean
+  turnReadOnly?: boolean
   scopes?: readonly string[]
   sessionId?: string
   messageId?: string
@@ -316,5 +319,6 @@ export async function exchangeHeadlessResumeGrant(
     .update(HeadlessResumeGrantTable)
     .set({ lastUsedAt: now, useCount: sql`${HeadlessResumeGrantTable.useCount} + 1` })
     .where(eq(HeadlessResumeGrantTable.id, row.id))
-  return { ok: true, mcpToken: minted.token, expiresAt: minted.expiresAt, readOnly: row.readOnly, ...(modelAccess ? { modelAccess } : {}) }
+  const turnReadOnly = binding?.turnReadOnly ?? row.readOnly
+  return { ok: true, mcpToken: minted.token, expiresAt: minted.expiresAt, readOnly: turnReadOnly, ...(modelAccess ? { modelAccess } : {}) }
 }

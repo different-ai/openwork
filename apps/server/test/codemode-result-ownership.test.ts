@@ -45,3 +45,24 @@ test("a large automation proposal reaches its review card whole while other larg
     { tool: "openwork_execute", status: "completed", truncated: true },
   ]);
 });
+
+test("a workspace App can use the remaining script budget without expanding ordinary tool previews", () => {
+  const collector = createMcpResultsCollector();
+  const outer = { tool: "execute", messageID: "message", id: "script" };
+  collector.before(outer);
+  for (const size of [80_000, 1_024 * 1_024]) {
+    const call = { tool: "board.show_items", messageID: outer.messageID, id: String(size), input: {} };
+    const output = { rows: "a".repeat(size) };
+    const openworkMcpResult = { content: [], structuredContent: output, _meta: { ui: { resourceUri: "ui://board/items" } } };
+    collector.before(call, outer.id);
+    collector.after({ ...call, status: "completed", result: { output, metadata: { openworkMcpResult } } }, outer.id);
+  }
+  const result: { metadata: Record<string, unknown> } = { metadata: {} };
+  collector.after({ ...outer, input: {}, status: "completed", result });
+  expect(result.metadata.openworkMcpResults).toHaveLength(1);
+  expect(result.metadata.openworkMcpResults).toMatchObject([
+    { tool: "board_show_items", output: { structuredContent: { rows: "a".repeat(80_000) } } },
+  ]);
+  expect(result.metadata.openworkToolDetails).toMatchObject([{ truncated: true }, { truncated: true }]);
+  expect(JSON.stringify(result.metadata).length).toBeLessThan(1_024 * 1_024);
+});

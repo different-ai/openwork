@@ -752,4 +752,9 @@ export default {
   "settings.runtime_config_missing": "missing",
   "settings.runtime_config_redacted_content": "Redacted managed file",
   "settings.runtime_config_content_unavailable": "Managed runtime config content is unavailable.",
+  "intro.work": "OpenWork là nơi bạn làm việc",
+  "intro.chat": "OpenWork là nơi bạn trò chuyện",
+  "intro.play": "OpenWork là nơi bạn vui chơi",
+  "intro.share": "OpenWork là nơi bạn chia sẻ",
+  "intro.skip": "Bỏ qua",
 } as const;

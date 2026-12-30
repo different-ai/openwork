@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { Info, Loader2 } from "lucide-react";
 
+import { PublicPart, useLayoutProtection } from "@openwork/ui/modules";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "../../../../i18n";
@@ -31,7 +32,10 @@ export function LibraryEditSkillPage(props: {
     && draft.description === props.skill.description.trim()
     && draft.instructions === props.skill.instructions.trim();
 
+  useLayoutProtection(busy || name !== props.skill.name || description !== props.skill.description || instructions !== props.skill.instructions);
+
   const run = async (save: (draft: LibrarySkillDraft) => Promise<void>) => {
+    if (busy) return;
     if (!draft.name || !draft.description || !draft.instructions) {
       setError(t("extensions.edit_skill_incomplete"));
       return;
@@ -56,61 +60,85 @@ export function LibraryEditSkillPage(props: {
       footerNote={t("extensions.edit_undo_note")}
       actions={(
         <>
-          <Button variant="outline" disabled={busy} onClick={props.onCancel}>{t("common.cancel")}</Button>
-          <Button disabled={busy || unchanged} onClick={() => void run(props.onSave)}>
-            {busy ? <Loader2 size={14} className="animate-spin" /> : null}
-            {shared ? t("extensions.edit_save_for_everyone") : t("extensions.edit_save")}
-          </Button>
+          <PublicPart path="library.edit.cancel" value={{ label: t("common.cancel"), disabled: busy }}>
+            {({ label }) => (
+              <Button type="button" variant="outline" disabled={busy} onClick={props.onCancel}>{label}</Button>
+            )}
+          </PublicPart>
+          <PublicPart path="library.edit.save" value={{ shared, disabled: busy || unchanged }}>
+            <Button type="button" disabled={busy || unchanged} onClick={() => void run(props.onSave)}>
+              {busy ? <Loader2 size={14} className="animate-spin" /> : null}
+              {shared ? t("extensions.edit_save_for_everyone") : t("extensions.edit_save")}
+            </Button>
+          </PublicPart>
         </>
       )}
     >
-      <TextInput
-        label={t("extensions.add_name_label")}
-        value={name}
-        disabled={busy}
-        maxLength={64}
-        className={libraryFieldClass}
-        onChange={(event) => setName(event.currentTarget.value)}
-      />
-      <TextInput
-        label={t("extensions.add_skill_when_label")}
-        value={description}
-        disabled={busy}
-        maxLength={1024}
-        className={libraryFieldClass}
-        onChange={(event) => setDescription(event.currentTarget.value)}
-      />
-      <label className="block">
-        <div className="mb-1 text-sm font-medium text-dls-text">{t("extensions.add_skill_what_label")}</div>
-        <Textarea
-          value={instructions}
-          disabled={busy}
-          rows={6}
-          className={`min-h-32 leading-6 ${libraryFieldClass}`}
-          onChange={(event) => setInstructions(event.currentTarget.value)}
-        />
-      </label>
+      <PublicPart path="library.edit.name" value={{ label: t("extensions.add_name_label"), disabled: busy }}>
+        {({ label }) => (
+          <TextInput
+            label={label}
+            value={name}
+            disabled={busy}
+            maxLength={64}
+            className={libraryFieldClass}
+            onChange={(event) => setName(event.currentTarget.value)}
+          />
+        )}
+      </PublicPart>
+      <PublicPart path="library.edit.description" value={{ label: t("extensions.add_skill_when_label"), disabled: busy }}>
+        {({ label }) => (
+          <TextInput
+            label={label}
+            value={description}
+            disabled={busy}
+            maxLength={1024}
+            className={libraryFieldClass}
+            onChange={(event) => setDescription(event.currentTarget.value)}
+          />
+        )}
+      </PublicPart>
+      <PublicPart path="library.edit.instructions" value={{ label: t("extensions.add_skill_what_label"), disabled: busy }}>
+        {({ label }) => (
+          <label className="block">
+            <div className="mb-1 text-sm font-medium text-dls-text">{label}</div>
+            <Textarea
+              value={instructions}
+              disabled={busy}
+              rows={6}
+              className={`min-h-32 leading-6 ${libraryFieldClass}`}
+              onChange={(event) => setInstructions(event.currentTarget.value)}
+            />
+          </label>
+        )}
+      </PublicPart>
       {shared ? (
-        <div data-testid="library-edit-shared-note" className="flex items-start gap-2 rounded-lg bg-dls-hover px-3.5 py-3 text-[13px] text-dls-secondary">
-          <Info size={15} className="mt-0.5 shrink-0" />
-          <div>
-            <p className="font-medium text-dls-text">
-              {t("extensions.edit_shared_title", { audience: props.audienceName ?? "", count: String(props.audiencePeople) })}
-            </p>
-            <p>{t("extensions.edit_shared_body")}</p>
-            <p>
-              {t("extensions.edit_shared_copy_prompt")}{" "}
-              <button
-                type="button"
-                disabled={busy}
-                className="font-medium text-dls-text underline underline-offset-4"
-                onClick={() => void run(props.onSaveCopy)}
-              >
-                {t("extensions.edit_save_copy")}
-              </button>
-            </p>
+        <PublicPart path="library.edit.shared" value={{ disabled: busy }}>
+          <div data-testid="library-edit-shared-note" className="flex items-start gap-2 rounded-lg bg-dls-hover px-3.5 py-3 text-[13px] text-dls-secondary">
+            <Info size={15} className="mt-0.5 shrink-0" />
+            <div>
+              <p className="font-medium text-dls-text">
+                {t("extensions.edit_shared_title", { audience: props.audienceName ?? "", count: String(props.audiencePeople) })}
+              </p>
+              <p>{t("extensions.edit_shared_body")}</p>
+              <PublicPart path="library.edit.copy" value={{ label: t("extensions.edit_save_copy"), disabled: busy }}>
+                {({ label }) => (
+                  <p>
+                    {t("extensions.edit_shared_copy_prompt")}{" "}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      className="font-medium text-dls-text underline underline-offset-4"
+                      onClick={() => void run(props.onSaveCopy)}
+                    >
+                      {label}
+                    </button>
+                  </p>
+                )}
+              </PublicPart>
+            </div>
           </div>
-        </div>
+        </PublicPart>
       ) : null}
       {error ? <p role="alert" className="text-[13px] text-red-11">{error}</p> : null}
     </LibraryPage>

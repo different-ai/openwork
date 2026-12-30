@@ -1,4 +1,5 @@
 const ACTIVE_WORKSPACE_KEY = "openwork.react.activeWorkspace";
+const workspaceListeners = new Set<() => void>();
 const SESSION_BY_WORKSPACE_KEY = "openwork.react.sessionByWorkspace";
 const WORKSPACE_ORDER_KEY = "openwork.react.workspaceOrder";
 const WORKSPACE_PROJECT_DIMENSION_KEY = "openwork.react.workspaceProjectDimension";
@@ -31,6 +32,12 @@ export function readActiveWorkspaceId(): string | null {
 
 export function writeActiveWorkspaceId(id: string | null): void {
   safeSet(ACTIVE_WORKSPACE_KEY, id?.trim() || null);
+  for (const notify of workspaceListeners) notify();
+}
+
+export function subscribeActiveWorkspace(notify: () => void) {
+  workspaceListeners.add(notify);
+  return () => { workspaceListeners.delete(notify); };
 }
 
 export function readWorkspaceOrderIds(): string[] {

@@ -19,6 +19,7 @@ import {
   type AgentContextDiagnosticsRequest,
 } from "@openwork/types/agent-context-diagnostics";
 import { normalizeBaseUrl } from "@openwork/types/url";
+import { moduleDestination } from "@openwork/types/modules";
 import {
   AGENT_CONTEXT_DIAGNOSTICS_REQUEST_TIMEOUT_MS,
   requestAgentContextDiagnosticsPayload,
@@ -1131,6 +1132,13 @@ export type OpenworkReloadEvent = {
   timestamp: number;
 };
 
+const uiControlSurface = z.strictObject({ surfaceId: z.uuid(), epoch: z.uuid(), lease: z.uuid() });
+export type OpenworkUiControlSurface = z.infer<typeof uiControlSurface>;
+export type OpenworkUiControlRegistration = {
+  workspaceId: string;
+  scope: "local" | { denOrigin: string; organizationId: string; userId: string };
+};
+
 export type OpenworkUiControlRequest = {
   id: string;
   kind: "context" | "query" | "command";
@@ -1508,7 +1516,7 @@ function fetchWithTimeout(fetchImpl: FetchLike, url: string, init: RequestInit, 
 async function requestJson<T>(
   baseUrl: string,
   path: string,
-  options: { method?: string; token?: string; hostToken?: string; body?: unknown; timeoutMs?: number; signal?: AbortSignal; desktopTransport?: "main"; errorFieldIsMessage?: boolean; redirect?: "error" } = {},
+  options: { method?: string; token?: string; hostToken?: string; body?: unknown; timeoutMs?: number; signal?: AbortSignal; desktopTransport?: "main"; errorFieldIsMessage?: boolean; redirect?: "error"; keepalive?: boolean } = {},
 ): Promise<T> {
   const url = `${baseUrl}${path}`;
   const fetchImpl = options.desktopTransport === "main" && isDesktopRuntime() ? desktopFetchViaMain : resolveFetch(url);
@@ -1517,6 +1525,7 @@ async function requestJson<T>(
       method: options.method ?? "GET",
       signal,
       ...(options.redirect ? { redirect: options.redirect } : {}),
+      ...(options.keepalive ? { keepalive: true } : {}),
       headers: buildHeaders(options.token, options.hostToken),
       body: options.body ? JSON.stringify(options.body) : undefined,
     });
@@ -1693,6 +1702,48 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
     removeClaudeAgentConnection: (workspaceId: string, credentialId: string) => requestJson<void>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/opencode2/api/credential/${encodeURIComponent(credentialId)}`, {
       token, method: "DELETE", timeoutMs: timeouts.config,
     }),
+    moduleDestination: async (binding: string) => {
+      if (!hostToken || !isLoopbackOpenworkServerUrl(baseUrl)) throw new Error("No local view binding");
+      const url = baseUrl + "/modules/views/" + encodeURIComponent(binding);
+      const response = await resolveFetch(url)(url, {
+        method: "GET", redirect: "error", signal: AbortSignal.timeout(5000), cache: "no-store",
+        headers: buildAuthHeaders(undefined, hostToken),
+      });
+      if (!response.ok) throw new Error("View unavailable");
+      const view = moduleDestination.parse(await response.json());
+      if (view.binding !== binding) throw new Error("Wrong view");
+      return view.url;
+    },
+    moduleServices: async (digest: string, signal: AbortSignal, call?: { source: string; operation: string; input: unknown; requestId?: string }): Promise<unknown> => {
+      if (!hostToken || !isLoopbackOpenworkServerUrl(baseUrl) || !/^[a-f0-9]{64}$/.test(digest)) throw new Error("No approved module services.");
+      const url = baseUrl + "/modules/services/" + digest;
+      const response = await resolveFetch(url)(url, {
+        method: call ? "POST" : "GET", redirect: "error", cache: "no-store",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+        headers: buildAuthHeaders(undefined, hostToken, call ? { "Content-Type": "application/json" } : undefined),
+        body: call && JSON.stringify(call),
+      });
+      if (response.status === 403) throw new Error("Your account cannot use that service.");
+      if (response.status === 409) throw new Error("The request exceeded a limit or the record changed. Check before retrying.");
+      if (!response.ok) throw new Error("The service could not finish this request.");
+      return response.json();
+    },
+    moduleSpeech: async (binding: string, signal: AbortSignal, audio?: Blob, correction?: string) => {
+      if (!hostToken || !isLoopbackOpenworkServerUrl(baseUrl)) throw new Error("No local speech binding");
+      const suffix = audio && correction ? "/correction/" + encodeURIComponent(correction) : "";
+      const url = `${baseUrl}/modules/speech/${encodeURIComponent(binding)}${suffix}`;
+      const response = await resolveFetch(url)(url, {
+        method: audio ? "POST" : "GET", redirect: "error", signal, cache: "no-store",
+        headers: buildAuthHeaders(undefined, hostToken, audio ? { "Content-Type": "audio/webm" } : undefined),
+        body: audio,
+      });
+      if (!response.ok) throw new Error("The local speech service is unavailable.");
+      const value: unknown = await response.json();
+      if (!audio && value && typeof value === "object" && "available" in value && value.available === true) return { text: "" };
+      if (audio && value && typeof value === "object" && "text" in value && typeof value.text === "string"
+        && value.text.trim() && value.text.length <= 16_384) return { text: value.text, fallback: "fallback" in value && value.fallback === true };
+      throw new Error("Invalid speech response");
+    },
     canSignInToClaudeCode: Boolean(hostToken),
     claudeCodeSignIn: async (action: "start" | "status" | "cancel", options?: { force?: boolean }) => claudeCodeSignInSchema.parse(await requestJson<unknown>(baseUrl, "/claude-code/sign-in", {
       hostToken, method: action === "start" ? "POST" : action === "cancel" ? "DELETE" : "GET", timeoutMs: timeouts.config,
@@ -1903,6 +1954,18 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         `/workspace/${encodeURIComponent(workspaceId)}/session-groups/${encodeURIComponent(groupId)}${destinationGroupId ? `?destinationGroupId=${encodeURIComponent(destinationGroupId)}` : ""}`,
         { token, hostToken, method: "DELETE", timeoutMs: timeouts.config },
       ),
+    getProjectInstructions: (workspaceId: string, groupId: string) =>
+      requestJson<{ content: string; updatedAt: number | null }>(
+        baseUrl,
+        `/workspace/${encodeURIComponent(workspaceId)}/session-groups/${encodeURIComponent(groupId)}/instructions`,
+        { token, hostToken, timeoutMs: timeouts.config },
+      ),
+    saveProjectInstructions: (workspaceId: string, groupId: string, input: { content: string; baseUpdatedAt: number | null }) =>
+      requestJson<{ content: string; updatedAt: number | null }>(
+        baseUrl,
+        `/workspace/${encodeURIComponent(workspaceId)}/session-groups/${encodeURIComponent(groupId)}/instructions`,
+        { token, hostToken, method: "PUT", body: input, timeoutMs: timeouts.config },
+      ),
     listSessionGroupEvents: (workspaceId: string, options?: { since?: number }) => {
       const query = typeof options?.since === "number" ? `?since=${options.since}` : "";
       return requestJson<{ items: OpenworkSessionGroupEvent[]; cursor?: number }>(
@@ -2108,18 +2171,25 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         { token, hostToken },
       );
     },
-    listUiControlPending: (options?: { wait?: boolean; signal?: AbortSignal }) =>
+    registerUiControlSurface: async (body: OpenworkUiControlRegistration, signal: AbortSignal) =>
+      uiControlSurface.parse(await requestJson<unknown>(baseUrl, "/experimental/ui-control/surfaces", {
+        token, method: "POST", body, signal, redirect: "error",
+      })),
+    closeUiControlSurface: (surface: OpenworkUiControlSurface) =>
+      requestJson<{ ok: boolean }>(baseUrl, "/experimental/ui-control/surfaces/close", {
+        token, method: "POST", body: surface, keepalive: true, redirect: "error",
+      }),
+    listUiControlPending: (options?: { wait?: boolean; signal?: AbortSignal; surface?: OpenworkUiControlSurface }) =>
       requestJson<{ items: OpenworkUiControlRequest[] }>(
         baseUrl,
-        `/experimental/ui-control/pending${options?.wait ? "?wait=1" : ""}`,
-        { token, hostToken, timeoutMs: 15_000, signal: options?.signal },
+        `/experimental/ui-control/${options?.surface ? "surfaces/" : ""}pending${options?.wait ? "?wait=1" : ""}`,
+        { token, timeoutMs: 15_000, signal: options?.signal, redirect: "error",
+          ...(options?.surface ? { method: "POST", body: options.surface } : { hostToken }) },
       ),
-    replyUiControl: (id: string, result: unknown) =>
+    replyUiControl: (id: string, result: unknown, options?: { surface: OpenworkUiControlSurface; signal: AbortSignal }) =>
       requestJson<{ ok: boolean }>(baseUrl, `/experimental/ui-control/${encodeURIComponent(id)}/reply`, {
-        token,
-        hostToken,
-        method: "POST",
-        body: { result },
+        token, hostToken: options ? undefined : hostToken, signal: options?.signal, redirect: "error",
+        method: "POST", body: { result, surface: options?.surface },
       }),
     reloadEngine: (workspaceId: string) =>
       requestJson<{ ok: boolean; reloadedAt?: number }>(baseUrl, `/workspace/${workspaceId}/engine/reload`, {

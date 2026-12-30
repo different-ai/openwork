@@ -149,6 +149,7 @@ const cloudCoding = {
 }
 
 const optionalCapabilities = {
+  DEN_EXTENSION_BINDINGS_FILE: z.string().optional(),
   ...addressesThatDifferFromDenBaseUrl,
   ...firstAdministratorAndSignIn,
   ...email,

@@ -5,6 +5,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { currentLocale, t } from "@/i18n";
 import { ComposerApprovalHeader, ComposerApprovalPanel } from "@/react-app/design-system/composer-approval-panel";
 import { ProviderIcon } from "@/react-app/design-system/provider-icon";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { modelRefKey } from "@/react-app/kernel/model-ref-key";
 import type { FreeModel, FreeModelNotice } from "../../models/free-model-chain";
 
@@ -36,20 +37,26 @@ export function FreeModelQuestion(props: {
       <ComposerApprovalHeader icon={<ProviderIcon providerId={previous.maker} providerName={previous.title} size={16} />}
         title={t(reason === "limit" ? "session.free_model_ask_limit" : "session.free_model_ask_unavailable", { previous: previous.title })}
         actions={<>
-          <Select value={modelRefKey(choice)} items={items} onValueChange={(value) => {
-            const model = options.find((option) => modelRefKey(option) === value);
-            if (model) props.onChoose({ providerID: model.providerID, modelID: model.modelID });
-          }}>
-            <SelectTrigger size="sm" aria-label={t("models.change_model")}><SelectValue /></SelectTrigger>
-            <SelectContent className="w-auto min-w-(--anchor-width)">
-              <SelectGroup>{items.map((item) => <SelectItem key={item.value} value={item.value}>
-                <ProviderIcon providerId={item.logo} providerName={item.label} size={16} className="self-center" />
-                {item.label}
-              </SelectItem>)}</SelectGroup>
-            </SelectContent>
-          </Select>
-          <Button type="button" variant="ghost" size="sm" onClick={() => props.onAnswer(null)}>{t("projects.later")}</Button>
-          <Button type="button" size="sm" onClick={() => props.onAnswer(choice)}>{t("session.free_model_go_on")}</Button>
+          <PublicPart path="composer.freeModel.question.model" value={{ label: t("models.change_model") }}>
+            {({ label }) => <Select value={modelRefKey(choice)} items={items} onValueChange={(value) => {
+              const model = options.find((option) => modelRefKey(option) === value);
+              if (model) props.onChoose({ providerID: model.providerID, modelID: model.modelID });
+            }}>
+              <SelectTrigger size="sm" aria-label={label}><SelectValue /></SelectTrigger>
+              <SelectContent className="w-auto min-w-(--anchor-width)">
+                <SelectGroup>{items.map((item) => <SelectItem key={item.value} value={item.value}>
+                  <ProviderIcon providerId={item.logo} providerName={item.label} size={16} className="self-center" />
+                  {item.label}
+                </SelectItem>)}</SelectGroup>
+              </SelectContent>
+            </Select>}
+          </PublicPart>
+          <PublicPart path="composer.freeModel.question.later" value={{ label: t("projects.later") }}>
+            {({ label }) => <Button type="button" variant="ghost" size="sm" onClick={() => props.onAnswer(null)}>{label}</Button>}
+          </PublicPart>
+          <PublicPart path="composer.freeModel.question.accept" value={{ label: t("session.free_model_go_on") }}>
+            {({ label }) => <Button type="button" size="sm" onClick={() => props.onAnswer(choice)}>{label}</Button>}
+          </PublicPart>
         </>}>
         {notes.length ? notes.join(" ") : null}
       </ComposerApprovalHeader>

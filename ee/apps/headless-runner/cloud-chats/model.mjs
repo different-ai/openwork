@@ -1,4 +1,5 @@
 import { callbackHeaders } from "./den-callback.mjs"
+import { behaviorGrants, createPersistentPolicy, persistentGrant, persistentSignal } from "./persistent.mjs"
 
 // The pinned OpenCode SDK maps these packages to its native Chat Completions,
 // Responses, Messages, and Gemini transports, respectively.
@@ -121,9 +122,13 @@ function checkedCatalog(catalog) {
         ? optionalFacts(compatibility, ["supportsThinkingBlockBinding"], (_, value) => typeof value === "boolean", invalid)
         : {}
       if (flags.reasoning === false && choices?.length) continue
+      const persistent = persistentGrant(model)
+      const behaviors = behaviorGrants(model)
       ids.add(id)
       models.push({
         id, name, protocol,
+        ...(persistent ? { persistent } : {}),
+        ...(behaviors.length ? { behaviors } : {}),
         ...(provider === undefined ? {} : { provider }),
         ...(gatewayProviderId === undefined ? {} : { gatewayProviderId }),
         ...(typeof supportsThinkingBlockBinding === "boolean" ? { compatibility: { supportsThinkingBlockBinding } } : {}),
@@ -139,7 +144,7 @@ function checkedCatalog(catalog) {
   return { modelId: ids.has(catalog.modelId) ? catalog.modelId : models[0].id, models }
 }
 
-export async function loadModelCatalog(env, owner) {
+export async function loadModelCatalog(env, owner, signal) {
   if (!usesCatalog(env)) return undefined
   let payload
   let status
@@ -147,7 +152,7 @@ export async function loadModelCatalog(env, owner) {
     const { baseURL, headers } = denRoute(env, owner)
     const response = await globalThis.fetch(`${baseURL}/catalog`, {
       method: "GET", headers: { ...headers, accept: "application/json" },
-      redirect: "manual", signal: AbortSignal.timeout(8_000),
+      redirect: "manual", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000),
     })
     status = response.status
     if (status === 200 || status === 409) payload = await response.json()
@@ -279,6 +284,9 @@ export function modelOptions(env, owner, catalog) {
     }
   }
 
+  const persistent = usesCatalog(env)
+    ? createPersistentPolicy(catalog, `${baseURL}/responses`, signal => loadModelCatalog(env, owner, signal))
+    : undefined
   let cachedToken = null
   let inflightToken = null
 
@@ -317,6 +325,7 @@ export function modelOptions(env, owner, catalog) {
   }
 
   return {
+    ...(persistent ? { persistent } : {}),
     config: {
       model: { providerID, model: id },
       policies: [
@@ -348,11 +357,13 @@ export function modelOptions(env, owner, catalog) {
         gatewayProviderId = route.gatewayProviderId
       }
 
+      const signal = persistentSignal(request, body, persistent)
+      if (!signal) return new Response(null, { status: 403 })
       if (gatewayProviderId && origin) {
         const target = `${origin}/gateway/api/v1/providers/${gatewayProviderId}${route.gatewayPath}`
         let grant
         try {
-          grant = await obtainGatewayToken(false, request.signal)
+          grant = await obtainGatewayToken(false, signal)
         } catch {
           return new Response(null, { status: 503 })
         }
@@ -363,13 +374,13 @@ export function modelOptions(env, owner, catalog) {
           headers: forwardGatewayHeaders(request.headers, headers, route.protocol, token),
           body: rawBody,
           redirect: "manual",
-          signal: request.signal,
+          signal,
         })
 
         let response = await send(grant.token)
         if (!grant.fresh && await isExpiredTokenResponse(response)) {
           await response.body?.cancel()
-          const refreshed = await obtainGatewayToken(true, request.signal).catch(() => null)
+          const refreshed = await obtainGatewayToken(true, signal).catch(() => null)
           if (!refreshed) return new Response(null, { status: 503 })
           response = await send(refreshed.token)
         }

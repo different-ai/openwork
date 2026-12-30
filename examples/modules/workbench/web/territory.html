@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Field visits · OpenWork</title><link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/territory.css">
+<script type="module" src="/territory.mjs"></script>
+</head>
+<body>
+<header><a class="brand" href="/apps">OpenWork</a><span class="crumb">Field visits</span><span class="status">Finish by 5 pm</span></header>
+<main class="wrap">
+<div class="title"><div><span class="eyebrow">West district</span><h1>Plan your visits</h1></div>
+<div class="row"><label for="start">Leave at</label><input type="time" min="08:00" max="17:00" value="15:00" id="start">
+<button id="plan" class="primary">Plan route</button></div></div>
+<p role="alert" hidden></p>
+<div class="split">
+  <section class="panel">
+    <div class="row"><h2>Territory</h2><div class="row"><button id="draw" aria-pressed="false">Draw area</button><button id="reset">Select all</button></div></div>
+    <svg id="map" viewBox="0 0 680 440" role="img" aria-label="West district. Choose stops in the list or draw on this map.">
+      <defs><pattern id="blocks" width="84" height="54" patternUnits="userSpaceOnUse"><rect width="80" height="50" rx="4" fill="#d8e0d6"/><path d="M38 0V50M0 26H80" stroke="#e6ece4" stroke-width="2"/></pattern></defs>
+      <rect width="680" height="440" fill="#f9fbf6"/><rect width="680" height="440" fill="url(#blocks)"/>
+      <path d="M0 248 Q158 167 302 238 T700 243" stroke="#9ecedb" fill="none" stroke-width="36"/>
+      <path d="M108 0V380M0 100H680M317 0V440M0 337H680M260 440L612 0M570 0V440" stroke="#fffdf2" fill="none" stroke-width="10"/>
+      <path d="M172 0L324 0 206 88 172 88Z M0 358H155L85 440H0Z M601 340H680V440H568Z" fill="#bad5b5"/>
+      <polygon id="region" fill="#008e7022" stroke="#00675c" stroke-width="2" stroke-dasharray="6,3"/>
+      <polyline id="path" fill="none" stroke="#00675c" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      <g id="pins"></g>
+    </svg>
+    <div id="choices"></div>
+    <p class="subtle">Times use an illustrative street grid and each location’s closing time. No GPS data is collected.</p>
+  </section>
+  <section class="panel">
+    <div class="row"><h2>Itinerary</h2><span class="pill" id="count">Choose stops</span></div>
+    <label>First stop<select id="first"></select></label>
+    <div aria-live="polite" id="itinerary"></div>
+  </section>
+</div>
+</main>
+</body>
+</html>

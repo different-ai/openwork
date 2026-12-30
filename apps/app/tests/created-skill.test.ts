@@ -6,6 +6,7 @@ import {
   collectCreatedSkills,
   createdSkillAccessLabel,
   createdSkillLibraryDetailId,
+  isOpenWorkSkillCall,
   savedSkillSentence,
   skillShareSentence,
   type CreatedSkillCard,
@@ -57,6 +58,19 @@ describe("created skill results", () => {
     expect(cards).toHaveLength(1)
     expect(card).toMatchObject({ skillId: "cob_crm", pluginId: "plg_crm", name: "Update CRM", mode: "created", anchorToolCallId: "call_create" })
     expect(card && createdSkillAccessLabel(card)).toBe("Only you")
+  })
+
+  test.each(["created", "updated"] as const)("a native Cloud save shows the %s skill card and activity", (mode) => {
+    const toolName = mode === "created" ? "create_skill" : "update_skill"
+    const call: DynamicToolUIPart = {
+      type: "dynamic-tool", toolName, toolCallId: "cloud-save", state: "output-available", input: {},
+      output: JSON.stringify({ ...saved, mode }),
+    }
+    const [card] = ready(collectCreatedSkills(turn([call]), { live: false }).cards)
+    expect(card).toMatchObject({ skillId: saved.skillId, pluginId: saved.pluginId, mode, anchorToolCallId: call.toolCallId })
+    expect(card && createdSkillAccessLabel(card)).toBe(mode === "created" ? "Only you" : "New version saved")
+    expect(isOpenWorkSkillCall(call)).toBe(true)
+    expect(savedSkillSentence(call)?.past).toBe(mode === "created" ? "Created the Update CRM skill" : "Updated the Update CRM skill")
   })
 
   test("prose never creates a card or claims sharing", () => {

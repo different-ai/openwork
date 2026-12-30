@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Arrivals · OpenWork</title><link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/desk.css">
+<script type="module" src="/arrivals.mjs"></script></head>
+<body>
+<header><a class="brand" href="/apps">OpenWork</a><span class="crumb">Front desk</span><span id="live" class="status">Connecting</span></header>
+<main class="wrap">
+  <div class="title"><div><span class="eyebrow">Visitor log</span><h1>Arrivals</h1></div><button id="refresh">Refresh</button></div>
+  <p role="alert" hidden></p>
+  <div class="split">
+    <section id="queue" class="panel" aria-label="Recent arrivals"></section>
+    <section class="panel" id="receipt" hidden>
+      <h2>Visit receipt</h2><p></p><canvas width="960" height="288" aria-label="Saved check-in mark"></canvas>
+      <button id="receive" class="primary">Meet visitor</button>
+    </section>
+  </div>
+</main>
+</body></html>

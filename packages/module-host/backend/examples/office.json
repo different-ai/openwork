@@ -1,0 +1,16 @@
+{
+  "organizationId": "demo",
+  "installationId": "office",
+  "backend": "meetings-v1",
+  "resources": {
+    "storage.read": "records-v1"
+  },
+  "reads": ["searchMeetings", "getMeeting"],
+  "tools": [
+    "getMeeting"
+  ],
+  "delegate": {
+    "actorId": "assistant",
+    "memberId": "alex"
+  }
+}

@@ -171,9 +171,11 @@ export function accessibleGatewayModels(rows: GatewayAccessRow[], providerId?: s
     if (!row.model) continue
     const id = createGatewayModelAlias({ modelGroupId: row.group.id, credentialSetId: row.credentialSet.id, gatewayProviderModelId: row.model.id })
     const name = row.group.profile ? row.group.name : `${row.model.name} (${row.group.name} / ${row.credentialSet.name})`
+    const { openworkPersistent: _untrusted, ...config } = providerId && isTrueFoundryProviderId(providerId)
+      ? publicTrueFoundryModelConfig(row.model.model_config) : gatewayModelProfileConfig(row.model.model_config, row.group.profile)
     models.set(id, { id, object: "model", created: 0, owned_by: row.model.gateway_provider_id,
       name, upstreamModelId: row.model.model_id, ...(row.group.profile ? { modelProfile: true } : {}),
-      config: { ...(providerId && isTrueFoundryProviderId(providerId) ? publicTrueFoundryModelConfig(row.model.model_config) : gatewayModelProfileConfig(row.model.model_config, row.group.profile)), id, name },
+      config: { ...config, id, name },
       modelGroupId: row.group.id, modelGroupName: row.group.name, credentialSetId: row.credentialSet.id, credentialSetName: row.credentialSet.name })
   }
   return [...models.values()].sort((a, b) => a.id.localeCompare(b.id))

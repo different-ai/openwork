@@ -1,0 +1,60 @@
+{
+  "binding": "briefs",
+  "descriptor": {
+    "protocol": "openwork.backend.v1",
+    "id": "daily-brief",
+    "revision": "v1",
+    "functions": [
+      {
+        "name": "readBrief",
+        "description": "Read the current member's shift assignments.",
+        "input": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "shift": {
+              "type": "string"
+            },
+            "assignments": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "time": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "location": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "time",
+                  "title",
+                  "location"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "shift",
+            "assignments"
+          ],
+          "additionalProperties": false
+        },
+        "permissions": [
+          "storage.read"
+        ],
+        "tool": false
+      }
+    ]
+  }
+}

@@ -1,5 +1,6 @@
 "use client"
 
+import { PublicPart } from "@openwork/ui/modules"
 import { Search } from "lucide-react"
 import {
   ChainOfThought,
@@ -34,21 +35,31 @@ export function WebsearchTool({ part }: WebsearchToolProps) {
   return (
     <ChainOfThought>
       <ChainOfThoughtStep>
-        <ChainOfThoughtTrigger leftIcon={<Search className="size-4" />}>
-          {results.length > 0 ? `Searching for "${part.input.query}"` : "Web search (No results)"}
+        <ChainOfThoughtTrigger leftIcon={
+          <PublicPart path="tools.webSearch.indicator" value={{ Icon: Search }}>
+            {({ Icon }) => <Icon className="size-4" />}
+          </PublicPart>
+        }>
+          {results.length > 0 ? `Searching for "${part.input.query}"` : (
+            <PublicPart path="tools.webSearch.empty" value={{ label: "Web search (No results)" }}>
+              {({ label }) => label}
+            </PublicPart>
+          )}
         </ChainOfThoughtTrigger>
         <ChainOfThoughtContent>
-          <div className="flex flex-wrap items-center gap-2">
-            {results.map((result) => (
-              <Source href={result.url} key={result.url}>
-                <SourceTrigger showFavicon />
-                <SourceContent
-                  title={result.title}
-                  description={result.description}
-                />
-              </Source>
-            ))}
-          </div>
+          <PublicPart path="tools.webSearch.sources" value={{ count: results.length }}>
+            <div className="flex flex-wrap items-center gap-2">
+              {results.map((result) => (
+                <Source href={result.url} key={result.url}>
+                  <SourceTrigger showFavicon />
+                  <SourceContent
+                    title={result.title}
+                    description={result.description}
+                  />
+                </Source>
+              ))}
+            </div>
+          </PublicPart>
         </ChainOfThoughtContent>
       </ChainOfThoughtStep>
     </ChainOfThought>

@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PERSONAL_AGENT_MEMORY_MAX_LENGTH, type PersonalAgentMemory, type SetPersonalAgentMemory } from "@openwork/types/den/personal-agents";
 import { ArrowLeft, Lock, X } from "lucide-react";
 
+import { useHostSubmit } from "@/react-app/kernel/modules/host-submit";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { DenApiError } from "@/app/lib/den";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -39,7 +41,11 @@ export function AgentRoutineHistory({ routines }: Pick<PersonalAgentMemory, "rou
   if (!routines.length) return null;
   return <section className="space-y-3 border-t border-border/60 pt-3">
     <div className="space-y-0.5">
-      <h3 className="text-[13px] font-medium text-foreground">{t("agents.memory_routine_history")}</h3>
+      <PublicPart path="agents.memory.history" value={{ label: t("agents.memory_routine_history") }}>
+        {({ label }) => (
+          <h3 className="text-[13px] font-medium text-foreground">{label}</h3>
+        )}
+      </PublicPart>
       <p className="text-xs text-muted-foreground">{t("agents.memory_routine_private")}</p>
     </div>
     {routines.map((routine) => <div key={routine.routineId} data-agent-routine-state={routine.name} className="space-y-1">
@@ -59,6 +65,7 @@ export function AgentMemoryView({ runtime, agentId, isOwner, query, onBack, onCl
   titlebar?: boolean;
 }) {
   const queryClient = useQueryClient();
+  const submit = useHostSubmit();
   const [draft, setDraft] = useState<SetPersonalAgentMemory | null>(null);
   const notesId = useId();
   const countId = useId();
@@ -93,40 +100,56 @@ export function AgentMemoryView({ runtime, agentId, isOwner, query, onBack, onCl
           : "h-11 border-b border-border/60 px-2.5",
       )}
     >
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label={t("agents.memory_back")}
-        className="rounded-lg text-muted-foreground hover:text-foreground titlebar-no-drag"
-        onClick={onBack}
-      >
-        <ArrowLeft aria-hidden="true" className="size-4" />
-      </Button>
-      <h2 className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">{t("agents.memory_title")}</h2>
+      <PublicPart path="agents.memory.back" value={{ label: t("agents.memory_back"), Icon: ArrowLeft, invoke: onBack }}>
+        {({ label, Icon, invoke }) => (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={label}
+            className="rounded-lg text-muted-foreground hover:text-foreground titlebar-no-drag"
+            onClick={invoke}
+          >
+            <Icon aria-hidden="true" className="size-4" />
+          </Button>
+        )}
+      </PublicPart>
+      <PublicPart path="agents.memory.heading" value={{ label: t("agents.memory_title") }}>
+        {({ label }) => (
+          <h2 className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">{label}</h2>
+        )}
+      </PublicPart>
       {memory?.canEdit && !draft && (
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          data-agent-memory-edit
-          className="h-7 px-2 text-xs titlebar-no-drag"
-          onClick={() => setDraft({ notes: memory.notes, expectedVersion: memory.version })}
-        >
-          {t("agents.memory_edit")}
-        </Button>
+        <PublicPart path="agents.memory.edit" value={{ label: t("agents.memory_edit"), invoke: () => setDraft({ notes: memory.notes, expectedVersion: memory.version }) }}>
+          {({ label, invoke }) => (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-agent-memory-edit
+              className="h-7 px-2 text-xs titlebar-no-drag"
+              onClick={invoke}
+            >
+              {label}
+            </Button>
+          )}
+        </PublicPart>
       )}
       {onClose && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={t("agents.panel_close")}
-          className="rounded-lg text-muted-foreground hover:text-foreground titlebar-no-drag"
-          onClick={onClose}
-        >
-          <X aria-hidden="true" className="size-4" />
-        </Button>
+        <PublicPart path="agents.panel.close" value={{ label: t("agents.panel_close"), Icon: X, invoke: onClose }}>
+          {({ label, Icon, invoke }) => (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={label}
+              className="rounded-lg text-muted-foreground hover:text-foreground titlebar-no-drag"
+              onClick={invoke}
+            >
+              <Icon aria-hidden="true" className="size-4" />
+            </Button>
+          )}
+        </PublicPart>
       )}
     </header>
   );
@@ -137,25 +160,47 @@ export function AgentMemoryView({ runtime, agentId, isOwner, query, onBack, onCl
       {query.isPending && <Skeleton className="h-20 w-full rounded-lg" />}
       {query.isError && <div className="flex items-center gap-2">
         <p role="status" className="text-xs text-muted-foreground">{t("agents.memory_load_failed")}</p>
-        {!conflict && <Button type="button" size="sm" variant="ghost" onClick={() => void reload()}>{t("agents.memory_reload")}</Button>}
+        {!conflict && <PublicPart path="agents.memory.reload" value={{ label: t("agents.memory_reload"), conflict, disabled: false }}>
+          {({ label }) => <Button type="button" size="sm" variant="ghost" onClick={() => void reload()}>{label}</Button>}
+        </PublicPart>}
       </div>}
       {memory && <>
-        {draft && memory.canEdit ? <form className="flex flex-col gap-2" onSubmit={(event) => {
-          event.preventDefault();
-          if (!conflict && !save.isPending && draft.notes.length <= PERSONAL_AGENT_MEMORY_MAX_LENGTH) save.mutate(draft);
-        }}>
-          <label className="text-[13px] font-medium text-foreground" htmlFor={notesId}>{t("agents.memory_notes")}</label>
-          <Textarea id={notesId} aria-describedby={countId} data-agent-memory-input className="min-h-32 text-[13px]" value={draft.notes} maxLength={PERSONAL_AGENT_MEMORY_MAX_LENGTH} readOnly={save.isPending} onChange={(event) => setDraft({ ...draft, notes: event.currentTarget.value })} />
-          <p id={countId} className="text-xs tabular-nums text-muted-foreground">{t("agents.memory_count", { count: draft.notes.length, max: PERSONAL_AGENT_MEMORY_MAX_LENGTH })}</p>
-          {conflict ? <div className="space-y-1">
-            <p role="alert" className="text-xs text-destructive">{t("agents.memory_conflict")}</p>
-            <Button type="button" size="sm" variant="outline" disabled={query.isFetching} onClick={() => void reload()}>{t("agents.memory_reload")}</Button>
-          </div> : save.isError && <p role="alert" className="text-xs text-destructive">{t("agents.memory_save_failed")}</p>}
-          <div className="flex items-center gap-2">
-            <Button type="submit" size="sm" data-agent-memory-save disabled={conflict || save.isPending}>{t("agents.memory_save")}</Button>
-            <Button type="button" size="sm" variant="ghost" disabled={save.isPending} onClick={() => { save.reset(); setDraft(null); }}>{t("agents.memory_cancel")}</Button>
-          </div>
-        </form> : <p data-agent-memory-notes className="whitespace-pre-wrap wrap-anywhere text-[13px] text-foreground">{memory.notes || t("agents.memory_empty")}</p>}
+        {draft && memory.canEdit ? <PublicPart path="agents.memory.form" value={{ busy: save.isPending, conflict }}>
+          <form className="flex flex-col gap-2" onSubmit={(event) => {
+            event.preventDefault();
+            if (!submit.accepts(event)) return;
+            if (!conflict && !save.isPending && draft.notes.length <= PERSONAL_AGENT_MEMORY_MAX_LENGTH) save.mutate(draft);
+          }}>
+            <PublicPart path="agents.memory.notes" value={{ label: t("agents.memory_notes"), readOnly: save.isPending }}>
+              {({ label, readOnly }) => (
+                <><label className="text-[13px] font-medium text-foreground" htmlFor={notesId}>{label}</label>
+                <Textarea id={notesId} aria-describedby={countId} data-agent-memory-input className="min-h-32 text-[13px]" value={draft.notes} maxLength={PERSONAL_AGENT_MEMORY_MAX_LENGTH} readOnly={readOnly} onChange={(event) => setDraft({ ...draft, notes: event.currentTarget.value })} /></>
+              )}
+            </PublicPart>
+            <p id={countId} className="text-xs tabular-nums text-muted-foreground">{t("agents.memory_count", { count: draft.notes.length, max: PERSONAL_AGENT_MEMORY_MAX_LENGTH })}</p>
+            {conflict ? <div className="space-y-1">
+              <p role="alert" className="text-xs text-destructive">{t("agents.memory_conflict")}</p>
+              <PublicPart path="agents.memory.reload" value={{ label: t("agents.memory_reload"), conflict, disabled: query.isFetching }}>
+                {({ label, disabled }) => (
+                  <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={() => void reload()}>{label}</Button>
+                )}
+              </PublicPart>
+            </div> : save.isError && <p role="alert" className="text-xs text-destructive">{t("agents.memory_save_failed")}</p>}
+            <div className="flex items-center gap-2">
+              <PublicPart path="agents.memory.save" value={{ disabled: conflict || save.isPending, conflict }}>
+                {({ disabled }) => (
+                  <Button ref={submit.button} type="submit" size="sm" data-agent-memory-save disabled={disabled}>{t("agents.memory_save")}</Button>
+                )}
+              </PublicPart>
+              <PublicPart path="agents.memory.cancel" value={{ label: t("agents.memory_cancel"), disabled: save.isPending }}>
+                {({ label, disabled }) => (
+                  <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => { save.reset(); setDraft(null); }}>{label}</Button>
+                )}
+              </PublicPart>
+            </div>
+          </form>
+        </PublicPart> : <p data-agent-memory-notes className="whitespace-pre-wrap wrap-anywhere text-[13px] text-foreground">{memory.notes ||
+          <PublicPart path="agents.memory.empty" value={{ label: t("agents.memory_empty") }}>{({ label }) => label}</PublicPart>}</p>}
         {updated && <p className="text-xs text-muted-foreground">{updated}</p>}
         {!memory.canEdit && <p className="flex items-start gap-2 text-xs text-muted-foreground"><Lock aria-hidden="true" className="size-4 shrink-0" />{t("agents.memory_readonly")}</p>}
         {isOwner && <AgentRoutineHistory routines={memory.routines} />}

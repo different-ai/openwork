@@ -49,7 +49,6 @@ import {
 import {
   extensionFilterLabel,
   extensionTaxonomyLabel,
-  libraryInventoryFilters,
   isLibraryMcpDirectoryEntry,
   matchesExtensionFilter,
   primaryLibraryFilter,
@@ -82,6 +81,9 @@ import { isDesktopRuntime, isWindowsPlatform } from "../../../../app/utils";
 import { t } from "../../../../i18n";
 import { Button } from "@/components/ui/button";
 import { CloudSignInBanner } from "@/react-app/domains/cloud/cloud-sign-in-banner";
+import { ModuleLibrary } from "@/react-app/kernel/modules/library";
+import { useModules } from "@/react-app/kernel/modules/runtime";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ConfirmModal } from "../../../design-system/modals/confirm-modal";
@@ -145,7 +147,7 @@ import { libraryConnectorCues } from "../library-connector-cues";
 import { useLibraryCloud, type LibraryEditableSkill, type LibraryShareTarget } from "../use-library-cloud";
 import { AddLibraryItemPage } from "./add-library-item-page";
 import { LibraryAddControl } from "./library-add-control";
-import { LibraryToolbar } from "./library-toolbar";
+import { LibraryCategories, LibraryToolbar } from "./library-toolbar";
 import {
   catalogConnectionNeedsSignIn,
   connectorSummary,
@@ -529,15 +531,19 @@ export function McpView(props: McpViewProps) {
     const url = openInDenLibraryUrl(denBaseUrl, target);
     if (!url) return null;
     return (
-      <Button
-        variant="outline"
-        size="sm"
-        className="w-fit"
-        onClick={() => void openDesktopUrl(url)}
-      >
-        {t("extensions.open_in_den")}
-        <ArrowUpRight size={13} />
-      </Button>
+      <PublicPart path="library.detail.openInDen" value={{ label: t("extensions.open_in_den"), Icon: ArrowUpRight }}>
+        {({ label, Icon }) => (
+          <Button
+            variant="outline"
+            size="sm"
+            className="w-fit"
+            onClick={() => void openDesktopUrl(url)}
+          >
+            {label}
+            <Icon size={13} />
+          </Button>
+        )}
+      </PublicPart>
     );
   };
   const setInventoryFilter = (nextFilter: ExtensionInventoryFilter) => {
@@ -610,15 +616,21 @@ export function McpView(props: McpViewProps) {
   const addDisabledReason = cloudIssue ?? (!props.createLibraryItem ? t("extensions.cloud_unavailable") : undefined);
   const signedOut = !libraryCloudSignedIn && denAuth.status !== "checking";
   const addControl = signedOut || props.guidedConnectors ? null : (
-    <LibraryAddControl
-      kinds={libraryAddKindsForFilter("all")}
-      connectorCues={connectorCues}
-      variant="default"
-      pending={denAuth.status === "checking"}
-      disabledReason={addDisabledReason}
-      label={t("extensions.add_to_library")}
-      onSelect={(kind) => handleAddKind(kind)}
-    />
+    <PublicPart path="library.add" value={{
+      label: t("extensions.add_to_library"), disabled: Boolean(addDisabledReason), pending: denAuth.status === "checking",
+    }}>
+      {({ label, pending }) => (
+        <LibraryAddControl
+          kinds={libraryAddKindsForFilter("all")}
+          connectorCues={connectorCues}
+          variant="default"
+          pending={pending}
+          disabledReason={addDisabledReason}
+          label={label}
+          onSelect={(kind) => handleAddKind(kind)}
+        />
+      )}
+    </PublicPart>
   );
   const libraryCloud = useLibraryCloud({
     client: cloudSession.client,
@@ -629,13 +641,16 @@ export function McpView(props: McpViewProps) {
   const libraryDirectory = libraryCloud.directory;
   const canManageCloudConnections = verifiedOrganization && isConnectAdminRole(organizationRole.data);
   const guided = props.guidedConnectors && libraryAddOptions.cloudSignedIn;
+  const nativeSections = useModules().modules.some(item => item.permissions.includes("library.add"));
   const canSetUp = verifiedOrganization && (libraryDirectory?.canSetUpConnectors ?? isConnectAdminRole(organizationRole.data));
-  const memberRequests = useConnectorRequests(cloudSession.client, cloudSession.baseUrl, activeOrganizationId, identity?.principalId, Boolean(guided && verifiedOrganization && !canSetUp));
+  const canRequest = Boolean(guided && verifiedOrganization && identity?.principalId && !canSetUp);
+  const memberRequests = useConnectorRequests(cloudSession.client, cloudSession.baseUrl, activeOrganizationId, identity?.principalId, canRequest);
   const discoveryAccess = guided ? {
     canSetUp,
     canAddPersonal: verifiedOrganization && props.allowManageExtensions && Boolean(props.createLibraryItem),
     request: {
       baseUrl: denBaseUrl,
+      scope: { baseUrl: cloudSession.baseUrl, organizationId: activeOrganizationId, principalId: identity?.principalId, canRequest },
       organization: cloudSession.activeOrganization?.name ?? props.organizationName ?? "your organization",
       ownerName: libraryDirectory?.ownerName,
       requests: memberRequests,
@@ -1600,6 +1615,9 @@ export function McpView(props: McpViewProps) {
       {detailPluginFile ? (() => {
         const { plugin, file } = detailPluginFile;
         const kind = libraryPluginFileKind(file.objectType);
+        const skill = kind === "skill" && file.skillOrigin === "openwork-connect"
+          ? installedSkills.find((item) => item.origin === "openwork-connect" && item.path === file.path)
+          : undefined;
         const chat = pluginChat([file], installedAgents);
         const agent = file.agentId ? installedAgents.find(item => item.name === file.agentId) : undefined;
         const taxonomy = kind === "skill" || kind === "command" || kind === "agent" || kind === "mcp" || kind === "app"
@@ -1613,8 +1631,8 @@ export function McpView(props: McpViewProps) {
             breadcrumbs={detailBreadcrumbs}
             backLabel={plugin.name}
             name={libraryPluginFileDisplayName(file)}
-            description={file.description ?? (file.connectCapabilityName ? `Provided by ${plugin.name}.` : `From ${plugin.name}.`)}
-            contentPreview={file.agentInstructions}
+            description={file.description ?? skill?.description ?? (file.connectCapabilityName ? `Provided by ${plugin.name}.` : `From ${plugin.name}.`)}
+            contentPreview={skill?.content ?? file.agentInstructions}
             taxonomy={taxonomy}
             connected={kind !== "agent" || Boolean(chat.agent)}
             disconnectedLabel={agent?.mode === "subagent" ? t("extensions.detail_subagent") : t("extensions.detail_agent_unavailable")}
@@ -1698,15 +1716,19 @@ export function McpView(props: McpViewProps) {
                   <span className="rounded-full border border-dls-border bg-dls-hover px-2 py-1 text-xs text-dls-secondary">{connection.credentialMode === "shared" ? "Org account" : "Your account"}</span>
                 </div>
                 {providerSettings ? (
-                  <Button variant="outline" size="sm" className="w-fit" onClick={() => openProviderSettings(providerSettings.url)}>
-                    {providerSettings.label}
-                    <ArrowUpRight size={13} />
-                  </Button>
+                  <PublicPart path="library.setup.providerSettings" value={{}}>
+                    <Button variant="outline" size="sm" className="w-fit" onClick={() => openProviderSettings(providerSettings.url)}>
+                      {providerSettings.label}
+                      <ArrowUpRight size={13} />
+                    </Button>
+                  </PublicPart>
                 ) : null}
                 {guided && canConfigureConnectors && (recordedState === "Ready" || recordedState === "Checking…") && (
-                  <Button variant="outline" size="sm" className="w-fit" disabled={recordedState === "Checking…"} onClick={() => void checkAgain(connection.id)}>
-                    {recordedState === "Checking…" ? "Checking…" : "Check again"}
-                  </Button>
+                  <PublicPart path="library.setup.verify" value={{ location: "detail", busy: recordedState === "Checking…", disabled: recordedState === "Checking…" }}>
+                    <Button variant="outline" size="sm" className="w-fit" disabled={recordedState === "Checking…"} onClick={() => void checkAgain(connection.id)}>
+                      {recordedState === "Checking…" ? "Checking…" : "Check again"}
+                    </Button>
+                  </PublicPart>
                 )}
                 {openInDenAction({ id: detailOrgMcpItem.id })}
               </div>
@@ -2002,7 +2024,14 @@ export function McpView(props: McpViewProps) {
           trailing={adminRepair && discoveryAccess ? (
             <ConnectorAccessRequest context={discoveryAccess.request} name={item.name} presetId={connection.nativeProviderKey ?? connectorPresets.find(preset => preset.url === connection.url)?.presetId} />
           ) : showCheck ? (
-            <Button size="sm" variant="outline" disabled={!canConfigureConnectors || recordedState === "Checking…"} title={!canConfigureConnectors ? "An admin can check this connection." : undefined} onClick={() => void checkAgain(connection.id)}>{recordedState === "Checking…" ? "Checking…" : recordedState === "Not checked" ? "Check now" : "Check again"}</Button>
+            <PublicPart path="library.setup.verify" value={{
+              location: "row", busy: recordedState === "Checking…", disabled: !canConfigureConnectors || recordedState === "Checking…",
+            }}>
+              <Button size="sm" variant="outline" disabled={!canConfigureConnectors || recordedState === "Checking…"}
+                title={!canConfigureConnectors ? "An admin can check this connection." : undefined} onClick={() => void checkAgain(connection.id)}>
+                {recordedState === "Checking…" ? "Checking…" : recordedState === "Not checked" ? "Check now" : "Check again"}
+              </Button>
+            </PublicPart>
           ) : undefined}
           onClick={() => openDetail({ kind: "org-mcp", item })}
         />
@@ -2046,7 +2075,9 @@ export function McpView(props: McpViewProps) {
           onNextAction={startSignIn}
           onClick={startSignIn ?? libraryModels.onOpenAiProviders}
           trailing={waiting ? (
-            <Button size="sm" variant="ghost" onClick={libraryModels.onCancelSignIn}>{t("common.cancel")}</Button>
+            <PublicPart path="library.inventory.entry.cancelSignIn" value={{ label: t("common.cancel") }}>
+              {({ label }) => <Button size="sm" variant="ghost" onClick={libraryModels.onCancelSignIn}>{label}</Button>}
+            </PublicPart>
           ) : undefined}
         />
       ),
@@ -2079,21 +2110,23 @@ export function McpView(props: McpViewProps) {
     setScreen({ kind: "catalog" });
   };
   const renderCatalog = (preview = false) => (
-    <LibraryConnectorCatalogPage
-      guided={guided}
-      access={discoveryAccess}
-      embedded={guided}
-      preview={preview}
-      onBrowse={browse}
-      search={guided ? discovering ? { query: connectorQuery, setQuery: setConnectorQuery } : { query: search, setQuery: setSearch } : undefined}
-      presets={preview ? suggestions : catalog}
-      loadState={preview ? { kind: "ready" } : catalogState}
-      addedUrls={addedConnectorUrls}
-      signInsByUrl={connectorSignInsByUrl}
-      onBack={() => toList()}
-      onPick={preset => setScreen({ kind: "connector-setup", preset, from: screen.kind === "catalog" ? "catalog" : "list" })}
-      onSomethingElse={() => handleAddKind("mcp")}
-    />
+    <PublicPart path="library.catalog" value={{ guided: Boolean(guided), preview, state: preview ? "ready" : catalogState.kind }}>
+      <LibraryConnectorCatalogPage
+        guided={guided}
+        access={discoveryAccess}
+        embedded={guided}
+        preview={preview}
+        onBrowse={browse}
+        search={guided ? discovering ? { query: connectorQuery, setQuery: setConnectorQuery } : { query: search, setQuery: setSearch } : undefined}
+        presets={preview ? suggestions : catalog}
+        loadState={preview ? { kind: "ready" } : catalogState}
+        addedUrls={addedConnectorUrls}
+        signInsByUrl={connectorSignInsByUrl}
+        onBack={() => toList()}
+        onPick={preset => setScreen({ kind: "connector-setup", preset, from: screen.kind === "catalog" ? "catalog" : "list" })}
+        onSomethingElse={() => handleAddKind("mcp")}
+      />
+    </PublicPart>
   );
   const suggestions = canDiscover ? catalog.filter(preset => !addedConnectorUrls.has(preset.url) && (
     search.trim() ? matchesConnector(preset, search) : suitePresets.some(suite => suite.presetId === preset.presetId)
@@ -2158,17 +2191,19 @@ export function McpView(props: McpViewProps) {
     const preset = screen.preset;
     const connectorSetupUrl = denConnectorSetupUrl(denBaseUrl, preset.presetId);
     return (
-      <LibraryConnectorSetupPage
-        guided={props.guidedConnectors}
-        preset={preset}
-        canSetUpOrganizationApp={discoveryAccess?.canSetUp ?? canManageCloudConnections}
-        onSetUpInCloud={connectorSetupUrl ? () => {
-          void openDesktopUrl(connectorSetupUrl);
-        } : undefined}
-        onBack={guided ? () => setScreen({ kind: screen.from }) : toList}
-        onCatalog={() => setScreen({ kind: screen.from })}
-        onSubmit={(input) => handleConnectorSetup(preset, input)}
-      />
+      <PublicPart path="library.setup" value={{ guided: Boolean(props.guidedConnectors) }}>
+        <LibraryConnectorSetupPage
+          guided={props.guidedConnectors}
+          preset={preset}
+          canSetUpOrganizationApp={discoveryAccess?.canSetUp ?? canManageCloudConnections}
+          onSetUpInCloud={connectorSetupUrl ? () => {
+            void openDesktopUrl(connectorSetupUrl);
+          } : undefined}
+          onBack={guided ? () => setScreen({ kind: screen.from }) : toList}
+          onCatalog={() => setScreen({ kind: screen.from })}
+          onSubmit={(input) => handleConnectorSetup(preset, input)}
+        />
+      </PublicPart>
     );
   }
   if (screen.kind === "share" && sharePlugin) {
@@ -2217,33 +2252,46 @@ export function McpView(props: McpViewProps) {
     return (
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 animate-in fade-in duration-300">
         {detailBreadcrumbs ? <LibraryBreadcrumbs items={detailBreadcrumbs} /> : (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="-ml-2 w-fit gap-1 px-2 text-muted-foreground"
-            onClick={closeDetail}
-          >
-            <ChevronLeft size={16} />
-            {t("extensions.title")}
-          </Button>
+          <PublicPart path="library.detail.back" value={{ label: t("extensions.title"), Icon: ChevronLeft }}>
+            {({ label, Icon }) => (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="-ml-2 w-fit gap-1 px-2 text-muted-foreground"
+                onClick={closeDetail}
+              >
+                <Icon size={16} />
+                {label}
+              </Button>
+            )}
+          </PublicPart>
         )}
         {props.inventoryLoading === true || pendingPlugin ? (
-          <p className="flex items-center gap-2 text-sm text-dls-secondary">
-            <Loader2 size={14} className="animate-spin" />
-            {t("extensions.detail_loading")}
-          </p>
+          <PublicPart path="library.detail.loading" value={{ label: t("extensions.detail_loading") }}>
+            {({ label }) => (
+              <p className="flex items-center gap-2 text-sm text-dls-secondary">
+                <Loader2 size={14} className="animate-spin" />
+                {label}
+              </p>
+            )}
+          </PublicPart>
         ) : (
-          <p className="text-sm text-dls-secondary">{t("extensions.detail_unavailable")}</p>
+          <PublicPart path="library.detail.unavailable" value={{ label: t("extensions.detail_unavailable") }}>
+            {({ label }) => <p className="text-sm text-dls-secondary">{label}</p>}
+          </PublicPart>
         )}
       </div>
     );
   }
 
+  const managedUnavailable = !discovering && localServers.length > 0 && props.managedOAuthAvailable === false;
   return (
     <section className="w-full animate-in fade-in duration-300">
       {props.headerActionsTarget ? createPortal(addControl, props.headerActionsTarget) : props.headerActionsTarget === undefined ? (
         <div className="mb-5 flex h-[52px] items-center justify-between border-b border-dls-border px-6">
-          <h1 className="text-base leading-6 font-medium">{t("extensions.title")}</h1>
+          <PublicPart path="library.heading" value={{ label: t("extensions.title") }}>
+            {({ label }) => <h1 className="text-base leading-6 font-medium">{label}</h1>}
+          </PublicPart>
           {addControl}
         </div>
       ) : null}
@@ -2281,86 +2329,86 @@ export function McpView(props: McpViewProps) {
         />
       ) : null}
 
-      {discoveryAccess ? (
-        <LibraryToolbar
-          filter={filter} models={Boolean(props.libraryModels)} onFilter={setInventoryFilter}
-          needsSignIn={needsSignInCount} onlyNeedsSignIn={onlyNeedsSignIn} toggleSignIn={toggleNeedsSignIn}
-          browsing={discovering} restricted={!discoveryAccess.canSetUp && !discoveryAccess.canAddPersonal}
-          query={discovering ? connectorQuery : search} onSearch={discovering ? setConnectorQuery : setSearch}
-          onAdd={handleAddKind} onBrowse={browse} onBack={toList}
-          onRefresh={props.onRefresh ? refreshLibrary : undefined} busy={props.busy} disabledReason={addDisabledReason}
-          warning={<LibraryStatusWarning message={props.mcpStatus} />}
-        />
-      ) : (
-        <div className="mb-5 flex flex-wrap items-center gap-1.5" aria-label={t("extensions.filters_label")}>
-          {libraryInventoryFilters({ models: Boolean(props.libraryModels) }).map((f) => {
-            const selected = filter === f;
-            return (
-              <button
-                key={f}
-                type="button"
-                aria-pressed={selected}
-                onClick={() => setInventoryFilter(f)}
-                className={`inline-flex h-7 items-center rounded-full px-3 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring ${
-                  selected
-                    ? "bg-foreground text-background"
-                    : "bg-dls-hover text-dls-text hover:bg-dls-border/60"
-                }`}
-              >
-                {extensionFilterLabel(f)}
-              </button>
-            );
-          })}
-          {needsSignInCount > 0 || onlyNeedsSignIn ? (
-            <>
-              <span className="mx-1 h-4 w-px bg-border" aria-hidden />
-              <button
-                type="button"
-                aria-pressed={onlyNeedsSignIn}
-                onClick={toggleNeedsSignIn}
-                data-testid="library-needs-sign-in-filter"
-                className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring ${
-                  onlyNeedsSignIn
-                    ? "border-foreground bg-foreground text-background"
-                    : "border-border bg-background text-muted-foreground hover:border-foreground/40 hover:text-foreground"
-                }`}
-              >
-                <span className="size-1.5 rounded-full bg-amber-9" aria-hidden />
-                {t("extensions.filter_needs_sign_in")}
-                <span className={onlyNeedsSignIn ? "text-background/70" : "text-dls-secondary"}>{needsSignInCount}</span>
-              </button>
-            </>
-          ) : null}
-          <div className="ml-auto flex items-center gap-1">
-            <div className="mr-1 w-[min(220px,40vw)]">
-              <SettingsListSearchInput
-                containerClassName="h-[30px] rounded-lg bg-background hover:bg-background"
-                placeholder={t("extensions.search_placeholder")}
-                aria-label={t("extensions.search_placeholder")}
-                value={search}
-                onChange={event => setSearch(event.currentTarget.value)}
-              />
+      <PublicPart path="library.view" value={{}} active={!nativeSections && !managedUnavailable && !discovering && filter !== "plugin"}>
+        {discoveryAccess ? (
+          <LibraryToolbar
+            filter={filter} models={Boolean(props.libraryModels)} onFilter={setInventoryFilter}
+            needsSignIn={needsSignInCount} onlyNeedsSignIn={onlyNeedsSignIn} toggleSignIn={toggleNeedsSignIn}
+            browsing={discovering} restricted={!discoveryAccess.canSetUp && !discoveryAccess.canAddPersonal}
+            query={discovering ? connectorQuery : search} onSearch={discovering ? setConnectorQuery : setSearch}
+            onAdd={handleAddKind} onBrowse={browse} onBack={toList}
+            onRefresh={props.onRefresh ? refreshLibrary : undefined} busy={props.busy} disabledReason={addDisabledReason}
+            warning={<LibraryStatusWarning message={props.mcpStatus} />}
+          />
+        ) : (
+          <PublicPart path="library.toolbar" value={{ category: filter, browsing: false, guided: false }}>
+            <div className="mb-5 flex flex-wrap items-center gap-1.5" aria-label={t("extensions.filters_label")}>
+              <LibraryCategories filter={filter} models={Boolean(props.libraryModels)} onFilter={setInventoryFilter} />
+              {needsSignInCount > 0 || onlyNeedsSignIn ? (
+                <>
+                  <span className="mx-1 h-4 w-px bg-border" aria-hidden />
+                  <PublicPart path="library.toolbar.needsSignIn" value={{ label: t("extensions.filter_needs_sign_in"), count: needsSignInCount, selected: onlyNeedsSignIn, invoke: toggleNeedsSignIn }}>
+                    {({ label, count, selected, invoke }) => (
+                      <button
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={invoke}
+                        data-testid="library-needs-sign-in-filter"
+                        className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring ${
+                          selected
+                            ? "border-foreground bg-foreground text-background"
+                            : "border-border bg-background text-muted-foreground hover:border-foreground/40 hover:text-foreground"
+                        }`}
+                      >
+                        <span className="size-1.5 rounded-full bg-amber-9" aria-hidden />
+                        {label}
+                        <span className={selected ? "text-background/70" : "text-dls-secondary"}>{count}</span>
+                      </button>
+                    )}
+                  </PublicPart>
+                </>
+              ) : null}
+              <div className="ml-auto flex items-center gap-1">
+                <div className="mr-1 w-[min(220px,40vw)]">
+                  <PublicPart path="library.toolbar.search" value={{ placeholder: t("extensions.search_placeholder"), browsing: false, searching: Boolean(search.trim()) }}>
+                    {({ placeholder }) => (
+                      <SettingsListSearchInput
+                        containerClassName="h-[30px] rounded-lg bg-background hover:bg-background"
+                        placeholder={placeholder}
+                        aria-label={placeholder}
+                        value={search}
+                        onChange={event => setSearch(event.currentTarget.value)}
+                      />
+                    )}
+                  </PublicPart>
+                </div>
+                {props.onRefresh ? (
+                  <RefreshButton className="h-[30px] w-8 rounded-lg hover:bg-dls-hover" busy={props.busy} onRefresh={refreshLibrary}>
+                    {t("common.refresh")}
+                  </RefreshButton>
+                ) : null}
+                <LibraryStatusWarning message={props.mcpStatus} />
+              </div>
             </div>
-            {props.onRefresh ? (
-              <RefreshButton className="h-[30px] w-8 rounded-lg hover:bg-dls-hover" busy={props.busy} onRefresh={refreshLibrary}>
-                {t("common.refresh")}
-              </RefreshButton>
-            ) : null}
-            <LibraryStatusWarning message={props.mcpStatus} />
-          </div>
-        </div>
-      )}
+          </PublicPart>
+        )}
 
-      {!discovering && localServers.length > 0 && props.managedOAuthAvailable === false ? (
-        <div
-          data-testid="mcp-managed-oauth-unavailable"
-          className="mb-4 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-foreground"
-        >
-          {t("mcp.managed_oauth_unavailable")}
-        </div>
-      ) : null}
+        {managedUnavailable ? (
+          <PublicPart path="library.mcp.managedUnavailable" value={{}}>
+            <div
+              data-testid="mcp-managed-oauth-unavailable"
+              className="mb-4 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-foreground"
+            >
+              {t("mcp.managed_oauth_unavailable")}
+            </div>
+          </PublicPart>
+        ) : null}
 
-      {discovering ? renderCatalog() : inventory}
+        {!discovering && filter === "all" && !onlyNeedsSignIn && !search.trim() ? (
+          <ModuleLibrary key={JSON.stringify([cloudSession.baseUrl, activeOrganizationId, identity?.principalId])} />
+        ) : null}
+        {discovering ? renderCatalog() : inventory}
+      </PublicPart>
 
       {!discovering && filter === "plugin" && props.pluginsContent ? <div className="mt-6">{props.pluginsContent}</div> : null}
 
@@ -2504,31 +2552,33 @@ export function LibraryStatusWarning({ message }: { message: string | null }) {
   if (!message?.trim()) return null;
   const tone = libraryStatusTone(message);
   return (
-    <Tooltip>
-      <TooltipTrigger render={
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className={tone === "warning"
-            ? "h-[30px] w-8 rounded-lg bg-amber-3 text-amber-11 hover:bg-amber-4"
-            : "h-[30px] w-8 rounded-lg text-dls-secondary hover:bg-dls-hover"}
-          aria-label={t("extensions.mcp_status")}
-          aria-describedby={descriptionId}
+    <PublicPart path="library.toolbar.status" value={{ tone }}>
+      <Tooltip>
+        <TooltipTrigger render={
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className={tone === "warning"
+              ? "h-[30px] w-8 rounded-lg bg-amber-3 text-amber-11 hover:bg-amber-4"
+              : "h-[30px] w-8 rounded-lg text-dls-secondary hover:bg-dls-hover"}
+            aria-label={t("extensions.mcp_status")}
+            aria-describedby={descriptionId}
+          >
+            {tone === "warning" ? <TriangleAlert size={15} /> : <Info size={15} />}
+          </Button>
+        } />
+        <TooltipContent
+          id={descriptionId}
+          role="tooltip"
+          side="bottom"
+          align="end"
+          className="max-w-[min(432px,calc(100vw-32px))] flex-col items-start gap-2 rounded-[8px] border border-[#e5e5e5] bg-white p-4 text-[#202020] shadow-[0_4px_12px_rgba(0,0,0,0.08),0_16px_32px_rgba(0,0,0,0.08)] [&>[aria-hidden=true]]:border-t [&>[aria-hidden=true]]:border-l [&>[aria-hidden=true]]:border-[#e5e5e5] [&>[aria-hidden=true]]:bg-white [&>[aria-hidden=true]]:fill-white"
         >
-          {tone === "warning" ? <TriangleAlert size={15} /> : <Info size={15} />}
-        </Button>
-      } />
-      <TooltipContent
-        id={descriptionId}
-        role="tooltip"
-        side="bottom"
-        align="end"
-        className="max-w-[min(432px,calc(100vw-32px))] flex-col items-start gap-2 rounded-[8px] border border-[#e5e5e5] bg-white p-4 text-[#202020] shadow-[0_4px_12px_rgba(0,0,0,0.08),0_16px_32px_rgba(0,0,0,0.08)] [&>[aria-hidden=true]]:border-t [&>[aria-hidden=true]]:border-l [&>[aria-hidden=true]]:border-[#e5e5e5] [&>[aria-hidden=true]]:bg-white [&>[aria-hidden=true]]:fill-white"
-      >
-        <span className="text-sm leading-5 font-medium">{t("extensions.mcp_status")}</span>
-        <span className="whitespace-pre-wrap wrap-break-word text-[13px] leading-5">{message}</span>
-      </TooltipContent>
-    </Tooltip>
+          <span className="text-sm leading-5 font-medium">{t("extensions.mcp_status")}</span>
+          <span className="whitespace-pre-wrap wrap-break-word text-[13px] leading-5">{message}</span>
+        </TooltipContent>
+      </Tooltip>
+    </PublicPart>
   );
 }
 
@@ -2556,19 +2606,31 @@ export function LibraryEmptyState(props: {
       || t(category === "skill" ? "extensions.empty_skill_hint" : category === "plugin" ? "extensions.empty_plugin_hint" : category === "model" ? "extensions.empty_model_hint" : "extensions.empty_all_hint");
   const addKind = libraryAddKindsForFilter(category)[0];
   return (
-    <div className="flex flex-col items-center gap-3 rounded-[10px] border border-dashed border-dls-border bg-dls-surface px-6 py-12 text-center">
-      <h2 className="text-[15px] font-medium text-dls-text">{title}</h2>
-      <p className="max-w-md text-[13px] text-dls-secondary">{description}</p>
-      {props.searching ? (
-        <Button variant="outline" onClick={props.onClearSearch}>{t("extensions.clear_filters")}</Button>
-      ) : props.onRefresh ? (
-        <Button variant="outline" onClick={props.onRefresh}>{t("common.refresh")}</Button>
-      ) : props.onOpenCloudAccount && category !== "all" ? (
-        <Button variant="outline" onClick={props.onOpenCloudAccount}>{t("extensions.open_cloud_account")}</Button>
-      ) : props.onAdd && addKind ? (
-        <LibraryAddControl kinds={[addKind]} onSelect={() => props.onAdd?.()} />
-      ) : null}
-    </div>
+    <PublicPart path="library.inventory.empty" value={{
+      title, category, searching: props.searching, failed: Boolean(props.error), unavailable: Boolean(props.cloudIssue),
+    }}>
+      {({ title }) => (
+        <div className="flex flex-col items-center gap-3 rounded-[10px] border border-dashed border-dls-border bg-dls-surface px-6 py-12 text-center">
+          <h2 className="text-[15px] font-medium text-dls-text">{title}</h2>
+          <p className="max-w-md text-[13px] text-dls-secondary">{description}</p>
+          {props.searching ? (
+            <PublicPart path="library.inventory.empty.clear" value={{ label: t("extensions.clear_filters"), invoke: props.onClearSearch }}>
+              {({ label, invoke }) => <Button variant="outline" onClick={invoke}>{label}</Button>}
+            </PublicPart>
+          ) : props.onRefresh ? (
+            <PublicPart path="library.inventory.empty.refresh" value={{ label: t("common.refresh") }}>
+              {({ label }) => <Button variant="outline" onClick={props.onRefresh}>{label}</Button>}
+            </PublicPart>
+          ) : props.onOpenCloudAccount && category !== "all" ? (
+            <PublicPart path="library.inventory.empty.account" value={{ label: t("extensions.open_cloud_account") }}>
+              {({ label }) => <Button variant="outline" onClick={props.onOpenCloudAccount}>{label}</Button>}
+            </PublicPart>
+          ) : props.onAdd && addKind ? (
+            <LibraryAddControl kinds={[addKind]} onSelect={() => props.onAdd?.()} />
+          ) : null}
+        </div>
+      )}
+    </PublicPart>
   );
 }
 
@@ -2594,13 +2656,17 @@ function librarySectionLabel(section: LibrarySection) {
   }
 }
 
-function LibrarySectionHeader(props: { section: LibrarySection; label: string; meta?: string | null }) {
+function LibrarySectionHeader(props: { section: LibrarySection; label: string; meta?: string | null; locked?: boolean }) {
   return (
     <div className="flex items-center justify-between gap-3 border-b border-dls-border pb-1.5">
-      <h2 className="flex items-center gap-1.5 text-xs font-medium text-dls-text">
-        {props.section === "mac" ? <Laptop size={12} /> : null}
-        {props.label}
-      </h2>
+      <PublicPart path="library.inventory.section.heading" value={{ section: props.section, label: props.label, locked: Boolean(props.locked) }}>
+        {({ label }) => (
+          <h2 className="flex items-center gap-1.5 text-xs font-medium text-dls-text">
+            {props.section === "mac" ? <Laptop size={12} /> : null}
+            {label}
+          </h2>
+        )}
+      </PublicPart>
       {props.meta ? <span data-library-section-meta={props.section} className="text-xs text-dls-secondary">{props.meta}</span> : null}
     </div>
   );
@@ -2614,19 +2680,21 @@ const lockedLibraryPreviews: Array<{ name: string; description: string; iconSrc:
 
 function LibrarySignUpBanner(props: { onSignUp?: () => void }) {
   return (
-    <CloudSignInBanner
-      testId="library-sign-up-banner"
-      message={t("extensions.sign_up_banner")}
-      onSignIn={props.onSignUp}
-      media={lockedLibraryPreviews.map((preview) => {
-        const src = resolveExtensionIconUrl({ iconSrc: preview.iconSrc });
-        return (
-          <span key={preview.name} className="flex size-7 items-center justify-center rounded-lg border border-dls-border bg-dls-surface">
-            {src ? <img src={src} alt="" width={16} height={16} loading="lazy" className="block" /> : null}
-          </span>
-        );
-      })}
-    />
+    <PublicPart path="library.inventory.signUp" value={{}}>
+      <CloudSignInBanner
+        testId="library-sign-up-banner"
+        message={t("extensions.sign_up_banner")}
+        onSignIn={props.onSignUp}
+        media={lockedLibraryPreviews.map((preview) => {
+          const src = resolveExtensionIconUrl({ iconSrc: preview.iconSrc });
+          return (
+            <span key={preview.name} className="flex size-7 items-center justify-center rounded-lg border border-dls-border bg-dls-surface">
+              {src ? <img src={src} alt="" width={16} height={16} loading="lazy" className="block" /> : null}
+            </span>
+          );
+        })}
+      />
+    </PublicPart>
   );
 }
 
@@ -2657,50 +2725,63 @@ export function LibraryInventory(props: {
   return (
     <div className="space-y-6">
       {props.signedOut ? <LibrarySignUpBanner onSignUp={props.onSignUp} /> : null}
-      {sections.length === 0 && props.loading ? (
-        <div className="flex flex-col gap-2">
-          {[0, 1, 2].map((index) => (
-            <Skeleton key={index} className="h-[42px] rounded-lg" />
-          ))}
-        </div>
-      ) : sections.length === 0 && !showLocked ? props.emptyState ?? null : (
-        <div>
-          <div className="space-y-6">
-            {sections.map(({ section, rows }) => (
-              <div key={section} data-library-section={section}>
-                <LibrarySectionHeader section={section} label={librarySectionLabel(section)} meta={props.sectionMeta?.[section]} />
-                <div className={containerClassName}>
-                  {rows.map((row) => (
-                    <div key={row.key} data-library-row-key={row.key}>{row.node}</div>
-                  ))}
-                </div>
-              </div>
+      <PublicPart path="library.inventory" value={{
+        category, searching: Boolean(needle), onlyNeedsSignIn: Boolean(props.onlyNeedsSignIn),
+        count: visible.length, loading: props.loading, signedOut: Boolean(props.signedOut),
+      }}>
+        {sections.length === 0 && props.loading ? (
+          <div className="flex flex-col gap-2">
+            {[0, 1, 2].map((index) => (
+              <Skeleton key={index} className="h-[42px] rounded-lg" />
             ))}
-            {props.suggestions}
-            {showLocked ? (
-              <div data-library-section="locked">
-                <LibrarySectionHeader section="openwork" label={t("extensions.section_openwork_locked")} />
-                <div className={containerClassName}>
-                  {lockedLibraryPreviews.map((preview) => (
-                    <div key={preview.name} className="opacity-60" data-library-locked={preview.name}>
-                      <ExtensionCard
-                        name={preview.name}
-                        description={preview.description}
-                        iconSrc={preview.iconSrc}
-                        taxonomy="connection"
-                        disabled
-                        statusChip={{ label: t("extensions.row_chip_sign_in"), tone: "attention" }}
-                        trailing={<Lock size={13} className="text-dls-secondary" aria-label={t("extensions.row_locked")} />}
-                      />
-                    </div>
-                  ))}
-                </div>
-                <p className="mt-2.5 px-0.5 text-xs text-dls-secondary">{t("extensions.locked_more")}</p>
-              </div>
-            ) : null}
           </div>
-        </div>
-      )}
+        ) : sections.length === 0 && !showLocked ? props.emptyState ?? null : (
+          <div>
+            <div className="space-y-6">
+              {sections.map(({ section, rows }) => (
+                <PublicPart key={section} path="library.inventory.section" value={{
+                  section,
+                  count: rows.length,
+                  slots: {
+                    heading: <LibrarySectionHeader section={section} label={librarySectionLabel(section)} meta={props.sectionMeta?.[section]} />,
+                    rows: (
+                      <div className={containerClassName}>
+                        {rows.map((row) => (
+                          <div key={row.key} data-library-row-key={row.key}>{row.node}</div>
+                        ))}
+                      </div>
+                    ),
+                  },
+                }}>
+                  {({ slots }) => <div data-library-section={section}>{slots.heading}{slots.rows}</div>}
+                </PublicPart>
+              ))}
+              {props.suggestions}
+              {showLocked ? (
+                <div data-library-section="locked">
+                  <LibrarySectionHeader section="openwork" label={t("extensions.section_openwork_locked")} locked />
+                  <div className={containerClassName}>
+                    {lockedLibraryPreviews.map((preview) => (
+                      <div key={preview.name} className="opacity-60" data-library-locked={preview.name}>
+                        <ExtensionCard
+                          name={preview.name}
+                          description={preview.description}
+                          iconSrc={preview.iconSrc}
+                          taxonomy="connection"
+                          disabled
+                          statusChip={{ label: t("extensions.row_chip_sign_in"), tone: "attention" }}
+                          trailing={<Lock size={13} className="text-dls-secondary" aria-label={t("extensions.row_locked")} />}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  <p className="mt-2.5 px-0.5 text-xs text-dls-secondary">{t("extensions.locked_more")}</p>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        )}
+      </PublicPart>
     </div>
   );
 }
@@ -2730,63 +2811,73 @@ function McpConfiguredServerDetails(props: McpConfiguredServerDetailsProps) {
   return (
     <div className="space-y-3 rounded-xl border border-dls-border bg-dls-surface px-4 py-3">
       <div className="flex items-center gap-2">
-        <span className="rounded-md border border-dls-border bg-dls-surface px-2 py-0.5 text-[10px] font-medium text-dls-text">
-          {t("mcp.cap_tools")}
-        </span>
+        <PublicPart path="library.mcp.capability" value={{ kind: "tools", label: t("mcp.cap_tools") }}>
+          {({ label }) => <span className="rounded-md border border-dls-border bg-dls-surface px-2 py-0.5 text-[10px] font-medium text-dls-text">{label}</span>}
+        </PublicPart>
         {props.entry.config.type === "remote" ? (
-          <span className="rounded-md border border-dls-border bg-dls-surface px-2 py-0.5 text-[10px] font-medium text-dls-text">
-            {t("mcp.cap_signin")}
-          </span>
+          <PublicPart path="library.mcp.capability" value={{ kind: "signIn", label: t("mcp.cap_signin") }}>
+            {({ label }) => <span className="rounded-md border border-dls-border bg-dls-surface px-2 py-0.5 text-[10px] font-medium text-dls-text">{label}</span>}
+          </PublicPart>
         ) : null}
       </div>
       {props.errorInfo ? <div className="rounded-lg border border-red-6 bg-red-2 px-3 py-2 text-xs text-red-11">{props.errorInfo}</div> : null}
       {props.entry.managedOAuth?.status === "reconnect_required" && props.entry.managedOAuth.lastError ? (
-        <div
-          data-testid="mcp-managed-reconnect-reason"
-          className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-foreground"
-        >
-          {props.entry.managedOAuth.lastError}
-        </div>
+        <PublicPart path="library.mcp.reconnectReason" value={{}}>
+          <div
+            data-testid="mcp-managed-reconnect-reason"
+            className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-foreground"
+          >
+            {props.entry.managedOAuth.lastError}
+          </div>
+        </PublicPart>
       ) : null}
-      <details className="group">
-        <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[11px] text-dls-secondary transition-colors hover:text-dls-text">
-          <Code2 size={11} />
-          {t("mcp.technical_details")}
-          <ChevronDown size={10} className="transition-transform group-open:rotate-180" />
-        </summary>
-        <div className="mt-1.5 break-all rounded-lg bg-dls-hover px-3 py-2 font-mono text-[11px] text-dls-secondary">
-          {props.entry.config.type === "remote" ? props.entry.config.url : props.entry.config.command?.join(" ")}
-        </div>
-      </details>
+      <PublicPart path="library.mcp.details" value={{ label: t("mcp.technical_details"), remote: props.entry.config.type === "remote" }}>
+        {({ label }) => (
+          <details className="group">
+            <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[11px] text-dls-secondary transition-colors hover:text-dls-text">
+              <Code2 size={11} />
+              {label}
+              <ChevronDown size={10} className="transition-transform group-open:rotate-180" />
+            </summary>
+            <div className="mt-1.5 break-all rounded-lg bg-dls-hover px-3 py-2 font-mono text-[11px] text-dls-secondary">
+              {props.entry.config.type === "remote" ? props.entry.config.url : props.entry.config.command?.join(" ")}
+            </div>
+          </details>
+        )}
+      </PublicPart>
       <McpConfiguredServerAuthActions {...props} />
       <div className="flex justify-end gap-2 pt-1">
         {props.onToggleEnabled && props.entry.source !== "config.global" ? (
+          <PublicPart path="library.mcp.toggle" value={{ enabled: props.entry.config.enabled !== false, disabled: props.busy || props.togglingMcp === props.entry.name }}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={props.busy || props.togglingMcp === props.entry.name}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (props.togglingMcp) return;
+                const next = props.entry.config.enabled !== false ? false : true;
+                props.onToggleBusy(props.entry.name);
+                void Promise.resolve(props.onToggleEnabled?.(props.entry.name, next)).finally(() => props.onToggleBusy(null));
+              }}
+            >
+              <Power size={13} />
+              {props.entry.config.enabled === false ? t("mcp.enable_app") : t("mcp.disable_app")}
+            </Button>
+          </PublicPart>
+        ) : null}
+        <PublicPart path="library.mcp.remove" value={{}}>
           <Button
-            variant="outline"
+            variant="destructive"
             size="sm"
-            disabled={props.busy || props.togglingMcp === props.entry.name}
             onClick={(event) => {
               event.stopPropagation();
-              if (props.togglingMcp) return;
-              const next = props.entry.config.enabled !== false ? false : true;
-              props.onToggleBusy(props.entry.name);
-              void Promise.resolve(props.onToggleEnabled?.(props.entry.name, next)).finally(() => props.onToggleBusy(null));
+              props.onRemove(props.entry.name);
             }}
           >
-            <Power size={13} />
-            {props.entry.config.enabled === false ? t("mcp.enable_app") : t("mcp.disable_app")}
+            {t("mcp.remove_app")}
           </Button>
-        ) : null}
-        <Button
-          variant="destructive"
-          size="sm"
-          onClick={(event) => {
-            event.stopPropagation();
-            props.onRemove(props.entry.name);
-          }}
-        >
-          {t("mcp.remove_app")}
-        </Button>
+        </PublicPart>
       </div>
     </div>
   );
@@ -2799,14 +2890,16 @@ function McpConfiguredServerAuthActions(props: McpConfiguredServerDetailsProps) 
       <>
         <div className="flex items-center justify-between gap-3 pt-1">
           <div className="text-xs text-dls-secondary">{t("mcp.logout_label")}</div>
-          <Button
-            data-testid="mcp-managed-auth-action"
-            size="sm"
-            disabled={props.busy}
-            onClick={() => props.onAuthorize(props.entry)}
-          >
-            {props.status === "reconnect_required" ? t("mcp.action_reconnect") : t("mcp.login_action")}
-          </Button>
+          <PublicPart path="library.mcp.signIn" value={{ reconnect: props.status === "reconnect_required", disabled: props.busy }}>
+            <Button
+              data-testid="mcp-managed-auth-action"
+              size="sm"
+              disabled={props.busy}
+              onClick={() => props.onAuthorize(props.entry)}
+            >
+              {props.status === "reconnect_required" ? t("mcp.action_reconnect") : t("mcp.login_action")}
+            </Button>
+          </PublicPart>
         </div>
         <div className="text-[11px] text-dls-secondary/70">{t("mcp.login_hint")}</div>
       </>
@@ -2816,14 +2909,16 @@ function McpConfiguredServerAuthActions(props: McpConfiguredServerDetailsProps) 
     <>
       <div className="flex items-center justify-between gap-3 pt-1">
         <div className="text-xs text-dls-secondary">{t("mcp.logout_label")}</div>
-        <Button
-          variant="destructive"
-          size="sm"
-          disabled={props.busy || props.logoutBusy}
-          onClick={() => props.onRequestLogout(props.entry.name)}
-        >
-          {props.logoutBusy && props.logoutTarget === props.entry.name ? t("mcp.logout_working") : t("mcp.logout_action")}
-        </Button>
+        <PublicPart path="library.mcp.signOut" value={{ busy: props.logoutBusy && props.logoutTarget === props.entry.name, disabled: props.busy || props.logoutBusy }}>
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={props.busy || props.logoutBusy}
+            onClick={() => props.onRequestLogout(props.entry.name)}
+          >
+            {props.logoutBusy && props.logoutTarget === props.entry.name ? t("mcp.logout_working") : t("mcp.logout_action")}
+          </Button>
+        </PublicPart>
       </div>
       <div className="text-[11px] text-dls-secondary/70">{t("mcp.logout_hint")}</div>
     </>
@@ -2843,89 +2938,110 @@ export function McpAdvancedConfigSection(props: {
   onReveal: () => Promise<void>;
   onAddMcp?: () => void;
 }) {
+  const scopeButton = (scope: ConfigScope, label: string) => (
+    <button
+      type="button"
+      className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+        props.configScope === scope
+          ? "bg-dls-active text-dls-text"
+          : "text-dls-secondary hover:bg-dls-hover hover:text-dls-text"
+      }`}
+      onClick={() => props.onScopeChange(scope)}
+    >
+      {label}
+    </button>
+  );
   return (
     <div className="mt-6 overflow-hidden rounded-xl border border-dls-border bg-dls-surface">
-      <button type="button" aria-expanded={props.open} className="flex w-full items-center justify-between px-5 py-4 transition-colors hover:bg-dls-hover" onClick={props.onToggle}>
-        <div className="flex items-center gap-3">
-          <Settings2 size={16} className="text-dls-secondary" />
-          <div className="text-left">
-            <div className="text-sm font-medium text-dls-text">{t("mcp.advanced_settings")}</div>
-            <div className="text-xs text-dls-secondary">{t("mcp.advanced_settings_hint")}</div>
-          </div>
-        </div>
-        <div className={`transition-transform ${props.open ? "rotate-180" : ""}`}>
-          <ChevronDown size={16} className="text-dls-secondary" />
-        </div>
-      </button>
+      <PublicPart path="library.mcp.advanced" value={{ label: t("mcp.advanced_settings"), Icon: Settings2, expanded: props.open }}>
+        {({ label, Icon }) => (
+          <button type="button" aria-expanded={props.open} className="flex w-full items-center justify-between px-5 py-4 transition-colors hover:bg-dls-hover" onClick={props.onToggle}>
+            <div className="flex items-center gap-3">
+              <Icon size={16} className="text-dls-secondary" />
+              <div className="text-left">
+                <div className="text-sm font-medium text-dls-text">{label}</div>
+                <div className="text-xs text-dls-secondary">{t("mcp.advanced_settings_hint")}</div>
+              </div>
+            </div>
+            <div className={`transition-transform ${props.open ? "rotate-180" : ""}`}>
+              <ChevronDown size={16} className="text-dls-secondary" />
+            </div>
+          </button>
+        )}
+      </PublicPart>
       {props.open ? (
         <div className="animate-in fade-in slide-in-from-top-1 space-y-4 border-t border-dls-border px-5 py-4 duration-200">
           <div className="flex flex-col gap-2">
-            <div className="text-xs text-dls-secondary">{t("mcp.custom_app_cta_hint")}</div>
+            <PublicPart path="library.mcp.advanced.guidance" value={{ label: t("mcp.custom_app_cta_hint") }}>
+              {({ label }) => <div className="text-xs text-dls-secondary">{label}</div>}
+            </PublicPart>
             <div className="flex flex-wrap items-center gap-2">
               {props.onAddMcp ? (
-                <Button variant="outline" onClick={props.onAddMcp}>
-                  <Plus size={14} />
-                  {t("extensions.add_workspace_mcp")}
-                </Button>
+                <PublicPart path="library.mcp.advanced.add" value={{ label: t("extensions.add_workspace_mcp"), Icon: Plus }}>
+                  {({ label, Icon }) => (
+                    <Button variant="outline" onClick={props.onAddMcp}>
+                      <Icon size={14} />
+                      {label}
+                    </Button>
+                  )}
+                </PublicPart>
               ) : null}
             </div>
           </div>
           <div className="flex items-center gap-1.5">
-            <McpConfigScopeButton scope="project" activeScope={props.configScope} onScopeChange={props.onScopeChange} />
-            <McpConfigScopeButton scope="global" activeScope={props.configScope} onScopeChange={props.onScopeChange} />
+            <PublicPart path="library.mcp.advanced.scope.project" value={{ selected: props.configScope === "project", label: t("mcp.scope_project") }}>
+              {({ label }) => scopeButton("project", label)}
+            </PublicPart>
+            <PublicPart path="library.mcp.advanced.scope.global" value={{ selected: props.configScope === "global", label: t("mcp.scope_global") }}>
+              {({ label }) => scopeButton("global", label)}
+            </PublicPart>
           </div>
-          <div className="flex flex-col gap-1 text-xs">
-            <div className="text-dls-secondary">{t("mcp.config_file")}</div>
-            <div className="truncate font-mono text-[11px] text-dls-secondary/80">
-              {props.activeConfig?.path ?? t("mcp.config_not_loaded")}
-            </div>
-          </div>
+          <PublicPart path="library.mcp.advanced.file" value={{ scope: props.configScope, label: t("mcp.config_file"), state: !props.activeConfig ? "unknown" : props.activeConfig.exists ? "available" : "missing" }}>
+            {({ label }) => (
+              <div className="flex flex-col gap-1 text-xs">
+                <div className="text-dls-secondary">{label}</div>
+                <div className="truncate font-mono text-[11px] text-dls-secondary/80">
+                  {props.activeConfig?.path ?? t("mcp.config_not_loaded")}
+                </div>
+              </div>
+            )}
+          </PublicPart>
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <Button variant="outline" onClick={() => void props.onReveal()} disabled={!props.canRevealConfig}>
-                {props.revealBusy ? (
-                  <>
-                    <Loader2 size={14} className="animate-spin" />
-                    {t("mcp.opening_label")}
-                  </>
-                ) : (
-                  <>
-                    <FolderOpen size={14} />
-                    {props.revealLabel}
-                  </>
+              <PublicPart path="library.mcp.advanced.reveal" value={{ scope: props.configScope, busy: props.revealBusy, disabled: !props.canRevealConfig }}>
+                <Button variant="outline" onClick={() => void props.onReveal()} disabled={!props.canRevealConfig}>
+                  {props.revealBusy ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin" />
+                      {t("mcp.opening_label")}
+                    </>
+                  ) : (
+                    <>
+                      <FolderOpen size={14} />
+                      {props.revealLabel}
+                    </>
+                  )}
+                </Button>
+              </PublicPart>
+              <PublicPart path="library.mcp.advanced.docs" value={{ label: t("mcp.docs_link"), Icon: ExternalLink }}>
+                {({ label, Icon }) => (
+                  <a href="https://opencode.ai/docs/mcp-servers/" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-dls-secondary transition-colors hover:text-dls-text">
+                    {label}
+                    <Icon size={11} />
+                  </a>
                 )}
-              </Button>
-              <a href="https://opencode.ai/docs/mcp-servers/" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-dls-secondary transition-colors hover:text-dls-text">
-                {t("mcp.docs_link")}
-                <ExternalLink size={11} />
-              </a>
+              </PublicPart>
             </div>
             {props.activeConfig && props.activeConfig.exists === false ? <div className="text-[11px] text-dls-secondary">{t("mcp.file_not_found")}</div> : null}
           </div>
-          {props.configError ? <div className="text-xs text-red-11">{props.configError}</div> : null}
+          {props.configError ? (
+            <PublicPart path="library.mcp.advanced.error" value={{ scope: props.configScope }}>
+              <div className="text-xs text-red-11">{props.configError}</div>
+            </PublicPart>
+          ) : null}
         </div>
       ) : null}
     </div>
-  );
-}
-
-function McpConfigScopeButton(props: {
-  scope: ConfigScope;
-  activeScope: ConfigScope;
-  onScopeChange: (scope: ConfigScope) => void;
-}) {
-  return (
-    <button
-      type="button"
-      className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-        props.activeScope === props.scope
-          ? "bg-dls-active text-dls-text"
-          : "text-dls-secondary hover:bg-dls-hover hover:text-dls-text"
-      }`}
-      onClick={() => props.onScopeChange(props.scope)}
-    >
-      {props.scope === "project" ? t("mcp.scope_project") : t("mcp.scope_global")}
-    </button>
   );
 }
 

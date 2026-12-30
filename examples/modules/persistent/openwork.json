@@ -1,0 +1,8 @@
+{
+  "id": "astra-persistent",
+  "name": "Persistent reasoning",
+  "version": "1.0.0",
+  "client": "behavior.ts",
+  "permissions": [],
+  "requiredPermissions": []
+}

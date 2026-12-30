@@ -4,6 +4,7 @@ import type { PersonalAgentDetail, PersonalAgentRole, PersonalAgentShareRole } f
 import { Plus, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
@@ -58,9 +59,13 @@ export function AgentShare({ agent, runtime, triggerClassName }: { agent: Person
 
   return (
     <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setAdding(false); }}>
-      <PopoverTrigger render={<Button variant="outline" size="sm" className={triggerClassName} />}>
-        <UserPlus aria-hidden="true" />{t("agents.share_button")}
-      </PopoverTrigger>
+      <PublicPart path="agents.panel.share" value={{ label: t("agents.share_button"), Icon: UserPlus, expanded: open }}>
+        {({ label, Icon }) => (
+          <PopoverTrigger render={<Button variant="outline" size="sm" className={triggerClassName} />}>
+            <Icon aria-hidden="true" />{label}
+          </PopoverTrigger>
+        )}
+      </PublicPart>
       <PopoverContent align="end" className="w-96 gap-3 rounded-2xl">
         <PopoverHeader>
           <PopoverTitle>{t("agents.share_title")}</PopoverTitle>
@@ -115,14 +120,22 @@ export function AgentShare({ agent, runtime, triggerClassName }: { agent: Person
         </div>
         {agent.role === "manager" && <p className="text-xs text-muted-foreground">{t("agents.share_manager_limit")}</p>}
         <Popover open={adding} onOpenChange={setAdding}>
-          <PopoverTrigger render={<Button variant="outline" size="sm" className="self-start" disabled={save.isPending} />}>
-            <Plus aria-hidden="true" />{t("agents.share_add")}
-          </PopoverTrigger>
+          <PublicPart path="agents.panel.share.add" value={{ label: t("agents.share_add"), Icon: Plus, disabled: save.isPending }}>
+            {({ label, Icon, disabled }) => (
+              <PopoverTrigger render={<Button variant="outline" size="sm" className="self-start" disabled={disabled} />}>
+                <Icon aria-hidden="true" />{label}
+              </PopoverTrigger>
+            )}
+          </PublicPart>
           <PopoverContent align="start" className="gap-0 rounded-2xl p-1.5">
             <PopoverTitle className="sr-only">{t("agents.share_add")}</PopoverTitle>
             {directory.isError ? <p className="p-2 text-sm text-muted-foreground">{t("agents.share_directory_failed")}</p> : (
               <Command items={people} itemToStringValue={(person) => typeof person === "object" && person !== null && "name" in person && typeof person.name === "string" ? person.name : ""}>
-                <CommandInput aria-label={t("agents.share_search")} placeholder={t("agents.share_search")} />
+                <PublicPart path="agents.panel.share.search" value={{ placeholder: t("agents.share_search") }}>
+                  {({ placeholder }) => (
+                    <CommandInput aria-label={t("agents.share_search")} placeholder={placeholder} />
+                  )}
+                </PublicPart>
                 {directory.isPending ? <div aria-hidden="true" className="m-2 h-8 motion-safe:animate-pulse rounded-md bg-muted" /> : <CommandEmpty>{t("agents.share_empty")}</CommandEmpty>}
                 <CommandList className="max-h-52">
                   {(person: (typeof people)[number]) => (

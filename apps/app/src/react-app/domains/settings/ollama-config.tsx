@@ -1,8 +1,9 @@
 /** @jsxImportSource react */
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, CheckCircle2, Download, Loader2, Lock, RefreshCw, XCircle } from "lucide-react";
+import { CheckCircle2, Download, Loader2, Lock, RefreshCw, XCircle } from "lucide-react";
 
+import { PublicPart, useLayoutProtection } from "@openwork/ui/modules";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -216,22 +217,24 @@ function usePullOllamaModel(options: { onSuccess?: (model: string) => void } = {
 
 export function LocalModelsBlocked({ organizationName }: { organizationName?: string }) {
   return (
-    <Card variant="outline" size="sm" data-testid="local-models-blocked">
-      <CardHeader>
-        <CardTitle>Configuration</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <Empty className="flex-none p-6" variant="ghost">
-          <EmptyHeader>
-            <EmptyMedia variant="icon"><Lock /></EmptyMedia>
-            <EmptyTitle>Local models are off</EmptyTitle>
-            <EmptyDescription>
-              {organizationName ? `${organizationName} turned off Ollama and LM Studio.` : "Your organization turned off Ollama and LM Studio."} An admin can turn them on in AI Gateway.
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      </CardContent>
-    </Card>
+    <PublicPart path="settings.providers.local.blocked" value={{}}>
+      <Card variant="outline" size="sm" data-testid="local-models-blocked">
+        <CardHeader>
+          <CardTitle>Configuration</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Empty className="flex-none p-6" variant="ghost">
+            <EmptyHeader>
+              <EmptyMedia variant="icon"><Lock /></EmptyMedia>
+              <EmptyTitle>Local models are off</EmptyTitle>
+              <EmptyDescription>
+                {organizationName ? `${organizationName} turned off Ollama and LM Studio.` : "Your organization turned off Ollama and LM Studio."} An admin can turn them on in AI Gateway.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        </CardContent>
+      </Card>
+    </PublicPart>
   );
 }
 
@@ -256,6 +259,7 @@ export function OllamaConfig(props: OllamaConfigProps) {
   const { isPulling, pullModel, progress } = usePullOllamaModel({
     onSuccess: setSelectedModel,
   });
+  useLayoutProtection(pullDialogOpen || isPulling || checkingCapabilities);
 
   const activeModelId = isPulling ? customModel.trim() : selectedModel;
 
@@ -289,7 +293,7 @@ export function OllamaConfig(props: OllamaConfigProps) {
     void (async () => {
       setCheckingCapabilities(true);
       try {
-        const { supportsVision, thinkingLevels } = await fetchOllamaModelCapabilities(activeModelId, OLLAMA_PROVIDER_CONFIG.baseURL);
+        const capabilities = await fetchOllamaModelCapabilities(activeModelId, OLLAMA_PROVIDER_CONFIG.baseURL);
         await props.onInstall({
           providerId: OLLAMA_PROVIDER_CONFIG.providerId,
           name: OLLAMA_PROVIDER_CONFIG.name,
@@ -297,8 +301,7 @@ export function OllamaConfig(props: OllamaConfigProps) {
           modelId: activeModelId,
           modelName: activeModelId,
           setDefault,
-          supportsVision,
-          thinkingLevels,
+          ...capabilities,
         });
       } finally {
         setCheckingCapabilities(false);
@@ -322,44 +325,63 @@ export function OllamaConfig(props: OllamaConfigProps) {
     })();
   };
 
+  const header = (
+    <CardHeader>
+      <PublicPart path="settings.providers.ollama.heading" value={{ title: "Configuration", status }}>
+        {({ title }) => <CardTitle>{title}</CardTitle>}
+      </PublicPart>
+      <PublicPart path="settings.providers.ollama.guidance" value={{ label: "Connect to a local Ollama instance and choose a model.", status }}>
+        {({ label }) => <CardDescription>{label}</CardDescription>}
+      </PublicPart>
+      <PublicPart path="settings.providers.ollama.refresh" value={{ Icon: RefreshCw, disabled: isFetching }}>
+        {({ Icon }) => (
+          <CardAction>
+            <Button variant="ghost" size="icon-sm" onClick={() => void refetch()} disabled={isFetching}>
+              <Icon className={isFetching ? "animate-spin" : ""} />
+            </Button>
+          </CardAction>
+        )}
+      </PublicPart>
+    </CardHeader>
+  );
+  const error = props.error ? (
+    <PublicPart path="settings.providers.ollama.error" value={{}}>
+      <Alert variant="destructive">
+        <XCircle />
+        <AlertDescription>{props.error}</AlertDescription>
+      </Alert>
+    </PublicPart>
+  ) : null;
+
   if (status === "unreachable") {
     return (
       <Card variant="outline" size="sm">
-        <CardHeader>
-          <CardTitle>Configuration</CardTitle>
-          <CardDescription>Connect to a local Ollama instance and choose a model.</CardDescription>
-          <CardAction>
-            <Button variant="ghost" size="icon-sm" onClick={() => void refetch()} disabled={isFetching}>
-              <RefreshCw className={isFetching ? "animate-spin" : ""} />
-            </Button>
-          </CardAction>
-        </CardHeader>
+        {header}
         <CardContent className="space-y-4">
-          {props.error ? (
-            <Alert variant="destructive">
-              <XCircle />
-              <AlertDescription>{props.error}</AlertDescription>
-            </Alert>
-          ) : null}
+          {error}
 
           <Empty className="flex-none p-6" variant="ghost">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Download />
-              </EmptyMedia>
-              <EmptyTitle>Ollama isn't installed or running</EmptyTitle>
-              <EmptyDescription>
-                Download and start Ollama to use open-source models in your workspace.
-              </EmptyDescription>
-            </EmptyHeader>
+            <PublicPart path="settings.providers.ollama.unreachable" value={{ title: "Ollama isn't installed or running" }}>
+              {({ title }) => (
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <Download />
+                  </EmptyMedia>
+                  <EmptyTitle>{title}</EmptyTitle>
+                  <EmptyDescription>
+                    Download and start Ollama to use open-source models in your workspace.
+                  </EmptyDescription>
+                </EmptyHeader>
+              )}
+            </PublicPart>
             <EmptyContent>
-              <Button
-                render={
-                  <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer" />
-                }
-              >
-                Download Ollama
-              </Button>
+              <PublicPart path="settings.providers.ollama.download" value={{ label: "Download Ollama" }}>
+                {({ label }) => (
+                  <Button nativeButton={false} render={<a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer" />}>
+                    {label}
+                  </Button>
+                )}
+              </PublicPart>
             </EmptyContent>
           </Empty>
         </CardContent>
@@ -367,98 +389,94 @@ export function OllamaConfig(props: OllamaConfigProps) {
     );
   }
 
+  const models = data?.models ?? [];
+  const syncDisabled = working || isPulling;
+  const installing = working && lastAction !== "sync";
+  const installDisabled = working || isPulling || !activeModelId || status !== "running";
+  const syncing = working && lastAction === "sync";
   return (
     <Card variant="outline" size="sm">
-      <CardHeader>
-        <CardTitle>Configuration</CardTitle>
-        <CardDescription>Connect to a local Ollama instance and choose a model.</CardDescription>
-        <CardAction>
-          <Button variant="ghost" size="icon-sm" onClick={() => void refetch()} disabled={isFetching}>
-            <RefreshCw className={isFetching ? "animate-spin" : ""} />
-          </Button>
-        </CardAction>
-      </CardHeader>
+      {header}
       <CardContent className="space-y-4">
-        {props.error ? (
-          <Alert variant="destructive">
-            <XCircle />
-            <AlertDescription>{props.error}</AlertDescription>
+        {error}
+
+        <PublicPart path="settings.providers.ollama.status" value={{ status, count: models.length }}>
+          <Alert>
+            {status === "checking" ? (
+              <Loader2 className="animate-spin" />
+            ) : (
+              <CheckCircle2 className="text-green-11!" />
+            )}
+            <AlertDescription>
+              {status === "checking"
+                ? "Checking Ollama..."
+                : `Ollama running (${models.length} model${models.length === 1 ? "" : "s"})`}
+            </AlertDescription>
           </Alert>
-        ) : null}
+        </PublicPart>
 
-        <Alert>
-          {status === "checking" ? (
-            <Loader2 className="animate-spin" />
-          ) : status === "running" ? (
-            <CheckCircle2 className="text-green-11!" />
-          ) : (
-            <XCircle  />
-          )}
-          <AlertDescription>
-            {status === "checking"
-              ? "Checking Ollama..."
-              : status === "running"
-                ? `Ollama running (${data?.models?.length ?? 0} model${(data?.models?.length ?? 0) === 1 ? "" : "s"})`
-                : "Ollama not reachable"}
-          </AlertDescription>
-        </Alert>
-
-        {status === "running" && (data?.models?.length ?? 0) > 0 ? (
+        {status === "running" && models.length > 0 ? (
           <div className="flex flex-col gap-2">
-            <FieldSet className="gap-3">
-              <FieldLegend variant="label">Available models</FieldLegend>
-              <FieldDescription>
-                Select from models already loaded in Ollama.
-              </FieldDescription>
-              <ModelList value={selectedModel} onValueChange={setSelectedModel}>
-                {(data?.models ?? []).map((model) => (
-                  <ModelListItem key={model.name} model={model} />
-                ))}
-              </ModelList>
-            </FieldSet>
+            <PublicPart path="settings.providers.ollama.models" value={{ count: models.length }}>
+              <FieldSet className="gap-3">
+                <PublicPart path="settings.providers.ollama.models.heading" value={{ label: "Available models" }}>
+                  {({ label }) => <FieldLegend variant="label">{label}</FieldLegend>}
+                </PublicPart>
+                <PublicPart path="settings.providers.ollama.models.guidance" value={{ label: "Select from models already loaded in Ollama." }}>
+                  {({ label }) => <FieldDescription>{label}</FieldDescription>}
+                </PublicPart>
+                <ModelList value={selectedModel} onValueChange={setSelectedModel}>
+                  {models.map((model) => (
+                    <ModelListItem key={model.name} model={model} selected={selectedModel === model.name} />
+                  ))}
+                </ModelList>
+              </FieldSet>
+            </PublicPart>
             {progress ? (
               <PullProgressRow progress={progress} isPulling={isPulling} />
             ) : null}
             <div className="flex items-center justify-center gap-2">
-              <Button
-                variant="link"
-                size="sm"
-                onClick={() => setPullDialogOpen(true)}
-              >
-                Add a custom model
-              </Button>
-              <Button
-                variant="link"
-                size="sm"
-                onClick={handleSync}
-                disabled={working || isPulling}
-                title="Add every Ollama model to OpenWork, remove deleted ones, and refresh their capabilities"
-              >
-                {working && lastAction === "sync" && <Loader2 className="size-4 animate-spin" />}
-                Sync all models
-              </Button>
+              <PublicPart path="settings.providers.ollama.pull.open" value={{ label: "Add a custom model", empty: false }}>
+                {({ label }) => <Button variant="link" size="sm" onClick={() => setPullDialogOpen(true)}>{label}</Button>}
+              </PublicPart>
+              <PublicPart path="settings.providers.ollama.sync" value={{ busy: syncing, disabled: syncDisabled }}>
+                <Button
+                  variant="link"
+                  size="sm"
+                  onClick={handleSync}
+                  disabled={syncDisabled}
+                  title="Add every Ollama model to OpenWork, remove deleted ones, and refresh their capabilities"
+                >
+                  {syncing && <Loader2 className="size-4 animate-spin" />}
+                  Sync all models
+                </Button>
+              </PublicPart>
             </div>
           </div>
         ) : null}
 
-        {status === "running" && (data?.models?.length ?? 0) === 0 && !isPulling && !progress ? (
+        {status === "running" && models.length === 0 && !isPulling && !progress ? (
           <Empty className="flex-none p-6" variant="ghost">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Download />
-              </EmptyMedia>
-              <EmptyTitle>No models loaded</EmptyTitle>
-              <EmptyDescription>
-                Pull a model from ollama.com/library to get started.
-              </EmptyDescription>
-            </EmptyHeader>
+            <PublicPart path="settings.providers.ollama.empty" value={{ title: "No models loaded" }}>
+              {({ title }) => (
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <Download />
+                  </EmptyMedia>
+                  <EmptyTitle>{title}</EmptyTitle>
+                  <EmptyDescription>
+                    Pull a model from ollama.com/library to get started.
+                  </EmptyDescription>
+                </EmptyHeader>
+              )}
+            </PublicPart>
             <EmptyContent>
-              <Button onClick={() => setPullDialogOpen(true)}>
-                Pull a model
-              </Button>
+              <PublicPart path="settings.providers.ollama.pull.open" value={{ label: "Pull a model", empty: true }}>
+                {({ label }) => <Button onClick={() => setPullDialogOpen(true)}>{label}</Button>}
+              </PublicPart>
             </EmptyContent>
           </Empty>
-        ) : status === "running" && (data?.models?.length ?? 0) === 0 && progress ? (
+        ) : status === "running" && models.length === 0 && progress ? (
           <PullProgressRow progress={progress} isPulling={isPulling} />
         ) : null}
 
@@ -471,33 +489,36 @@ export function OllamaConfig(props: OllamaConfigProps) {
         />
 
         {props.status ? (
-          <Alert>
-            <CheckCircle2 />
-            <AlertDescription>{props.status}</AlertDescription>
-          </Alert>
+          <PublicPart path="settings.providers.ollama.receipt" value={{}}>
+            <Alert>
+              <CheckCircle2 />
+              <AlertDescription>{props.status}</AlertDescription>
+            </Alert>
+          </PublicPart>
         ) : null}
       </CardContent>
       <CardFooter className="border-t border-border">
-        <FieldGroup className="gap-3">
-          <Field orientation="horizontal">
-            <Checkbox
-              id="ollama-set-default"
-              name="ollama-set-default"
-              checked={setDefault}
-              onCheckedChange={setSetDefault}
-              nativeButton
-              render={<button type="button" />}
-            />
-            <FieldLabel htmlFor="ollama-set-default">Use as default model in workspace</FieldLabel>
-          </Field>
-        </FieldGroup>
-        <Button
-          onClick={handleInstall}
-          disabled={props.busy || isPulling || checkingCapabilities || !activeModelId || status !== "running"}
-        >
-          {working && lastAction !== "sync" && <Loader2 className="size-4 animate-spin" />}
-          Add to workspace
-        </Button>
+        <PublicPart path="settings.providers.ollama.defaultModel" value={{ checked: setDefault }}>
+          <FieldGroup className="gap-3">
+            <Field orientation="horizontal">
+              <Checkbox
+                id="ollama-set-default"
+                name="ollama-set-default"
+                checked={setDefault}
+                onCheckedChange={setSetDefault}
+                nativeButton
+                render={<button type="button" />}
+              />
+              <FieldLabel htmlFor="ollama-set-default">Use as default model in workspace</FieldLabel>
+            </Field>
+          </FieldGroup>
+        </PublicPart>
+        <PublicPart path="settings.providers.ollama.install" value={{ busy: installing, disabled: installDisabled }}>
+          <Button onClick={handleInstall} disabled={installDisabled}>
+            {installing && <Loader2 className="size-4 animate-spin" />}
+            Add to workspace
+          </Button>
+        </PublicPart>
       </CardFooter>
     </Card>
   );
@@ -511,27 +532,32 @@ interface ModelListProps {
 
 export function ModelList({ value, onValueChange, children }: ModelListProps) {
   return (
-    <RadioGroup className="w-full gap-2" value={value} onValueChange={onValueChange}>
-      {children}
-    </RadioGroup>
+    <PublicPart path="settings.providers.ollama.models.selection" value={{ selected: Boolean(value) }}>
+      <RadioGroup className="w-full gap-2" value={value} onValueChange={onValueChange}>
+        {children}
+      </RadioGroup>
+    </PublicPart>
   )
 }
 
 interface ModelListItemProps {
   model: OllamaModel;
+  selected: boolean;
 }
 
-function ModelListItem({ model }: ModelListItemProps) {
+function ModelListItem({ model, selected }: ModelListItemProps) {
   return (
-    <FieldLabel htmlFor={model.name}>
-      <Field orientation="horizontal" size="sm">
-        <RadioGroupItem value={model.name} id={model.name} />
-        <FieldContent className="flex-row justify-between w-full">
-          <FieldTitle>{model.name}</FieldTitle>
-          <FieldDescription>{formatFileSize(model.size)}</FieldDescription>
-        </FieldContent>
-      </Field>
-    </FieldLabel>
+    <PublicPart path="settings.providers.ollama.models.item" value={{ selected }}>
+      <FieldLabel htmlFor={model.name}>
+        <Field orientation="horizontal" size="sm">
+          <RadioGroupItem value={model.name} id={model.name} />
+          <FieldContent className="flex-row justify-between w-full">
+            <FieldTitle>{model.name}</FieldTitle>
+            <FieldDescription>{formatFileSize(model.size)}</FieldDescription>
+          </FieldContent>
+        </Field>
+      </FieldLabel>
+    </PublicPart>
   )
 }
 
@@ -546,19 +572,21 @@ function PullProgressRow({ progress, isPulling }: PullProgressRowProps) {
     : progress.status;
 
   return (
-    <FieldLabel>
-      <Field orientation="horizontal" size="sm">
-        <div className="relative flex aspect-square size-4 shrink-0 items-center justify-center">
-          {isPulling ? (
-            <Loader2 className="size-4 animate-spin text-muted-foreground" aria-hidden />
-          ) : null}
-        </div>
-        <FieldContent className="flex-row justify-between w-full">
-          <FieldTitle>{progress.modelName}</FieldTitle>
-          <FieldDescription>{progressLabel}</FieldDescription>
-        </FieldContent>
-      </Field>
-    </FieldLabel>
+    <PublicPart path="settings.providers.ollama.pull.progress" value={{ busy: isPulling }}>
+      <FieldLabel>
+        <Field orientation="horizontal" size="sm">
+          <div className="relative flex aspect-square size-4 shrink-0 items-center justify-center">
+            {isPulling ? (
+              <Loader2 className="size-4 animate-spin text-muted-foreground" aria-hidden />
+            ) : null}
+          </div>
+          <FieldContent className="flex-row justify-between w-full">
+            <FieldTitle>{progress.modelName}</FieldTitle>
+            <FieldDescription>{progressLabel}</FieldDescription>
+          </FieldContent>
+        </Field>
+      </FieldLabel>
+    </PublicPart>
   );
 }
 
@@ -575,36 +603,44 @@ function PullModelDialog(props: PullModelDialogProps) {
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogContent className="w-full max-w-md sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Pull model</DialogTitle>
+          <PublicPart path="settings.providers.ollama.pull.heading" value={{ title: "Pull model" }}>
+            {({ title }) => <DialogTitle>{title}</DialogTitle>}
+          </PublicPart>
           <DialogDescription>
             Download a model from ollama.com/library to your local Ollama instance.
           </DialogDescription>
         </DialogHeader>
         <FieldSet className="w-full">
           <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="ollama-model-pull">Model to pull</FieldLabel>
-              <Input
-                id="ollama-model-pull"
-                type="text"
-                value={props.model}
-                onChange={(event) => props.onModelChange(event.currentTarget.value)}
-                placeholder={OLLAMA_PROVIDER_CONFIG.defaultModelId}
-              />
-              <FieldDescription>
-                Enter a model name from ollama.com/library
-              </FieldDescription>
-            </Field>
+            <PublicPart path="settings.providers.ollama.pull.input" value={{ label: "Model to pull", placeholder: OLLAMA_PROVIDER_CONFIG.defaultModelId }}>
+              {({ label, placeholder }) => (
+                <Field>
+                  <FieldLabel htmlFor="ollama-model-pull">{label}</FieldLabel>
+                  <Input
+                    id="ollama-model-pull"
+                    type="text"
+                    value={props.model}
+                    onChange={(event) => props.onModelChange(event.currentTarget.value)}
+                    placeholder={placeholder}
+                  />
+                  <FieldDescription>
+                    Enter a model name from ollama.com/library
+                  </FieldDescription>
+                </Field>
+              )}
+            </PublicPart>
           </FieldGroup>
         </FieldSet>
         <DialogFooter>
-          <DialogClose render={<Button variant="outline" />}>
-            Cancel
-          </DialogClose>
-          <Button onClick={props.onPull} disabled={!props.model.trim()}>
-            <Download className="size-4" />
-            Pull {props.model.trim() || "model"}
-          </Button>
+          <PublicPart path="settings.providers.ollama.pull.cancel" value={{ label: "Cancel" }}>
+            {({ label }) => <DialogClose render={<Button variant="outline" />}>{label}</DialogClose>}
+          </PublicPart>
+          <PublicPart path="settings.providers.ollama.pull.confirm" value={{ disabled: !props.model.trim() }}>
+            <Button onClick={props.onPull} disabled={!props.model.trim()}>
+              <Download className="size-4" />
+              Pull {props.model.trim() || "model"}
+            </Button>
+          </PublicPart>
         </DialogFooter>
       </DialogContent>
     </Dialog>

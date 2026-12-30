@@ -752,4 +752,9 @@ export default {
   "settings.runtime_config_missing": "missing",
   "settings.runtime_config_redacted_content": "Redacted managed file",
   "settings.runtime_config_content_unavailable": "Managed runtime config content is unavailable.",
+  "intro.work": "OpenWorkは、働く場所",
+  "intro.chat": "OpenWorkは、話す場所",
+  "intro.play": "OpenWorkは、遊ぶ場所",
+  "intro.share": "OpenWorkは、分かち合う場所",
+  "intro.skip": "スキップ",
 } as const;

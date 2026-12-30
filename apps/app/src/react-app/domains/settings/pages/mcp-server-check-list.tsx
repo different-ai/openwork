@@ -5,6 +5,7 @@ import { AlertTriangle, Check, Loader2, Minus, X } from "lucide-react";
 import type { McpServerCheck, McpServerCheckId, McpServerCheckStatus } from "../../../../app/lib/den-mcp-discovery";
 import { t } from "../../../../i18n";
 import { cn } from "@/lib/utils";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 
 const PENDING_ROWS: McpServerCheckId[] = ["reach", "protocol", "sign-in", "registration", "tools"];
 const TICK_MS = 160;
@@ -24,9 +25,9 @@ function checkTitle(id: McpServerCheckId) {
   }
 }
 
-function StatusMark(props: { status: McpServerCheckStatus | "pending" }) {
+function statusMark(status: McpServerCheckStatus | "pending") {
   const base = "flex size-5 shrink-0 items-center justify-center rounded-full transition-colors duration-200";
-  switch (props.status) {
+  switch (status) {
     case "pending":
       return <span className={cn(base, "text-dls-secondary")}><Loader2 size={14} className="animate-spin" /></span>;
     case "pass":
@@ -74,16 +75,20 @@ export function McpServerCheckList(props: { checks: McpServerCheck[] | null; onS
           data-mcp-check-status={check?.status ?? "pending"}
           className="flex items-start gap-3 border-t border-dls-border py-3 first:border-t-0"
         >
-          <StatusMark status={check?.status ?? "pending"} />
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-medium text-dls-text">{checkTitle(id)}</span>
-            <span className={cn("block text-[13px] leading-[18px]", check?.status === "fail" ? "text-red-11" : "text-dls-secondary")}>
-              {check ? check.detail : t("extensions.mcp_check_pending")}
+          <PublicPart path="library.create.check.step" value={{ kind: id, status: check?.status ?? "pending" }}>
+            <PublicPart path="library.create.check.step.indicator" value={{ status: check?.status ?? "pending" }}>
+              {statusMark(check?.status ?? "pending")}
+            </PublicPart>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-dls-text">{checkTitle(id)}</span>
+              <span className={cn("block text-[13px] leading-[18px]", check?.status === "fail" ? "text-red-11" : "text-dls-secondary")}>
+                {check ? check.detail : t("extensions.mcp_check_pending")}
+              </span>
             </span>
-          </span>
-          {check?.term ? (
-            <span className="mt-0.5 shrink-0 rounded-md bg-dls-hover px-1.5 py-0.5 font-mono text-[11px] text-dls-secondary">{check.term}</span>
-          ) : null}
+            {check?.term ? (
+              <span className="mt-0.5 shrink-0 rounded-md bg-dls-hover px-1.5 py-0.5 font-mono text-[11px] text-dls-secondary">{check.term}</span>
+            ) : null}
+          </PublicPart>
         </li>
       ))}
     </ul>

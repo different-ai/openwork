@@ -1,4 +1,6 @@
 const path = require("path");
+const { dashboardRelease } = require("./next-config-dashboard.cjs");
+const dashboard = dashboardRelease(process.env);
 const { denApiRedirects } = require("./next-config-den-api-redirects.cjs");
 const { legacyConnectorRedirects } = require("./next-config-legacy-connector-redirects.cjs");
 const { withObservabilityNextConfig } = require("./observability/next-config-observability.cjs");
@@ -57,7 +59,15 @@ const posthogAssetsHost = `https://${posthogRegion}-assets.i.posthog.com`;
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  turbopack: { resolveAlias: { "openwork-dashboard-release": dashboard.file } },
+  webpack(config) {
+    config.resolve.alias["openwork-dashboard-release"] = path.resolve(__dirname, dashboard.file);
+    return config;
+  },
   env: {
+    OPENWORK_REVIEWED_DASHBOARD_ORG: dashboard.organizationId,
+    OPENWORK_REVIEWED_DASHBOARD_APP: dashboard.app,
+    OPENWORK_REVIEWED_DASHBOARD_DIGEST: dashboard.digest,
     NEXT_PUBLIC_POSTHOG_KEY: posthogEnabled ? posthogKey : "",
     NEXT_PUBLIC_POSTHOG_HOST: posthogApiHost,
   },

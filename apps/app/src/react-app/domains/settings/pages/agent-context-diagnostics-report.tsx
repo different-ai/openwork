@@ -13,6 +13,7 @@ import type {
 } from "@openwork/types/agent-context-diagnostics";
 
 import { Button } from "@/components/ui/button";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { resolveOpenWorkConnectStateSummary } from "@/react-app/domains/connections/openwork-connect-status";
@@ -621,10 +622,14 @@ export function AgentContextDiagnosticsReportView(props: {
         <SettingsInset className="space-y-6 bg-dls-hover/40">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2 text-base font-semibold text-dls-text">
-              <ShieldCheck size={17} />
-              {t("connect.diagnostics_report_title")}
-            </div>
+            <PublicPart path="settings.diagnostics.agent.report.heading" value={{ label: t("connect.diagnostics_report_title"), Icon: ShieldCheck }}>
+              {({ label, Icon }) => (
+                <div className="flex items-center gap-2 text-base font-semibold text-dls-text">
+                  <Icon size={17} />
+                  {label}
+                </div>
+              )}
+            </PublicPart>
             <div className="break-words text-xs text-dls-secondary">
               {props.report.workspace.name} · {props.report.workspace.type} · {durationLabel(props.report.durationMs)}
             </div>
@@ -636,17 +641,21 @@ export function AgentContextDiagnosticsReportView(props: {
             <div data-testid="agent-diagnostics-overall">
               <StatusChip status={props.report.overall} label={statusLabel(props.report.overall)} />
             </div>
-            <Button
-              data-testid="agent-diagnostics-copy"
-              size="sm"
-              variant="outline"
-              disabled={props.copying}
-              aria-busy={props.copying}
-              onClick={() => void props.onCopy()}
-            >
-              <Copy size={13} />
-              {props.copied ? t("connect.diagnostics_copied") : t("connect.diagnostics_copy")}
-            </Button>
+            <PublicPart path="settings.diagnostics.agent.report.copy" value={{ Icon: Copy, disabled: props.copying }}>
+              {({ Icon }) => (
+                <Button
+                  data-testid="agent-diagnostics-copy"
+                  size="sm"
+                  variant="outline"
+                  disabled={props.copying}
+                  aria-busy={props.copying}
+                  onClick={() => void props.onCopy()}
+                >
+                  <Icon size={13} />
+                  {props.copied ? t("connect.diagnostics_copied") : t("connect.diagnostics_copy")}
+                </Button>
+              )}
+            </PublicPart>
           </div>
         </div>
 

@@ -1,5 +1,6 @@
 import { Pin, PinOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { useBuiltDashboardApps } from "../dashboard/built-dashboard-apps";
 
 export function BuiltAppPinButton({ appId }: { appId: string }) {
@@ -15,21 +16,22 @@ export function BuiltAppPinButton({ appId }: { appId: string }) {
         : !available
           ? "This artifact isn't available in your catalog."
           : undefined;
-  const Icon = pinned ? PinOff : Pin;
   return (
-    <Button
-      variant="ghost"
-      size="sm"
-      aria-pressed={pinned}
-      disabled={!available}
-      title={reason}
-      onClick={() => {
-        if (!available) return;
-        built.setAdded(appId, !pinned);
-      }}
-    >
-      <Icon className="size-4" />
-      {pinned ? "Unpin" : "Pin"}
-    </Button>
+    <PublicPart path="catalog.preview.pin" value={{ Icon: pinned ? PinOff : Pin, label: pinned ? "Unpin" : "Pin", pinned, disabled: !available }}>
+      {({ Icon, label }) => <Button
+        variant="ghost"
+        size="sm"
+        aria-pressed={pinned}
+        disabled={!available}
+        title={reason}
+        onClick={() => {
+          if (!available) return;
+          built.setAdded(appId, !pinned);
+        }}
+      >
+        <Icon className="size-4" />
+        {label}
+      </Button>}
+    </PublicPart>
   );
 }

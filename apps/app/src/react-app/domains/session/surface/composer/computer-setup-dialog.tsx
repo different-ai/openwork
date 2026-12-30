@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { PortalContainerContext } from "@/components/ui/portal-container";
 import { Separator } from "@/components/ui/separator";
 import { t } from "@/i18n";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { ComputerKindIcon } from "./computer-picker";
 import { computerPickerRows, type ComputerPickerRow } from "./computer-picker-model";
 import type { SessionComputerTarget } from "./use-session-computer";
@@ -160,6 +161,7 @@ function OpenComputerSetupDialog({ target, setupInstructions, onRegisterSandbox,
             <DialogDescription className={step ? undefined : "pe-8"}>{step ? t("composer.computer_picker_allow_body", { computer: step.name }) : t("composer.computer_setup_description")}</DialogDescription>
           </DialogHeader>
           {step ? (
+            <PublicPart path="computers.setup.access" value={{ disabled: busy === "access" || !onAllowAccess }}>
             <form className="grid gap-4" onSubmit={event => { event.preventDefault(); void submitAccess(step); }}>
               <Field className="gap-2">
                 <Label htmlFor={folderId}>{t("settings.devices.folder")}</Label>
@@ -187,9 +189,11 @@ function OpenComputerSetupDialog({ target, setupInstructions, onRegisterSandbox,
                 <Button type="submit" size="sm" aria-label={`${allowAccess}: ${step.name}`} aria-disabled={busy === "access" || !onAllowAccess || undefined} aria-busy={busy === "access"}>{loadingIcon}{allowAccess}</Button>
               </DialogFooter>
             </form>
+            </PublicPart>
           ) : (
             <>
               {canTurnOffSandbox || sandboxRequired ? (
+                <PublicPart path="computers.sandbox.policy" value={{ required: sandboxRequired }}>
                 <div className="flex items-start gap-2.5 text-sm text-muted-foreground" data-testid="composer-computer-setup-sandbox">
                   <Lock aria-hidden size={16} strokeWidth={1.5} className="mt-0.5 shrink-0" />
                   <div className="min-w-0 space-y-2">
@@ -197,8 +201,12 @@ function OpenComputerSetupDialog({ target, setupInstructions, onRegisterSandbox,
                     {sandboxRequired ? <p className="font-medium">{askAdmin}</p> : (
                       <>
                         <div className="flex flex-wrap items-center gap-2">
-                          {onTurnOffSandbox ? <Button type="button" size="sm" aria-disabled={busy === "sandbox" || undefined} aria-busy={busy === "sandbox"} onClick={() => void turnOffSandbox()}>{loadingIcon}{t("composer.computer_setup_turn_off_sandbox")}</Button> : null}
-                          <Button type="button" variant="ghost" size="sm" aria-disabled={busy === "sandbox" || undefined} onClick={() => { if (!running.current) onOpenSandboxSettings(); }}>{t("composer.computer_picker_sandbox_settings")}</Button>
+                          {onTurnOffSandbox ? <PublicPart path="computers.sandbox.turnOff" value={{ disabled: busy === "sandbox" }}>
+                            <Button type="button" size="sm" aria-disabled={busy === "sandbox" || undefined} aria-busy={busy === "sandbox"} onClick={() => void turnOffSandbox()}>{loadingIcon}{t("composer.computer_setup_turn_off_sandbox")}</Button>
+                          </PublicPart> : null}
+                          <PublicPart path="computers.sandbox.settings" value={{ label: t("composer.computer_picker_sandbox_settings"), disabled: busy === "sandbox" }}>
+                            {({ label }) => <Button type="button" variant="ghost" size="sm" aria-disabled={busy === "sandbox" || undefined} onClick={() => { if (!running.current) onOpenSandboxSettings(); }}>{label}</Button>}
+                          </PublicPart>
                         </div>
                         {sandboxMessage ? <p role="status">{sandboxMessage}</p> : null}
                         {sandboxOutcome === "failed" ? <FieldError>{t("composer.computer_picker_sandbox_off_failed")}</FieldError> : null}
@@ -206,6 +214,7 @@ function OpenComputerSetupDialog({ target, setupInstructions, onRegisterSandbox,
                     )}
                   </div>
                 </div>
+                </PublicPart>
               ) : null}
               <div>
                 {rows.length ? (
@@ -217,39 +226,55 @@ function OpenComputerSetupDialog({ target, setupInstructions, onRegisterSandbox,
                         : row.reason;
                       return (
                         <li key={row.id} className="space-y-1.5 py-3 first:pt-0 last:pb-0" data-testid="composer-computer-setup-row" data-computer-id={row.id} data-computer-code={row.code ?? ""}>
+                          <PublicPart path="computers.setup.row" value={{ kind: row.kind }}>
                           <div className="flex items-center gap-2.5">
                             <ComputerKindIcon kind={row.kind} className="shrink-0 text-muted-foreground" />
                             <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                               <p className="text-sm font-medium">{row.name}{row.differentiatorKey ? <span className="ms-1.5 font-normal text-muted-foreground">{row.differentiatorKey}</span> : null}</p>
                               <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />{row.status}</p>
                             </div>
-                            {action ? <Button type="button" variant="outline" size="sm" aria-label={`${action.label}: ${computerName(row)}`} aria-disabled={busy !== null || undefined} ref={node => {
-                              if (node && returnToRow.current === row.id) {
-                                returnToRow.current = null;
-                                node.focus();
-                              }
-                            }} onClick={() => { if (!running.current) void action.run(); }}>{action.label}</Button> : null}
+                            {action ? <PublicPart path="computers.setup.row.control" value={{ disabled: busy !== null }}>
+                              <Button type="button" variant="outline" size="sm" aria-label={`${action.label}: ${computerName(row)}`} aria-disabled={busy !== null || undefined} ref={node => {
+                                if (node && returnToRow.current === row.id) {
+                                  returnToRow.current = null;
+                                  node.focus();
+                                }
+                              }} onClick={() => { if (!running.current) void action.run(); }}>{action.label}</Button>
+                            </PublicPart> : null}
                           </div>
                           {reason ? <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{reason}</p> : null}
                           {row.code === "organization_off" ? <p className="text-sm font-medium text-muted-foreground">{askAdmin}</p> : null}
                           {copyFailedId === row.id ? <FieldError>{t("composer.computer_setup_copy_failed")}</FieldError> : null}
+                          </PublicPart>
                         </li>
                       );
                     })}
                   </ul>
-                ) : <p className="text-sm text-muted-foreground">{t("composer.computer_setup_empty")}</p>}
+                ) : <PublicPart path="computers.setup.empty" value={{ label: t("composer.computer_setup_empty") }}>
+                  {({ label }) => <p className="text-sm text-muted-foreground">{label}</p>}
+                </PublicPart>}
                 <p className="sr-only" aria-live="polite">{copied ? `${copiedLabel}: ${copied.name}` : null}</p>
               </div>
               <div className="space-y-3">
                 <Separator />
-                <div className="space-y-1.5">
-                  <h3 className="text-sm font-medium">{t("composer.computer_setup_add_heading")}</h3>
-                  <p className="text-sm text-muted-foreground">{setupInstructions ?? t("composer.computer_setup_add_body")}</p>
-                </div>
+                <PublicPart path="computers.setup.instructions" value={{}}>
+                  <div className="space-y-1.5">
+                    <PublicPart path="computers.setup.instructions.heading" value={{ label: t("composer.computer_setup_add_heading") }}>
+                      {({ label }) => <h3 className="text-sm font-medium">{label}</h3>}
+                    </PublicPart>
+                    <p className="text-sm text-muted-foreground">{setupInstructions ?? t("composer.computer_setup_add_body")}</p>
+                  </div>
+                </PublicPart>
                 <div className="flex flex-wrap items-center gap-2">
-                  {onRegisterSandbox ? <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={onRegisterSandbox}>Register sandbox</Button> : null}
-                  {onOpenDevicesSettings ? <Button type="button" variant="outline" size="sm" aria-disabled={busy !== null || undefined} onClick={() => { if (!running.current) onOpenDevicesSettings(); }}>{t("composer.computer_setup_open_devices")}</Button> : null}
-                  <Button type="button" variant="ghost" size="sm" aria-disabled={busy !== null || undefined} onClick={() => { if (!running.current) refresh(); }}>{checkAgain}</Button>
+                  {onRegisterSandbox ? <PublicPart path="computers.setup.register" value={{ disabled: busy !== null }}>
+                    <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={onRegisterSandbox}>Register sandbox</Button>
+                  </PublicPart> : null}
+                  {onOpenDevicesSettings ? <PublicPart path="computers.setup.devices" value={{ label: t("composer.computer_setup_open_devices"), disabled: busy !== null }}>
+                    {({ label }) => <Button type="button" variant="outline" size="sm" aria-disabled={busy !== null || undefined} onClick={() => { if (!running.current) onOpenDevicesSettings(); }}>{label}</Button>}
+                  </PublicPart> : null}
+                  <PublicPart path="computers.setup.refresh" value={{ label: checkAgain, disabled: busy !== null }}>
+                    {({ label }) => <Button type="button" variant="ghost" size="sm" aria-disabled={busy !== null || undefined} onClick={() => { if (!running.current) refresh(); }}>{label}</Button>}
+                  </PublicPart>
                 </div>
               </div>
             </>

@@ -442,7 +442,9 @@ export function createCloudBrowser({ statePath, assertActive, enabled, beforeInp
     },
     invalidate() { for (const id of tabs.keys()) host.invalidate(id); },
     pause() { for (const id of tabs.keys()) host.pause(id); },
-    resume() { for (const id of tabs.keys()) host.resume(id); },
+    resume({ fromPerson = false } = {}) {
+      for (const id of tabs.keys()) host.resume(id, fromPerson ? host.handoffFor(id) : undefined);
+    },
     close() { for (const tab of tabs.values()) { tab.close(); secrets?.tabClosed(tab.tabId); } tabs.clear(); },
   };
 }

@@ -169,8 +169,6 @@ jobs:
           packages/computer-use/private-value-use.test.mjs
           packages/computer-use/computer-control-value-approval.test.mjs
           apps/desktop/test/ui-control-private-redact.test.mjs
-      - name: Test the openwork command
-        run: node --test packages/cli/test/*.test.ts
       - name: Check outbound access manifest
         run: node scripts/check-outbound-access.mjs
       - name: Check Enterprise deployment docs parity
@@ -186,9 +184,20 @@ jobs:
         with:
           path: ~/.cache/pnpm/lockfile-verified.jsonl
           key: ${{ runner.os }}-pnpm-lockfile-verified-${{ hashFiles('pnpm-lock.yaml', 'evals/pnpm-lock.yaml', 'pnpm-workspace.yaml', 'evals/pnpm-workspace.yaml') }}
-      # The root's dependencies bring the TypeScript parser the import check reads source with.
-      - name: Install the feature registry's and the root's dependencies
-        run: pnpm install --frozen-lockfile --prefer-offline --filter "@openwork/features" --filter "@different-ai/openwork-workspace"
+      # Compile examples with the app's React types and the same ejection catalog as the CLI.
+      - name: Install dependencies for source checks and the CLI archive
+        run: >-
+          pnpm install --frozen-lockfile --prefer-offline
+          --filter "@openwork/features" --filter "@different-ai/openwork-workspace" --filter "@openwork/cli..."
+          --filter "@openwork/module-host" --filter "@openwork/app" --filter "@openwork/ui"
+      - name: Test reviewed TypeScript functions and resource grants
+        run: >-
+          node --test --test-concurrency=2
+          packages/module-host/test/boundary.test.mjs packages/module-host/test/signatures.test.mjs packages/module-host/test/source.test.mjs packages/module-host/test/wire.test.mjs
+          packages/module-host/test/rpc-client.test.mjs packages/module-host/test/rpc-install.test.mjs packages/module-host/test/rpc-resources.test.mjs
+          examples/modules/composition/test/functions.test.mjs
+      - name: Test the openwork command
+        run: node --test packages/cli/test/*.test.ts
       # Den API and the Gateway load workspace packages from TypeScript source
       # in production Node, which resolves less than tsx, bundlers and the
       # typecheck do. Without this, such an import first fails their deploy.
@@ -203,13 +212,16 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          node --test scripts/check-app-structure.test.mjs scripts/check-code-habits.test.mjs scripts/check-prose-habits.test.mjs
+          node --test scripts/check-app-structure.test.mjs scripts/check-ui-composition.test.mjs scripts/check-ui-fields.test.mjs scripts/check-code-habits.test.mjs scripts/check-prose-habits.test.mjs
           node scripts/check-app-structure.mjs
+          node scripts/check-ui-examples.mjs
           if [ -n "${BASE_SHA:-}" ]; then
             git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            node scripts/check-ui-composition.mjs --base "$BASE_SHA"
             node scripts/check-code-habits.mjs --base "$BASE_SHA"
             node scripts/check-prose-habits.mjs --base "$BASE_SHA"
           else
+            node scripts/check-ui-composition.mjs
             node scripts/check-code-habits.mjs
             node scripts/check-prose-habits.mjs
           fi
@@ -399,6 +411,12 @@ jobs:
         uses: ./.github/actions/setup-tests
         with:
           evals: "false"
+      - name: Test module broker grants and UI inspection
+        run: pnpm --dir apps/server exec node --conditions=development --import tsx --test test/module-boundaries.test.ts test/module-dev-gateway.test.ts test/module-dev-mcp.test.ts test/module-tool-mcp.test.ts test/module-tool-delegated.test.mjs test/module-service-retry.test.ts test/ui-control-surfaces.test.ts
+      - name: Verify local account preview with simulated credentials and Gateway
+        run: node --test --test-concurrency=2 packages/module-host/test/dev-gateway.test.mjs packages/module-host/test/dev-preview.test.mjs packages/module-host/test/delegated-tools.test.mjs
+      - name: Verify passive Gateway inventory
+        run: pnpm --dir ee/apps/den-api exec node --conditions=development --experimental-test-module-mocks --import tsx --test test/provider-inventory-list.test.ts
       - name: Test Enterprise activation and organization sign-in
         run: |
           node --test apps/desktop/electron/connect-link-branding.test.mjs apps/desktop/electron/enterprise-activation-ipc.test.mjs apps/desktop/electron/enterprise-activation-regressions.test.mjs

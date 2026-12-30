@@ -1,3 +1,4 @@
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { MoreHorizontal } from "lucide-react";
 import { ActionMenuItems } from "@/components/ui/action-menu-items";
 import type { MenuAction } from "@/components/ui/action-menu-model";
@@ -33,18 +34,24 @@ export function SessionStatusIndicator({ status, isActiveWork, isStarting, isUnr
   const title = needsAttention ? attentionLabel ?? (isSessionActivityStatus(status)
     ? getSessionActivityStatusLabel(status) : t("workspace_list.session_needs_attention")) : t("workspace_list.session_unread");
   return (
-    <SidebarGlyphSlot>
-      {status === "error" ? (
-        <span aria-hidden="true" data-session-error-indicator title={getSessionActivityStatusLabel(status)} className="size-2 shrink-0 rounded-full bg-destructive" />
-      ) : isActiveWork || isStarting ? (
-        <SessionDotMatrixLoader label={isStarting ? t("workspace_list.session_starting") : isSessionActivityStatus(status) && status !== "idle"
-          ? getSessionActivityStatusLabel(status) : t("workspace_list.session_streaming")} />
-      ) : needsAttention || isUnread ? (
-        <span data-session-attention-indicator data-session-attention-source={needsAttention ? attentionSource ?? "self" : undefined}
-          className="size-2 shrink-0 rounded-full" style={{ backgroundColor: needsAttention ? OUTCOME_DOT_NEEDS_ACTION : OUTCOME_DOT_UNREAD }}
-          title={title} aria-label={title} />
-      ) : null}
-    </SidebarGlyphSlot>
+    <PublicPart path="sidebar.chats.row.status" value={{
+      status: status === "error" ? "error" : isStarting ? "starting" : isActiveWork ? "working"
+        : needsAttention ? "waiting" : isUnread ? "unread" : "idle",
+      unread: isUnread,
+    }}>
+      <SidebarGlyphSlot>
+        {status === "error" ? (
+          <span aria-hidden="true" data-session-error-indicator title={getSessionActivityStatusLabel(status)} className="size-2 shrink-0 rounded-full bg-destructive" />
+        ) : isActiveWork || isStarting ? (
+          <SessionDotMatrixLoader label={isStarting ? t("workspace_list.session_starting") : isSessionActivityStatus(status) && status !== "idle"
+            ? getSessionActivityStatusLabel(status) : t("workspace_list.session_streaming")} />
+        ) : needsAttention || isUnread ? (
+          <span data-session-attention-indicator data-session-attention-source={needsAttention ? attentionSource ?? "self" : undefined}
+            className="size-2 shrink-0 rounded-full" style={{ backgroundColor: needsAttention ? OUTCOME_DOT_NEEDS_ACTION : OUTCOME_DOT_UNREAD }}
+            title={title} aria-label={title} />
+        ) : null}
+      </SidebarGlyphSlot>
+    </PublicPart>
   );
 }
 
@@ -55,18 +62,22 @@ export function SessionActionsDropdown({ actions, sessionId, className, compact 
   compact?: boolean;
 }) {
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger render={
-        <Button variant="ghost" size="icon" data-session-row-menu data-testid={`session-actions-${sessionId}`}
-          aria-label={t("workspace_list.session_actions")} title={t("workspace_list.session_actions")}
-          className={cn("size-5 rounded text-muted-foreground opacity-0 hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 data-popup-open:opacity-100 group-hover/menu-sub-item:opacity-100 group-focus-within/menu-sub-item:opacity-100 pointer-coarse:opacity-100", className)}
-          onClick={(event) => event.stopPropagation()} />
-      }>
-        <MoreHorizontal className="size-3.5" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="bottom" sideOffset={4} className={cn("w-56", compact && COMPACT_MENU_CONTENT_CLASS)}>
-        <ActionMenuItems actions={actions} variant="dropdown" />
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <PublicPart path="sidebar.chats.row.menu" value={{ label: t("workspace_list.session_actions"), Icon: MoreHorizontal }}>
+      {({ label, Icon }) => (
+        <DropdownMenu>
+          <DropdownMenuTrigger render={
+            <Button variant="ghost" size="icon" data-session-row-menu data-testid={`session-actions-${sessionId}`}
+              aria-label={label} title={label}
+              className={cn("size-5 rounded text-muted-foreground opacity-0 hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 data-popup-open:opacity-100 group-hover/menu-sub-item:opacity-100 group-focus-within/menu-sub-item:opacity-100 pointer-coarse:opacity-100", className)}
+              onClick={(event) => event.stopPropagation()} />
+          }>
+            <Icon className="size-3.5" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" side="bottom" sideOffset={4} className={cn("w-56", compact && COMPACT_MENU_CONTENT_CLASS)}>
+            <ActionMenuItems actions={actions} variant="dropdown" />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </PublicPart>
   );
 }

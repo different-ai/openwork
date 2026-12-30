@@ -278,7 +278,7 @@ if (typeof window !== "undefined") {
 }
 
 export function dispatchAppAction(target: ShortcutTarget) {
-  window.dispatchEvent(new CustomEvent<ShortcutTarget>(APP_ACTION_EVENT, { detail: target }));
+  window.dispatchEvent(new CustomEvent<ShortcutTarget>(APP_ACTION_EVENT, { detail: target, cancelable: true }));
 }
 
 export function appActionFromEvent(event: Event): ShortcutTarget | null {

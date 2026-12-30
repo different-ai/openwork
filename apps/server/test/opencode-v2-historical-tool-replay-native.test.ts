@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -117,15 +117,45 @@ function assertWireHistory(body: ChatRequest) {
   }
 }
 
-test("native persisted tool history replays through the provider bridge without renaming stored records", async () => {
+let assets: string | undefined
+
+async function nativeBinary() {
+  const root = assets ??= await mkdtemp(join(tmpdir(), "openwork-replay-assets-"))
+  const binary = process.env.OPENWORK_TEST_OPENCODE2 ?? await installOpencodeV2Binary(join(root, "sidecars"), constants.opencodeV2Version)
+  if (!process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR) {
+    const plugins = join(root, "plugins")
+    const bundle = await Bun.build({ entrypoints: ["openwork-mcp-results-v2", "openwork-mcp-readiness-v2", "openwork-gateway-quota-v2",
+      "openwork-provider-filters-v2", "openwork-provider-keys-v2", "openwork-visible-reasoning-v2", "openwork-auto-route-v2", "openwork-private-values-v2"]
+      .map(name => fileURLToPath(new URL(`../src/opencode-plugins/${name}.ts`, import.meta.url))), outdir: plugins, target: "node" })
+    expect(bundle.success, String(bundle.logs)).toBe(true)
+    process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR = plugins
+  }
+  return binary
+}
+
+afterAll(async () => {
+  if (!assets) return
+  if (process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR === join(assets, "plugins")) delete process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR
+  await rm(assets, { recursive: true, force: true })
+})
+
+type NativeGateway = {
+  directory: string
+  requests: ChatRequest[]
+  rejected: unknown[]
+  restart: () => Promise<ManagedOpencodeV2Server>
+}
+
+async function withNativeGateway(
+  respond: (body: ChatRequest, turn: number, directory: string) => Response,
+  check: (fixture: NativeGateway) => Promise<void>,
+) {
   expect(artifacts.version).toBe(constants.opencodeV2Version)
   const root = await realpath(await mkdtemp(join(tmpdir(), "openwork-historical-replay-")))
   const directory = join(root, "workspace")
-  const filePath = join(directory, "fixture.txt")
   const home = join(root, "home")
   const temp = join(root, "tmp")
   const runtime = join(root, "runtime")
-  const previousPlugins = process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR
   const requests: ChatRequest[] = []
   const rejected: unknown[] = []
   let engine: ManagedOpencodeV2Server | undefined
@@ -143,31 +173,9 @@ test("native persisted tool history replays through the provider bridge without 
         return rejection
       }
       requests.push(body)
-      if (requests.length === 1) return chatStream(body, { content: continuation }, "stop")
-      if (requests.length === 2) {
-        const read = body.tools?.find(tool => tool.function.name === "read")
-        const schema = z.object({ properties: z.object({ path: z.object({ type: z.literal("string") }) }) })
-        if (!read || !schema.safeParse(read.function.parameters).success) {
-          return new Response("Missing native read schema", { status: 400 })
-        }
-        return chatStream(body, { tool_calls: [{ index: 0, id: readCallId, type: "function",
-          function: { name: read.function.name, arguments: JSON.stringify({ path: filePath }) } }] }, "tool_calls")
-      }
-      const result = body.messages.find(message => message.role === "tool" && message.tool_call_id === readCallId)
-      if (requests.length === 3 && typeof result?.content === "string" && result.content.includes(sentinel)) {
-        return chatStream(body, { content: sentinel }, "stop")
-      }
-      return new Response("Missing native read result or unexpected request", { status: 400 })
+      return respond(body, requests.length, directory)
     } })
-    const binary = process.env.OPENWORK_TEST_OPENCODE2 ?? await installOpencodeV2Binary(join(root, "sidecars"), constants.opencodeV2Version)
-    if (!previousPlugins) {
-      const plugins = join(root, "plugins")
-      const bundle = await Bun.build({ entrypoints: ["openwork-mcp-results-v2", "openwork-mcp-readiness-v2", "openwork-gateway-quota-v2",
-        "openwork-provider-filters-v2", "openwork-provider-keys-v2", "openwork-visible-reasoning-v2", "openwork-auto-route-v2", "openwork-private-values-v2"]
-        .map(name => fileURLToPath(new URL(`../src/opencode-plugins/${name}.ts`, import.meta.url))), outdir: plugins, target: "node" })
-      expect(bundle.success, String(bundle.logs)).toBe(true)
-      process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR = plugins
-    }
+    const binary = await nativeBinary()
     await mkdir(directory)
     await mkdir(home)
     await mkdir(temp, { mode: 0o700 })
@@ -199,6 +207,40 @@ test("native persisted tool history replays through the provider bridge without 
         models: [{ id: model.id, name: "Fixture", config: { limit: { context: 128000, output: 4096 }, tool_call: true } }] })
       return engine
     }
+    await check({ directory, requests, rejected, restart })
+  } finally {
+    try {
+      await engine?.close()
+    } finally {
+      try {
+        await bridge?.close()
+      } finally {
+        gateway?.stop(true)
+        await rm(root, { recursive: true, force: true })
+      }
+    }
+  }
+}
+
+test("native persisted tool history replays through the provider bridge without renaming stored records", async () => {
+  await withNativeGateway((body, turn, directory) => {
+    if (turn === 1) return chatStream(body, { content: continuation }, "stop")
+    if (turn === 2) {
+      const read = body.tools?.find(tool => tool.function.name === "read")
+      const schema = z.object({ properties: z.object({ path: z.object({ type: z.literal("string") }) }) })
+      if (!read || !schema.safeParse(read.function.parameters).success) {
+        return new Response("Missing native read schema", { status: 400 })
+      }
+      return chatStream(body, { tool_calls: [{ index: 0, id: readCallId, type: "function",
+        function: { name: read.function.name, arguments: JSON.stringify({ path: join(directory, "fixture.txt") }) } }] }, "tool_calls")
+    }
+    const result = body.messages.find(message => message.role === "tool" && message.tool_call_id === readCallId)
+    if (turn === 3 && typeof result?.content === "string" && result.content.includes(sentinel)) {
+      return chatStream(body, { content: sentinel }, "stop")
+    }
+    return new Response("Missing native read result or unexpected request", { status: 400 })
+  }, async ({ directory, restart, requests, rejected }) => {
+    const filePath = join(directory, "fixture.txt")
     const seed = await restart()
     const created = await seed.fetchJson("/api/session", { directory, method: "POST", body: { title: "Historical replay fixture",
       location: { directory }, model, permissions: [{ action: "*", resource: "*", effect: "allow" }] } })
@@ -285,18 +327,108 @@ test("native persisted tool history replays through the provider bridge without 
         expect.objectContaining({ type: "text", text: expect.stringContaining(sentinel) }),
       ]),
     } })
-  } finally {
-    try {
-      await engine?.close()
-    } finally {
-      try {
-        await bridge?.close()
-      } finally {
-        gateway?.stop(true)
-        if (previousPlugins === undefined) delete process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR
-        else process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR = previousPlugins
-        await rm(root, { recursive: true, force: true })
+  })
+}, 90_000)
+
+type ReadCase = {
+  input: { path: string, offset?: number, limit?: number }
+  text: string | null
+}
+
+async function fileReads(directory: string): Promise<ReadCase[]> {
+  const note = join(directory, "note.md")
+  const empty = join(directory, "empty.txt")
+  const plain = join(directory, "plain.txt")
+  const large = join(directory, "large.txt")
+  const rows = Array.from({ length: 2002 }, (_, index) => `row ${index + 1}`)
+  await Promise.all([
+    writeFile(note, '# Plan\n\n| Day | Count |\n| --- | --- |\n| 木 | ≥1 |\n'),
+    writeFile(empty, ""),
+    writeFile(plain, 'one\n"two"\t\\three\n🌲\nfour\nfive\n'),
+    writeFile(large, rows.join("\n")),
+  ])
+  return [
+    { input: { path: plain }, text: `Read file ${plain}, lines 1-5\n1: one\n2: "two"\t\\three\n3: 🌲\n4: four\n5: five` },
+    { input: { path: plain, offset: 2, limit: 2 },
+      text: `Read file ${plain}, lines 2-3\n2: "two"\t\\three\n3: 🌲\n[Output truncated. Continue reading with offset: 4]` },
+    { input: { path: plain, offset: 4, limit: 2 }, text: `Read file ${plain}, lines 4-5\n4: four\n5: five` },
+    { input: { path: empty }, text: `Read file ${empty}, 0 lines` },
+    { input: { path: note }, text: `Read file ${note}, lines 1-5\n1: # Plan\n2: \n3: | Day | Count |\n4: | --- | --- |\n5: | 木 | ≥1 |` },
+    { input: { path: large }, text: [
+      `Read file ${large}, lines 1-2000`,
+      ...rows.slice(0, 2000).map((line, index) => `${index + 1}: ${line}`),
+      "[Output truncated. Continue reading with offset: 2001]",
+    ].join("\n") },
+    { input: { path: large, offset: 2000, limit: 2 },
+      text: `Read file ${large}, lines 2000-2001\n2000: row 2000\n2001: row 2001\n[Output truncated. Continue reading with offset: 2002]` },
+    { input: { path: join(directory, "missing.txt") }, text: null },
+    { input: { path: directory }, text: `Read directory ${directory}, entries 1-4\nempty.txt\nlarge.txt\nnote.md\nplain.txt` },
+  ]
+}
+
+test("native reads keep exact results and errors by call ID alone, in mixed batches and after restart", async () => {
+  const batches: Array<Array<ReadCase & { id: string }>> = []
+  await withNativeGateway((body, turn) => {
+    const batch = batches[turn - 1]
+    if (!batch) return chatStream(body, { content: "Reads complete" }, "stop")
+    return chatStream(body, { tool_calls: batch.map(({ input, id }, index) => ({
+      index, id, type: "function", function: { name: "read", arguments: JSON.stringify(input) },
+    })) }, "tool_calls")
+  }, async ({ directory, restart, requests, rejected }) => {
+    const reads = await fileReads(directory)
+    for (const group of [...reads.map(read => [read]), reads, [...reads].reverse()]) {
+      batches.push(group.map((read, index) => ({ ...read, id: `call_read_${batches.length}_${index}` })))
+    }
+    const live = await restart()
+    const created = await live.fetchJson("/api/session", { directory, method: "POST", body: {
+      title: "Read fixture", location: { directory }, model, permissions: [{ action: "read", resource: "*", effect: "allow" }],
+    } })
+    expect(created.status).toBe(200)
+    const { data: { id } } = z.object({ data: z.object({ id: z.string() }) }).parse(created.json)
+    const endpoint = `/api/session/${id}`
+    const prompt = await live.fetchJson(`${endpoint}/prompt`, { directory, method: "POST", body: { text: "Read the fixture files." } })
+    expect(prompt.status).toBe(200)
+    const deadline = Date.now() + 15_000
+    while (Date.now() < deadline && requests.length <= batches.length && !rejected.length) await delay(50)
+    expect(rejected).toEqual([])
+    expect(requests).toHaveLength(batches.length + 1)
+
+    const messagePath = `${endpoint}/message`
+    const finished = async () => {
+      const response = await live.fetchJson(messagePath, { directory })
+      expect(response.status).toBe(200)
+      return messagePage.parse(response.json).data.some(message => message.type === "assistant" && message.finish === "stop" &&
+        message.content?.some(part => part.type === "text" && part.text === "Reads complete"))
+    }
+    let complete = await finished()
+    while (!complete && Date.now() < deadline) {
+      await delay(50)
+      complete = await finished()
+    }
+    expect(complete).toBe(true)
+    const restarted = await restart()
+    const reopened = await restarted.fetchJson(messagePath, { directory })
+    expect(reopened.status).toBe(200)
+    const saved = messagePage.parse(reopened.json).data.flatMap(message => message.content ?? [])
+      .filter(part => part.type === "tool").map(part => toolPart.parse(part))
+    expect(saved).toHaveLength(batches.flat().length)
+    for (const [index, batch] of batches.entries()) {
+      const messages = requests[index + 1]!.messages
+      for (const { id, input, text } of batch) {
+        const results = messages.filter(message => message.role === "tool" && message.tool_call_id === id)
+        expect(results, id).toHaveLength(1)
+        const parts = saved.filter(part => part.id === id)
+        expect(parts, id).toHaveLength(1)
+        expect(parts[0]).toMatchObject({ name: "read", state: { input } })
+        if (text === null) {
+          const error = { type: "tool.execution", message: `File not found: ${input.path}` }
+          expect(JSON.parse(z.string().parse(results[0]!.content))).toEqual({ error, content: [] })
+          expect(parts[0]!.state).toMatchObject({ status: "error", error })
+        } else {
+          expect(results[0]!.content, id).toBe(text)
+          expect(parts[0]!.state).toMatchObject({ status: "completed", content: [{ type: "text", text }] })
+        }
       }
     }
-  }
+  })
 }, 90_000)

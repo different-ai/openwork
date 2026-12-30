@@ -1,0 +1,13 @@
+form{display:flex;flex-wrap:wrap;gap:18px;align-items:end}
+form label{display:grid;gap:6px;font-size:13px}
+form select{margin:0}
+form button{margin-left:auto}
+#price{margin:11px 0 26px}
+#orders article{border-top:1px solid var(--border);padding:17px 0;margin-top:14px}
+article .row{justify-content:start;gap:6px}
+article .row:first-child{justify-content:space-between}
+article .subtle,#preview p,#orders>p{margin:10px 0}
+article button{font-size:14px;padding:6px 12px}
+#preview h2{margin-bottom:14px}
+#preview .pill{display:inline-flex;font-size:12px;margin:3px}
+@media(max-width:580px){form label{width:100%}form button{margin-left:0}}

@@ -126,6 +126,14 @@
       "development": "./src/organization-features.ts",
       "default": "./dist/organization-features.js"
     },
+    "./persistent-approval": {
+      "types": {
+        "openwork-build": "./dist/types/src/persistent-approval.d.ts",
+        "default": "./src/persistent-approval.ts"
+      },
+      "development": "./src/persistent-approval.ts",
+      "default": "./dist/persistent-approval.js"
+    },
     "./audit-log": {
       "types": {
         "openwork-build": "./dist/types/src/audit-log.d.ts",

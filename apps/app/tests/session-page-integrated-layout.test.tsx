@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act } from "react";
+import { act, createRef } from "react";
 import { MemoryRouter } from "react-router";
 
 import type { SessionPageProps } from "../src/react-app/domains/session/chat/session-page";
@@ -92,10 +92,13 @@ const integrated = { tabsInTitlebar: 1, tabs: 1, joinedCard: true, closeInTitleb
 test.each([
   { name: "a serverless Web session", serverless: true, desktop: false, mobile: false, expected: { ...integrated, toolbarTitle: null, headerSignIn: true, sidebarSignIn: false } },
   { name: "an ordinary Web session", serverless: false, desktop: false, mobile: false, expected: { ...stacked, rail: true, breadcrumb: false, nativeOnly: [], headerSignIn: true, sidebarSignIn: false } },
+  { name: "a reviewed app and session frame", reviewed: true, serverless: false, desktop: false, mobile: false, expected: { ...stacked, rail: true, breadcrumb: false, nativeOnly: [], headerSignIn: true, sidebarSignIn: false } },
   { name: "a serverless Web session at a phone width", serverless: true, desktop: false, mobile: true, expected: { ...stacked, rail: true, breadcrumb: false, nativeOnly: [], headerSignIn: false, sidebarSignIn: false } },
   { name: "a Desktop session", serverless: false, desktop: true, mobile: false, expected: { ...integrated, toolbarTitle: "index.html", headerSignIn: false, sidebarSignIn: true } },
-])("the side panel chrome for $name", async ({ serverless, desktop, mobile, expected }) => {
+])("the side panel chrome for $name", async ({ serverless, desktop, mobile, expected, reviewed = false }) => {
   const { createRoot } = await import("react-dom/client");
+  const { createPartHost, PublicParts } = await import("@openwork/ui/modules");
+  const { sessionLayoutPlan } = await import("./session-layout-plan");
   const { createOpenworkServerClient } = await import("../src/app/lib/openwork-server");
   const { t } = await import("../src/i18n");
   const { DesktopConfigProvider } = await import("../src/react-app/domains/cloud/desktop-config-provider");
@@ -124,22 +127,28 @@ test.each([
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  const environment = { host: createPartHost() };
+  const props = pageProps(serverless, serverless ? null : createOpenworkServerClient({ baseUrl: "http://localhost:7", token: "fixture" }));
+  const platform = createDefaultPlatform();
   const count = (selector: string) => container.querySelectorAll(selector).length;
   const has = (selector: string) => container.querySelector(selector) !== null;
   try {
     usePanelTabStore.getState().openTab(session.id, { id: target.id, type: "artifact", label: target.name, preview: target.preview, target });
     useUiStateStore.getState().setSidePanelState(session.id, "panel");
-    await act(async () => root.render(
+    const render = (overrides: Partial<SessionPageProps> = {}) => act(async () => root.render(
       <QueryClientProvider client={cache}><BootStateProvider><ShellConfigProvider>
-        <PlatformProvider value={createDefaultPlatform()}>
+        <PlatformProvider value={platform}>
           <DenAuthContext.Provider value={{ status: "signed_out", isSignedIn: false, user: null, verifiedIdentity: null, error: null, refresh: async () => {} }}>
             <DesktopConfigProvider><MemoryRouter>
-              <SessionPage {...pageProps(serverless, serverless ? null : createOpenworkServerClient({ baseUrl: "http://localhost:7", token: "fixture" }))} />
+              <PublicParts environment={reviewed ? environment : null}>
+                <SessionPage {...props} {...overrides} />
+              </PublicParts>
             </MemoryRouter></DesktopConfigProvider>
           </DenAuthContext.Provider>
         </PlatformProvider>
       </ShellConfigProvider></BootStateProvider></QueryClientProvider>,
     ));
+    await render();
 
     const title = [...container.querySelectorAll("h3")].find((heading) => heading.textContent === "index.html");
     expect(title).toBeDefined();
@@ -158,6 +167,108 @@ test.each([
       sidebarSignIn: has('button[data-testid="account-status-menu"]:not([aria-haspopup])'),
     }).toEqual(expected);
 
+    if (reviewed) {
+      const nativeFind = container.querySelector<HTMLButtonElement>(`[data-session-header] button[aria-label="${t("session_management.find_in_conversation")}"]`);
+      if (!nativeFind) throw new Error("Missing session Find control");
+      await act(async () => nativeFind.focus());
+      let archived = 0;
+      const archive = { archived: false, toggle: () => { archived += 1; } };
+      const navigation = sessionLayoutPlan({ session: {
+        header: {
+          heading: { after: [{ id: "sample", render: props => <output data-heading>{JSON.stringify(props)}</output> }] },
+          find: { label: "Search this chat", icon: () => <span data-find /> },
+          archive: { label: "File chat" },
+          panel: {
+            label: "Panel",
+            render: ({ label, pressed, invoke }) => <button type="button" data-panel-state aria-label={label} aria-pressed={pressed} onClick={invoke}>{String(pressed)}</button>,
+          },
+        },
+        fallback: {
+          loading: { label: "Opening chat" },
+          notFound: { label: "Chat unavailable" },
+          workspaceError: { after: [{ id: "sample", render: props => <output data-error>{JSON.stringify(props)}</output> }] },
+        },
+      } });
+      await act(async () => environment.host.commit(navigation));
+      expect(document.activeElement).toBe(nativeFind);
+      expect(nativeFind.getAttribute("aria-label")).toBe("Search this chat");
+      expect(nativeFind.querySelector("[data-find]")).toBeTruthy();
+      expect(container.querySelector("[data-heading]")?.textContent).toBe('{"project":false}');
+      expect(container.querySelector("[data-panel-state]")?.textContent).toBe("true");
+      expect(container.textContent).toContain("Opening chat");
+      const togglePanel = () => act(async () => container.querySelector<HTMLButtonElement>("[data-panel-state]")?.click());
+      await togglePanel();
+      expect(has('[data-panel-state][aria-pressed="false"]')).toBe(true);
+      expect(has('button[aria-label="Close artifact"]')).toBe(false);
+      await togglePanel();
+      expect(has('[data-panel-state][aria-pressed="true"]')).toBe(true);
+      expect(has('button[aria-label="Close artifact"]')).toBe(true);
+      await render({ currentSessionArchive: archive });
+      const archiveButton = container.querySelector<HTMLButtonElement>('[data-session-header-archive="active"]');
+      expect(archiveButton?.getAttribute("aria-label")).toBe("File chat");
+      expect(archiveButton?.getAttribute("aria-keyshortcuts")).toMatch(/Shift\+E/);
+      await act(async () => archiveButton?.click());
+      expect(archived).toBe(1);
+      await render({ notFoundMessage: "Private missing chat details" });
+      expect(container.textContent).toContain("Chat unavailable");
+      expect(container.textContent).toContain("Private missing chat details");
+      expect(environment.host.inactive("session.header")).toBe(1);
+      expect(has("[data-heading], [data-find], [data-panel-state]")).toBe(false);
+      await render({ selectedWorkspaceError: "Private diagnostic" });
+      expect(container.querySelector("[data-error]")?.textContent).toBe("{}");
+      expect(environment.host.inactive("session.header.find")).toBe(1);
+      await render({ mainContentTakeover: <div data-host-recovery /> });
+      expect(has("[data-host-recovery]")).toBe(true);
+      expect(has("[data-heading], [data-find], [data-panel-state], [data-error]")).toBe(false);
+      await render();
+      const resumedFind = container.querySelector<HTMLButtonElement>('button[aria-label="Search this chat"]');
+      if (!resumedFind?.querySelector("[data-find]")) throw new Error("Missing restored session Find control");
+      await act(async () => resumedFind.focus());
+      await act(async () => environment.host.commit(sessionLayoutPlan({ session: { header: { find: { label: "Search this chat" } } } })));
+      expect(has("[data-find], [data-panel-state]")).toBe(false);
+      expect(has('[data-session-header] button[aria-label="Close side panel"][aria-pressed="true"]')).toBe(true);
+      expect(document.activeElement).toBe(resumedFind);
+      expect(resumedFind.getAttribute("aria-label")).toBe("Search this chat");
+      await act(async () => environment.host.commit(new Map()));
+      expect(has("[data-heading], [data-find], [data-panel-state]")).toBe(false);
+      expect(document.activeElement).toBe(resumedFind);
+      expect(resumedFind.getAttribute("aria-label")).toBe(t("session_management.find_in_conversation"));
+      expect(container.textContent).toContain(t("session.loading_detail"));
+
+      const plan = sessionLayoutPlan({
+        app: { layout: {
+          render: ({ slots, section }) => <section data-app-section={section}>{slots.main}{slots.navigation}</section>,
+        } },
+        session: { frame: {
+          render: ({ slots, panelOpen }) => <div data-panel-open={panelOpen}>{slots.rail}{slots.panels}{slots.extensions}</div>,
+          rail: { files: { label: "Documents", icon: () => <span data-documents /> } },
+        } },
+      });
+      const viewport = container.querySelector("[data-chat-viewport]");
+      await act(async () => environment.host.commit(plan));
+      expect(has('[data-app-section="workspace"] [data-panel-open="true"] > aside button[aria-label="Documents (0)"] [data-documents]')).toBe(true);
+      expect(count('[data-panel-open="true"] button[aria-label="Close artifact"]')).toBe(1);
+      expect(environment.host.errors("session.frame")).toBe(0);
+      expect(environment.host.count("app.layout.navigation")).toBe(1);
+      await render({ mainContentTakeover: <div data-host-recovery /> });
+      expect(has("[data-host-recovery]")).toBe(true);
+      expect(has("[data-app-section], [data-panel-open], [data-documents]")).toBe(false);
+      expect(environment.host.inactive("app.layout")).toBe(1);
+      expect(environment.host.inactive("session.frame")).toBe(1);
+      await render();
+      expect(has('[data-app-section="workspace"] [data-panel-open="true"]')).toBe(true);
+      const close = container.querySelector('button[aria-label="Close artifact"]');
+      const releaseEdit = environment.host.protect();
+      await act(async () => environment.host.commit(new Map()));
+      expect(environment.host.deferred("session.frame")).toBe(true);
+      expect(environment.host.deferred("app.layout")).toBe(true);
+      expect(container.querySelector('button[aria-label="Close artifact"]')).toBe(close);
+      await act(async () => releaseEdit());
+      expect(container.querySelector("[data-chat-viewport]")).toBe(viewport);
+      expect(has("[data-app-section], [data-panel-open], [data-documents]")).toBe(false);
+      expect(count('aside button[aria-label="Files (0)"]')).toBe(1);
+      expect(count('button[aria-label="Close artifact"]')).toBe(1);
+    }
     if (!serverless || mobile) return;
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Choose panel destination"]')?.click());
     const destinations = [...container.querySelectorAll("[data-panel-card] button")].map((button) => button.textContent);
@@ -174,6 +285,50 @@ test.each([
     useUiStateStore.setState(originalUi, true);
     if (originalElectron) Object.defineProperty(window, "__OPENWORK_ELECTRON__", originalElectron);
     else Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__");
+  }
+});
+
+test("custom narrow pane labels retain the native focus target and directional keyboard actions", async () => {
+  const { createRoot } = await import("react-dom/client");
+  const { createPartHost, PublicParts } = await import("@openwork/ui/modules");
+  const { sessionLayoutPlan } = await import("./session-layout-plan");
+  const { NarrowPaneSwitcher } = await import("../src/react-app/domains/session/chat/responsive-session-layout");
+  const navigation = createRef<HTMLElement>();
+  const selected: string[] = [];
+  const host = createPartHost();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(
+      <PublicParts environment={{ host }}>
+        <NarrowPaneSwitcher activePane="chat" navigationRef={navigation} onSelect={pane => selected.push(pane)}
+          options={[{ id: "chat", label: "Chat" }, { id: "split", label: "Split" }, { id: "panel", label: "Tools" }]} />
+      </PublicParts>,
+    ));
+    const chat = navigation.current?.querySelector<HTMLButtonElement>('[data-narrow-pane="chat"]');
+    if (!chat) throw new Error("Missing chat tab");
+    chat.focus();
+    const plan = sessionLayoutPlan({ session: { navigation: {
+      label: "Work areas", chat: { label: "Main" }, split: { label: "Second" }, panel: { label: "Files" },
+    } } });
+    await act(async () => host.commit(plan));
+    expect(navigation.current?.getAttribute("aria-label")).toBe("Work areas");
+    expect([...container.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(["Main", "Second", "Files"]);
+    expect(chat.getAttribute("aria-controls")).toBe("narrow-session-pane-chat");
+    expect(chat.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(chat);
+    for (const key of ["ArrowLeft", "ArrowRight", "Home", "End"]) {
+      chat.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key }));
+    }
+    expect(selected).toEqual(["panel", "split", "chat", "panel"]);
+    await act(async () => host.commit(new Map()));
+    expect(document.activeElement).toBe(chat);
+    expect(chat.textContent).toBe("Chat");
+    expect(navigation.current?.getAttribute("aria-label")).toBe("Visible session pane");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
   }
 });
 

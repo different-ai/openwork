@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import { useEffect, useId, useState, type SetStateAction } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { PublicPart, useLayoutProtection } from "@openwork/ui/modules";
 import { Plus, RefreshCw } from "lucide-react";
 import { toast } from "@/components/ui/sonner";
 
@@ -87,6 +88,7 @@ function EnvironmentViewContent(props: EnvironmentViewProps) {
     : null;
 
   const [editor, setEditor] = useState<EnvironmentEditorState>(null);
+  useLayoutProtection(editor !== null);
 
   useEffect(() => {
     if (canEdit) {
@@ -97,16 +99,18 @@ function EnvironmentViewContent(props: EnvironmentViewProps) {
 
   return (
     <LayoutStack>
-      <EnvironmentSettingsPanel
-        client={client}
-        canEdit={canEdit}
-        runtimeKey={props.runtimeKey}
-        onApplyChanges={props.onApplyChanges}
-        applyBlocked={props.applyBlocked}
-        applyBlockedReason={applyBlockedReason}
-        editor={editor}
-        onEditorChange={setEditor}
-      />
+      <PublicPart path="settings.environment" value={{ editable: canEdit }}>
+        <EnvironmentSettingsPanel
+          client={client}
+          canEdit={canEdit}
+          runtimeKey={props.runtimeKey}
+          onApplyChanges={props.onApplyChanges}
+          applyBlocked={props.applyBlocked}
+          applyBlockedReason={applyBlockedReason}
+          editor={editor}
+          onEditorChange={setEditor}
+        />
+      </PublicPart>
     </LayoutStack>
   );
 }
@@ -193,21 +197,33 @@ function EnvironmentSettingsPanel(props: EnvironmentSettingsPanelProps) {
       <LayoutSectionHeader>
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <LayoutSectionTitle>{t("settings.environment.title")}</LayoutSectionTitle>
-            <LayoutSectionDescription className="max-w-[52ch]">
-              {t("settings.environment.description")}
-            </LayoutSectionDescription>
+            <PublicPart path="settings.environment.heading" value={{ label: t("settings.environment.title") }}>
+              {({ label }) => <LayoutSectionTitle>{label}</LayoutSectionTitle>}
+            </PublicPart>
+            <PublicPart path="settings.environment.description" value={{}}>
+              <LayoutSectionDescription className="max-w-[52ch]">
+                {t("settings.environment.description")}
+              </LayoutSectionDescription>
+            </PublicPart>
           </div>
           {props.canEdit ? (
-            <Button className="shrink-0" onClick={openAdd}>
-              <Plus className="size-4" />
-              {t("settings.environment.add_button")}
-            </Button>
+            <PublicPart path="settings.environment.add" value={{ placement: "header", label: t("settings.environment.add_button"), Icon: Plus }}>
+              {({ label, Icon }) => (
+                <Button className="shrink-0" onClick={openAdd}>
+                  <Icon className="size-4" />
+                  {label}
+                </Button>
+              )}
+            </PublicPart>
           ) : null}
         </div>
       </LayoutSectionHeader>
 
-      {error ? <SettingsNotice tone="error">{error.message}</SettingsNotice> : null}
+      {error ? (
+        <PublicPart path="settings.environment.error" value={{}}>
+          <SettingsNotice tone="error">{error.message}</SettingsNotice>
+        </PublicPart>
+      ) : null}
 
       {isPendingChanges ? (
         <EnvironmentPendingChanges
@@ -226,8 +242,10 @@ function EnvironmentSettingsPanel(props: EnvironmentSettingsPanelProps) {
         onRevealValue={readEnvironmentValue}
       />
 
-      <LayoutSectionItemFootnote>{t("settings.environment.footer_hint")}</LayoutSectionItemFootnote>
-      <LayoutSectionItemFootnote>{t("settings.environment.override_hint")}</LayoutSectionItemFootnote>
+      <PublicPart path="settings.environment.guidance" value={{}}>
+        <LayoutSectionItemFootnote>{t("settings.environment.footer_hint")}</LayoutSectionItemFootnote>
+        <LayoutSectionItemFootnote>{t("settings.environment.override_hint")}</LayoutSectionItemFootnote>
+      </PublicPart>
 
       {props.editor ? (
         <EnvironmentEditorModal
@@ -249,42 +267,50 @@ type EnvironmentPendingChangesProps = {
 function EnvironmentPendingChanges(props: EnvironmentPendingChangesProps) {
   const [applyConfirmOpen, setApplyConfirmOpen] = useState(false);
   const { isApplying, error } = useEnvironmentVariableApplyChanges();
+  const disabled = isApplying || Boolean(props.applyBlocked);
 
   return (
     <>
-      <Alert variant="warning">
-        <RefreshCw />
-        <AlertTitle>{t("settings.environment.apply_pending_title")}</AlertTitle>
-        <AlertDescription className="max-w-[54ch]">
-          {props.onApplyChanges
-            ? t("settings.environment.apply_pending_body")
-            : t("settings.environment.apply_pending_body_manual")}
-        </AlertDescription>
-        {props.applyBlockedReason ? (
-          <AlertDescription>{props.applyBlockedReason}</AlertDescription>
-        ) : error ? (
-          <SettingsNotice tone="error">{error.message}</SettingsNotice>
-        ) : null}
-        {props.onApplyChanges ? (
-          <AlertAction>
-            <Button
-              size="sm"
-              onClick={() => {
-                if (props.applyBlocked) {
-                  toast.warning(props.applyBlockedReason ?? t("settings.environment.apply_blocked_active_tasks"));
-                  return;
-                }
-                setApplyConfirmOpen(true);
-              }}
-              disabled={isApplying || props.applyBlocked}
-              title={props.applyBlockedReason ?? undefined}
-            >
-              <Spinner spinning={isApplying} />
-              {isApplying ? t("settings.environment.applying") : t("settings.environment.apply_button")}
-            </Button>
-          </AlertAction>
-        ) : null}
-      </Alert>
+      <PublicPart
+        path="settings.environment.pending"
+        value={{ blocked: Boolean(props.applyBlocked), manual: !props.onApplyChanges }}
+      >
+        <Alert variant="warning">
+          <RefreshCw />
+          <AlertTitle>{t("settings.environment.apply_pending_title")}</AlertTitle>
+          <AlertDescription className="max-w-[54ch]">
+            {props.onApplyChanges
+              ? t("settings.environment.apply_pending_body")
+              : t("settings.environment.apply_pending_body_manual")}
+          </AlertDescription>
+          {props.applyBlockedReason ? (
+            <AlertDescription>{props.applyBlockedReason}</AlertDescription>
+          ) : error ? (
+            <SettingsNotice tone="error">{error.message}</SettingsNotice>
+          ) : null}
+          {props.onApplyChanges ? (
+            <AlertAction>
+              <PublicPart path="settings.environment.pending.apply" value={{ disabled }}>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    if (props.applyBlocked) {
+                      toast.warning(props.applyBlockedReason ?? t("settings.environment.apply_blocked_active_tasks"));
+                      return;
+                    }
+                    setApplyConfirmOpen(true);
+                  }}
+                  disabled={disabled}
+                  title={props.applyBlockedReason ?? undefined}
+                >
+                  <Spinner spinning={isApplying} />
+                  {isApplying ? t("settings.environment.applying") : t("settings.environment.apply_button")}
+                </Button>
+              </PublicPart>
+            </AlertAction>
+          ) : null}
+        </Alert>
+      </PublicPart>
 
       <EnvironmentApplyModal
         open={applyConfirmOpen}
@@ -336,24 +362,26 @@ function EnvironmentItemsTable(props: EnvironmentItemsTableProps) {
   }
   return (
     <>
-      <EnvironmentVariableTable>
-        <EnvironmentVariableTableHeader />
-        <EnvironmentVariableTableBody>
-          {props.items.map((item) => (
-            <EnvironmentVariableTableItem
-              key={item.key}
-              item={item}
-              isRevealed={Boolean(revealed[item.key]) && typeof item.value === "string"}
-              canEdit={props.canEdit}
-              deleting={isRemoving && deleteCandidate?.key === item.key}
-              revealing={Boolean(revealing[item.key])}
-              onEdit={props.onEdit}
-              onToggleReveal={(key) => void toggleReveal(key)}
-              onDelete={setDeleteCandidate}
-            />
-          ))}
-        </EnvironmentVariableTableBody>
-      </EnvironmentVariableTable>
+      <PublicPart path="settings.environment.table" value={{ editable: props.canEdit }}>
+        <EnvironmentVariableTable>
+          <EnvironmentVariableTableHeader />
+          <EnvironmentVariableTableBody>
+            {props.items.map((item) => (
+              <EnvironmentVariableTableItem
+                key={item.key}
+                item={item}
+                isRevealed={Boolean(revealed[item.key]) && typeof item.value === "string"}
+                canEdit={props.canEdit}
+                deleting={isRemoving && deleteCandidate?.key === item.key}
+                revealing={Boolean(revealing[item.key])}
+                onEdit={props.onEdit}
+                onToggleReveal={(key) => void toggleReveal(key)}
+                onDelete={setDeleteCandidate}
+              />
+            ))}
+          </EnvironmentVariableTableBody>
+        </EnvironmentVariableTable>
+      </PublicPart>
 
       <EnvironmentDeleteModal
         candidate={deleteCandidate}
@@ -382,44 +410,65 @@ type EnvironmentEditorFieldsProps = {
 export function EnvironmentEditorFields(props: EnvironmentEditorFieldsProps) {
   const keyFieldId = useId();
   const valueFieldId = useId();
+  const keyDisabled = props.editor.mode === "edit" || Boolean(props.disabled);
 
   return (
-    <FieldGroup>
-      <Field data-invalid={props.error ? true : undefined}>
-        <FieldLabel htmlFor={keyFieldId}>{t("settings.environment.key_label")}</FieldLabel>
-        <Input
-          id={keyFieldId}
-          value={props.editor.key}
-          onChange={(event) =>
-            props.onChange((current) => ({ ...current, key: event.target.value }))
-          }
-          disabled={props.editor.mode === "edit" || props.disabled}
-          placeholder={props.keyPlaceholder ?? "ANTHROPIC_API_KEY"}
-          spellCheck={false}
-          autoComplete="off"
-          aria-invalid={props.error ? true : undefined}
-        />
-        <FieldDescription>{t("settings.environment.key_hint")}</FieldDescription>
-      </Field>
-      <Field data-invalid={props.error ? true : undefined}>
-        <FieldLabel htmlFor={valueFieldId}>{t("settings.environment.value_label")}</FieldLabel>
-        <Textarea
-          id={valueFieldId}
-          value={props.editor.value}
-          onChange={(event) =>
-            props.onChange((current) => ({ ...current, value: event.target.value }))
-          }
-          disabled={props.disabled}
-          rows={3}
-          spellCheck={false}
-          autoComplete="off"
-          placeholder={props.valuePlaceholder}
-          className="font-mono"
-          aria-invalid={props.error ? true : undefined}
-        />
-        {props.error ? <FieldError>{props.error.message}</FieldError> : null}
-      </Field>
-    </FieldGroup>
+    <PublicPart path="settings.environment.editor" value={{ mode: props.editor.mode }}>
+      <FieldGroup>
+        <Field data-invalid={props.error ? true : undefined}>
+          <PublicPart path="settings.environment.editor.keyField" value={{ label: t("settings.environment.key_label"), disabled: keyDisabled }}>
+            {({ label }) => (
+              <>
+                <FieldLabel htmlFor={keyFieldId}>{label}</FieldLabel>
+                <Input
+                  id={keyFieldId}
+                  value={props.editor.key}
+                  onChange={(event) =>
+                    props.onChange((current) => ({ ...current, key: event.target.value }))
+                  }
+                  disabled={keyDisabled}
+                  placeholder={props.keyPlaceholder ?? "ANTHROPIC_API_KEY"}
+                  spellCheck={false}
+                  autoComplete="off"
+                  aria-invalid={props.error ? true : undefined}
+                />
+              </>
+            )}
+          </PublicPart>
+          <PublicPart path="settings.environment.editor.keyHint" value={{}}>
+            <FieldDescription>{t("settings.environment.key_hint")}</FieldDescription>
+          </PublicPart>
+        </Field>
+        <Field data-invalid={props.error ? true : undefined}>
+          <PublicPart path="settings.environment.editor.valueField" value={{ label: t("settings.environment.value_label"), disabled: Boolean(props.disabled) }}>
+            {({ label }) => (
+              <>
+                <FieldLabel htmlFor={valueFieldId}>{label}</FieldLabel>
+                <Textarea
+                  id={valueFieldId}
+                  value={props.editor.value}
+                  onChange={(event) =>
+                    props.onChange((current) => ({ ...current, value: event.target.value }))
+                  }
+                  disabled={props.disabled}
+                  rows={3}
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder={props.valuePlaceholder}
+                  className="font-mono"
+                  aria-invalid={props.error ? true : undefined}
+                />
+              </>
+            )}
+          </PublicPart>
+          {props.error ? (
+            <PublicPart path="settings.environment.editor.validation" value={{}}>
+              <FieldError>{props.error.message}</FieldError>
+            </PublicPart>
+          ) : null}
+        </Field>
+      </FieldGroup>
+    </PublicPart>
   );
 }
 
@@ -480,9 +529,11 @@ function EnvironmentEditorModal(props: EnvironmentEditorModalProps) {
           >
             {t("settings.environment.cancel")}
           </DialogClose>
-          <Button size="sm" onClick={submitEditor} disabled={isModifying}>
-            {isModifying ? t("settings.environment.saving") : t("settings.environment.save")}
-          </Button>
+          <PublicPart path="settings.environment.editor.save" value={{ disabled: isModifying }}>
+            <Button size="sm" onClick={submitEditor} disabled={isModifying}>
+              {isModifying ? t("settings.environment.saving") : t("settings.environment.save")}
+            </Button>
+          </PublicPart>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -503,9 +554,11 @@ export function EnvironmentDeleteModal(props: EnvironmentDeleteModalProps) {
       open={props.candidate !== null}
       title={t("settings.environment.delete_title")}
       message={
-        props.candidate
-          ? t("settings.environment.confirm_delete").replace("{key}", props.candidate.key)
-          : ""
+        props.candidate ? (
+          <PublicPart path="settings.environment.table.confirmRemoval" value={{}}>
+            {t("settings.environment.confirm_delete").replace("{key}", props.candidate.key)}
+          </PublicPart>
+        ) : ""
       }
       confirmLabel={
         isRemoving ? t("settings.environment.deleting") : t("settings.environment.delete")
@@ -542,7 +595,11 @@ export function EnvironmentApplyModal(props: EnvironmentApplyModalProps) {
     <ConfirmModal
       open={props.open}
       title={t("settings.environment.apply_title")}
-      message={t("settings.environment.apply_confirm_body")}
+      message={
+        <PublicPart path="settings.environment.pending.confirm" value={{}}>
+          {t("settings.environment.apply_confirm_body")}
+        </PublicPart>
+      }
       confirmLabel={
         isApplying ? t("settings.environment.applying") : t("settings.environment.apply_button")
       }

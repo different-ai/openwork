@@ -22,6 +22,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { COMPACT_MENU_CONTENT_CLASS } from "../../sidebar/compact-menu-style";
 import { computerPickerRows, isNativePickerComputer, type ComputerPickerRow } from "./computer-picker-model";
 import type { SessionComputerTarget } from "./use-session-computer";
@@ -88,7 +89,7 @@ function ComputerOption({ row, lockId, pending, showSandboxMode, onSelect }: {
   const iconClass = cn("size-4 shrink-0", offline && "text-gray-10!");
   const nameClass = cn("truncate", checked && "font-medium", offline ? "text-gray-11!" : "text-gray-12!");
   return (
-    <>
+    <PublicPart path="computers.picker.option" value={{ kind: row.kind, selected: checked, disabled: disabled || row.disabled || offline, shell: !!row.native }}>
       <DropdownMenuRadioItem
         aria-describedby={lockId}
         aria-description={row.native || row.section === "setup" ? row.reason ?? undefined : undefined}
@@ -132,7 +133,7 @@ function ComputerOption({ row, lockId, pending, showSandboxMode, onSelect }: {
         <span className="size-4 shrink-0" aria-hidden="true" />
       </DropdownMenuRadioItem>
       {offlineKey ? <span id={`${id}-type`} className="sr-only" aria-hidden="true">{offlineLabel}</span> : null}
-    </>
+    </PublicPart>
   );
 }
 
@@ -251,7 +252,8 @@ export function ComputerPicker(props: ComputerPickerProps) {
   );
 
   return (
-    <><DropdownMenu onOpenChange={(open) => {
+    <><PublicPart path="computers.picker" value={{ open: menuOpen, pending, locked: lockedReason != null }}>
+    <DropdownMenu onOpenChange={(open) => {
       setMenuOpen(open);
       if (open) setShowInactive(false);
       props.onOpenChange?.(open);
@@ -310,24 +312,35 @@ export function ComputerPicker(props: ComputerPickerProps) {
         aria-describedby={lockId}
         className={cn(COMPACT_MENU_CONTENT_CLASS, "flex w-80 min-w-0 max-w-(--available-width) max-h-[min(30rem,var(--available-height))] flex-col overflow-hidden")}
       >
-        <div className={headingClass}>{remote ? "Use a shared folder in Cloud" : t("composer.computer_picker_heading")}</div>
+        <PublicPart path="computers.picker.heading" value={{ label: remote ? "Use a shared folder in Cloud" : t("composer.computer_picker_heading") }}>
+          {({ label }) => <div className={headingClass}>{label}</div>}
+        </PublicPart>
         {lockedReason != null ? (
-          <ComputerLockNotice reason={lockedReason} code={lockedCode} pending={pending} onOpenSettings={props.onOpenSandboxSettings} />
+          <PublicPart path="computers.picker.lock" value={{ required: lockedCode === "local_sandbox_required" }}>
+            <ComputerLockNotice reason={lockedReason} code={lockedCode} pending={pending} onOpenSettings={props.onOpenSandboxSettings} />
+          </PublicPart>
         ) : null}
         <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain [scrollbar-width:thin]">
           {unbound?.onClear ? (
-            <DropdownMenuRadioGroup value={props.selectedId ?? ""}>
-              <DropdownMenuRadioItem className={rowClass} value="" disabled={Boolean(lockedReason || pending)} onClick={() => unbound.onClear?.()} closeOnClick>
-                <Cloud aria-hidden="true" size={16} strokeWidth={1.5} />No computer
-              </DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
+            <PublicPart path="computers.picker.clear" value={{ disabled: Boolean(lockedReason || pending) }}>
+              <DropdownMenuRadioGroup value={props.selectedId ?? ""}>
+                <DropdownMenuRadioItem className={rowClass} value="" disabled={Boolean(lockedReason || pending)} onClick={() => unbound.onClear?.()} closeOnClick>
+                  <Cloud aria-hidden="true" size={16} strokeWidth={1.5} />No computer
+                </DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </PublicPart>
           ) : null}
-          {unbound?.empty && !props.loading && !props.error && !props.computers.length ? <p className="px-2 py-2 text-sm text-muted-foreground">{unbound.empty}</p> : null}
+          {unbound?.empty && !props.loading && !props.error && !props.computers.length ? <PublicPart path="computers.picker.empty" value={{}}>
+            <p className="px-2 py-2 text-sm text-muted-foreground">{unbound.empty}</p>
+          </PublicPart> : null}
           {props.error ? (
             <>
-              <p role="alert" className="px-2 py-1.5 text-xs text-gray-11">{unbound ? props.error : t("composer.computer_picker_error")}</p>
+              <PublicPart path="computers.picker.error" value={{}}>
+                <p role="alert" className="px-2 py-1.5 text-xs text-gray-11">{unbound ? props.error : t("composer.computer_picker_error")}</p>
+              </PublicPart>
               {props.onRetry ? (
-                <DropdownMenuItem
+                <PublicPart path="computers.picker.retry" value={{ label: unbound ? "Refresh computers" : t("composer.computer_picker_retry"), disabled: pending }}>
+                {({ label }) => <DropdownMenuItem
                   nativeButton
                   render={<button type="button" />}
                   closeOnClick={false}
@@ -335,12 +348,13 @@ export function ComputerPicker(props: ComputerPickerProps) {
                   disabled={pending}
                   onClick={props.onRetry}
                 >
-                  {unbound ? "Refresh computers" : t("composer.computer_picker_retry")}
-                </DropdownMenuItem>
+                  {label}
+                </DropdownMenuItem>}
+                </PublicPart>
               ) : null}
             </>
           ) : props.loading && props.computers.length === 0 ? (
-            <div role="status">
+            <PublicPart path="computers.picker.loading" value={{}}><div role="status">
               <span className="sr-only">{t("composer.computer_picker_loading")}</span>
               {[0, 1, 2].map((row) => (
                 <div key={row} className="flex h-9 items-center gap-2.5 px-2" aria-hidden="true">
@@ -350,28 +364,35 @@ export function ComputerPicker(props: ComputerPickerProps) {
                   <span className="size-4 shrink-0" />
                 </div>
               ))}
-            </div>
+            </div></PublicPart>
           ) : null}
           {sections.available.length > 0 ? renderRows(sections.available) : null}
           {unbound ? renderRows(sections.setup.filter(row => row.section === "setup")) : null}
           {remote ? <DropdownMenuGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuLabel className={headingClass}>Start a session on a computer</DropdownMenuLabel>
+            <PublicPart path="computers.picker.sessions" value={{ label: "Start a session on a computer" }}>
+              {({ label }) => <DropdownMenuLabel className={headingClass}>{label}</DropdownMenuLabel>}
+            </PublicPart>
             {renderRows([...remote.recent, ...remote.inactive])}
           </DropdownMenuGroup> : null}
           {props.onAccess && configurable.length > 0 ? <DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuLabel className={headingClass}>{t("composer.native_approvals")}</DropdownMenuLabel>
-            {configurable.map(c => <DropdownMenuItem key={c.id} className={actionClass} data-testid="native-command-approvals"
-              disabled={pending} onClick={() => setAccessChoice(c)}>
-              <span className="truncate">{accessName(c)}</span>
-              <span className="ms-auto shrink-0 text-xs text-gray-11">{approvalName(c.accessMode ?? "ask")}</span>
-              <ChevronRight className="size-4" aria-hidden="true" />
-            </DropdownMenuItem>)}
+            {configurable.map(c => (
+              <PublicPart key={c.id} path="computers.picker.approvals" value={{ disabled: pending }}>
+                <DropdownMenuItem className={actionClass} data-testid="native-command-approvals"
+                  disabled={pending} onClick={() => setAccessChoice(c)}>
+                  <span className="truncate">{accessName(c)}</span>
+                  <span className="ms-auto shrink-0 text-xs text-gray-11">{approvalName(c.accessMode ?? "ask")}</span>
+                  <ChevronRight className="size-4" aria-hidden="true" />
+                </DropdownMenuItem>
+              </PublicPart>
+            ))}
           </DropdownMenuGroup> : null}
           {sections.inactive.length > 0 ? (
             <div className={sections.available.length > 0 ? "mt-1" : undefined}>
-              <DropdownMenuItem
+              <PublicPart path="computers.picker.more" value={{ label: t("composer.computer_picker_show_more", { count: sections.inactive.length }), expanded: showInactive, disabled: pending }}>
+              {({ label }) => <DropdownMenuItem
                 className={actionClass}
                 aria-expanded={showInactive}
                 closeOnClick={false}
@@ -380,13 +401,16 @@ export function ComputerPicker(props: ComputerPickerProps) {
                 data-testid="composer-computer-show-more"
               >
                 <ChevronRight size={16} strokeWidth={1.5} aria-hidden="true" className={cn("size-4 shrink-0 transition-transform motion-reduce:transition-none", showInactive && "rotate-90")} />
-                <span className="truncate">{t("composer.computer_picker_show_more", { count: sections.inactive.length })}</span>
-              </DropdownMenuItem>
+                <span className="truncate">{label}</span>
+              </DropdownMenuItem>}
+              </PublicPart>
               {showInactive ? (
                 <DropdownMenuGroup>
-                  <DropdownMenuLabel className={headingClass} data-testid="composer-computer-group-inactive">
-                    {t("composer.computer_picker_inactive")}
-                  </DropdownMenuLabel>
+                  <PublicPart path="computers.picker.inactive" value={{ label: t("composer.computer_picker_inactive") }}>
+                    {({ label }) => <DropdownMenuLabel className={headingClass} data-testid="composer-computer-group-inactive">
+                      {label}
+                    </DropdownMenuLabel>}
+                  </PublicPart>
                   {renderRows(sections.inactive)}
                 </DropdownMenuGroup>
               ) : null}
@@ -396,13 +420,16 @@ export function ComputerPicker(props: ComputerPickerProps) {
         {lockId ? <span id={lockId} className="sr-only" aria-hidden="true">{lockedReason}</span> : null}
         <div role="presentation" className="shrink-0">
           <DropdownMenuSeparator />
-          <DropdownMenuItem className={actionClass} data-testid="composer-computer-add" closeOnClick onClick={props.onAddComputer}>
-            <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
-            <span className="truncate">{t("composer.computer_picker_add")}</span>
-          </DropdownMenuItem>
+          <PublicPart path="computers.picker.add" value={{ label: t("composer.computer_picker_add"), Icon: Plus }}>
+            {({ label, Icon }) => <DropdownMenuItem className={actionClass} data-testid="composer-computer-add" closeOnClick onClick={props.onAddComputer}>
+              <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
+              <span className="truncate">{label}</span>
+            </DropdownMenuItem>}
+          </PublicPart>
         </div>
       </DropdownMenuContent>
     </DropdownMenu>
+    </PublicPart>
     {accessChoice && props.onAccess ? <NativeCommandAccess computer={accessChoice} name={accessName(accessChoice)}
       unavailable={pending || !configurable.some(c => c.id === accessChoice.id && c.name === accessChoice.name && c.accessVersion === accessChoice.accessVersion)}
       locked={!!lockedReason} onClose={() => setAccessChoice(null)} onAccess={props.onAccess} /> : null}

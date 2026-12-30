@@ -12,6 +12,7 @@ import {
   type AutoRouterModelOption,
 } from "@openwork/types/den/auto-router";
 import Link from "next/link";
+import { PublicPart } from "@openwork/ui/modules";
 import { useRouter } from "next/navigation";
 import { Check, Plus, Sparkles, TriangleAlert, X } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
@@ -628,28 +629,29 @@ export function AutoRouterScreen({ routerId, step }: { routerId?: string; step?:
 export function AddSmartRouterButton({ missingKey }: { missingKey: boolean }) {
   const { orgSlug } = useOrgDashboard();
   const [setupOpen, setSetupOpen] = useState(false);
-  if (missingKey) {
-    return (
-      <>
-        <DenButton
-          size="sm"
-          variant="secondary"
-          icon={Sparkles}
-          data-testid="auto-router-new"
-          data-blocked="missing-key"
-          title="Needs a routing key on the AI Gateway"
-          onClick={() => setSetupOpen(true)}
-        >
-          Add a Smart Router
-        </DenButton>
-        <AutoRouterSetupDialog open={setupOpen} onOpenChange={setSetupOpen} />
-      </>
-    );
-  }
   return (
-    <Link href={getNewAiGatewaySmartRouterRoute(orgSlug)} data-testid="auto-router-new" className={buttonVariants({ variant: "secondary", size: "sm" })}>
-      <Sparkles className="h-4 w-4" aria-hidden="true" />
-      Add a Smart Router
-    </Link>
+    <>
+      <PublicPart path="dashboard.gateway.providers.createRouter" value={{ label: "Add a Smart Router", Icon: Sparkles }}>
+        {({ label, Icon }) => missingKey ? (
+          <DenButton
+            size="sm"
+            variant="secondary"
+            icon={Icon}
+            data-testid="auto-router-new"
+            data-blocked="missing-key"
+            title="Needs a routing key on the AI Gateway"
+            onClick={() => setSetupOpen(true)}
+          >
+            {label}
+          </DenButton>
+        ) : (
+          <Link href={getNewAiGatewaySmartRouterRoute(orgSlug)} data-testid="auto-router-new" className={buttonVariants({ variant: "secondary", size: "sm" })}>
+            <Icon className="h-4 w-4" aria-hidden="true" />
+            {label}
+          </Link>
+        )}
+      </PublicPart>
+      {missingKey ? <AutoRouterSetupDialog open={setupOpen} onOpenChange={setSetupOpen} /> : null}
+    </>
   );
 }

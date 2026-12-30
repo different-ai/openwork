@@ -52,6 +52,7 @@
     "@openwork/install-config": "workspace:*",
     "@openwork/remote-desktop": "workspace:*",
     "@openwork/types": "workspace:*",
+    "@openwork/codemode": "workspace:*",
     "@openwork/ui": "workspace:*",
     "@openwork/workbook": "workspace:*",
     "@pierre/diffs": "1.3.5",

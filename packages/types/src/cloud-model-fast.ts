@@ -1,6 +1,8 @@
 import { z } from "zod";
+import { catalogReasoning, reasoningEfforts } from "./model-variants.js";
+export { catalogReasoning, catalogEffortVariants } from "./model-variants.js";
 
-export const CLOUD_MODEL_CONFIG_VERSION = 4;
+export const CLOUD_MODEL_CONFIG_VERSION = 5;
 export const CATALOG_FAST_VARIANT = "__openwork_catalog_fast_v1";
 export const FAST_VARIANT_PREFIX = "__openwork_fast_v1/";
 export const FAST_DEFAULT_VARIANT = `${FAST_VARIANT_PREFIX}default`;
@@ -9,8 +11,7 @@ const fastMode = z.object({
   provider: z.object({ body: z.object({ service_tier: z.literal("priority") }).strict() }).strict(),
   cost: z.record(z.string(), z.unknown()).optional(),
 }).strict();
-const reasoningEffort = z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
-const effortOption = z.object({ type: z.literal("effort"), values: z.array(reasoningEffort) }).strict();
+const reasoningEffort = z.enum(reasoningEfforts);
 const fastMetadata = z.object({
   disabled: z.literal(true), openworkNativeFast: z.literal(1), reasoningEfforts: z.array(reasoningEffort).optional(),
 }).strict();
@@ -32,13 +33,10 @@ export function catalogFastVariants(config: Record<string, unknown>, providerNpm
     || (modelProvider.npm !== undefined && modelProvider.npm !== providerNpm)
     || !fastMode.safeParse(modes.fast).success
     || Object.keys(variants).some((id) => id === CATALOG_FAST_VARIANT || id.startsWith(FAST_VARIANT_PREFIX))) return undefined;
-  const reasoningEfforts = [...new Set((Array.isArray(config.reasoning_options) ? config.reasoning_options : []).flatMap((option) => {
-    const parsed = effortOption.safeParse(option);
-    return parsed.success ? parsed.data.values : [];
-  }))];
+  const { efforts } = catalogReasoning(config);
   return { ...variants, [CATALOG_FAST_VARIANT]: {
     disabled: true, openworkNativeFast: 1,
-    ...(reasoningEfforts.length > 0 ? { reasoningEfforts } : {}),
+    ...(efforts.length > 0 ? { reasoningEfforts: efforts } : {}),
   } };
 }
 
@@ -48,15 +46,17 @@ export function catalogModelVariants(config: Record<string, unknown>, providerNp
   const fast = catalogFastVariants(config, providerNpm);
   if (fast) return fast;
   const modelProvider = isRecord(config.provider) ? config.provider : {};
-  if (config.reasoning === false
-    || (modelProvider.npm !== undefined && modelProvider.npm !== providerNpm)) return undefined;
+  if (modelProvider.npm !== undefined && modelProvider.npm !== providerNpm) return undefined;
+  const { efforts, declared } = catalogReasoning(config);
+  if (!efforts.length && !(declared && providerNpm === "@ai-sdk/openai")) return undefined;
+  const variants = isRecord(config.variants) ? { ...config.variants } : {};
+  if (providerNpm === "@ai-sdk/openai") {
+    for (const effort of efforts) {
+      if (!Object.hasOwn(variants, effort)) variants[effort] = { reasoningEffort: effort };
+    }
+    return variants;
+  }
   if (providerNpm === "@ai-sdk/google" || providerNpm === "@ai-sdk/google-vertex") {
-    const efforts = [...new Set((Array.isArray(config.reasoning_options) ? config.reasoning_options : []).flatMap((option) => {
-      const parsed = effortOption.safeParse(option);
-      return parsed.success ? parsed.data.values : [];
-    }))];
-    if (!efforts.length) return undefined;
-    const variants = isRecord(config.variants) ? { ...config.variants } : {};
     for (const effort of reasoningEffort.options) {
       if (!Object.hasOwn(variants, effort)) variants[effort] = efforts.includes(effort)
         ? { thinkingConfig: { includeThoughts: true, thinkingLevel: effort } }
@@ -65,13 +65,9 @@ export function catalogModelVariants(config: Record<string, unknown>, providerNp
     return variants;
   }
   if (providerNpm !== "@ai-sdk/anthropic") return undefined;
-  const efforts = [...new Set((Array.isArray(config.reasoning_options) ? config.reasoning_options : []).flatMap((option) => {
-    const parsed = effortOption.safeParse(option);
-    return parsed.success ? parsed.data.values.filter(value => ["low", "medium", "high", "xhigh", "max"].includes(value)) : [];
-  }))];
-  if (!efforts.length) return undefined;
-  const variants = isRecord(config.variants) ? { ...config.variants } : {};
-  for (const effort of efforts) {
+  const supported = efforts.filter(effort => effort !== "none" && effort !== "minimal");
+  if (!supported.length) return undefined;
+  for (const effort of supported) {
     if (!Object.hasOwn(variants, effort)) variants[effort] = { effort };
   }
   return variants;

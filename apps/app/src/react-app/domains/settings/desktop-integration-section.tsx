@@ -2,6 +2,8 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { desktopBridge } from "@/app/lib/desktop";
 import type {
   DesktopIntegrationResult,
@@ -80,11 +82,14 @@ export function DesktopIntegrationSection() {
 
   const externallyManaged = status.ownership === "external";
   const openworkManaged = status.ownership === "openwork";
+  const managerDisabled = busy || status.issues.includes("desktop-entry");
 
   return (
     <LayoutSection>
       <LayoutSectionHeader>
-        <LayoutSectionTitle>AppImage desktop integration</LayoutSectionTitle>
+        <PublicPart path="settings.general.preferences.desktopIntegration.heading" value={{ label: "AppImage desktop integration" }}>
+          {({ label }) => <LayoutSectionTitle>{label}</LayoutSectionTitle>}
+        </PublicPart>
         <LayoutSectionDescription>
           Control the launcher, icon, and openwork:// callback for this AppImage.
         </LayoutSectionDescription>
@@ -92,56 +97,76 @@ export function DesktopIntegrationSection() {
 
       <LayoutSectionItem>
         <LayoutSectionItemHeader>
-          <LayoutSectionItemTitle>{statusLabel(status)}</LayoutSectionItemTitle>
+          <PublicPart path="settings.general.preferences.desktopIntegration.status" value={{ needsRepair: status.state === "needs_repair" }}>
+            <LayoutSectionItemTitle>{statusLabel(status)}</LayoutSectionItemTitle>
+          </PublicPart>
           <LayoutSectionItemDescription>{statusDescription(status)}</LayoutSectionItemDescription>
           <LayoutSectionItemHeaderActions>
             {status.ownership === "none" ? (
-              <Button
-                size="sm"
-                disabled={busy}
-                onClick={() => void run(() => desktopBridge.desktopIntegrationInstall())}
-              >
-                Integrate
-              </Button>
-            ) : null}
-            {openworkManaged ? (
-              <>
+              <PublicPart path="settings.general.preferences.desktopIntegration.install" value={{ disabled: busy }}>
                 <Button
                   size="sm"
                   disabled={busy}
                   onClick={() => void run(() => desktopBridge.desktopIntegrationInstall())}
                 >
-                  Repair
+                  Integrate
                 </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void run(() => desktopBridge.desktopIntegrationRemove())}
-                >
-                  Remove
-                </Button>
+              </PublicPart>
+            ) : null}
+            {openworkManaged ? (
+              <>
+                <PublicPart path="settings.general.preferences.desktopIntegration.repair" value={{ disabled: busy }}>
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void run(() => desktopBridge.desktopIntegrationInstall())}
+                  >
+                    Repair
+                  </Button>
+                </PublicPart>
+                <PublicPart path="settings.general.preferences.desktopIntegration.remove" value={{ disabled: busy }}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void run(() => desktopBridge.desktopIntegrationRemove())}
+                  >
+                    Remove
+                  </Button>
+                </PublicPart>
               </>
             ) : null}
             {externallyManaged && status.state === "needs_repair" ? (
-              <Button
-                size="sm"
-                disabled={busy || status.issues.includes("desktop-entry")}
-                onClick={() => void run(() => (
-                  desktopBridge.desktopIntegrationInstall({ useExternalLauncher: true })
-                ))}
-              >
-                Use manager launcher
-              </Button>
+              <PublicPart path="settings.general.preferences.desktopIntegration.useManager" value={{ disabled: managerDisabled }}>
+                <Button
+                  size="sm"
+                  disabled={managerDisabled}
+                  onClick={() => void run(() => (
+                    desktopBridge.desktopIntegrationInstall({ useExternalLauncher: true })
+                  ))}
+                >
+                  Use manager launcher
+                </Button>
+              </PublicPart>
             ) : null}
             {externallyManaged ? (
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void refresh()}>
-                Recheck
-              </Button>
+              <PublicPart path="settings.general.preferences.desktopIntegration.recheck" value={{ label: "Recheck", disabled: busy }}>
+                {({ label }) => (
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void refresh()}>
+                    {label}
+                  </Button>
+                )}
+              </PublicPart>
             ) : null}
           </LayoutSectionItemHeaderActions>
         </LayoutSectionItemHeader>
-        <p className="break-all text-xs text-muted-foreground">{status.appImagePath}</p>
+        <PublicPart path="settings.general.preferences.desktopIntegration.location" value={{ format: "plain" }}>
+          {({ format }) => (
+            <p className={cn("break-all text-xs text-muted-foreground", format === "monospace" && "font-mono")}>
+              {status.appImagePath}
+            </p>
+          )}
+        </PublicPart>
         {error ? <p className="text-sm text-destructive">{error}</p> : null}
       </LayoutSectionItem>
     </LayoutSection>
