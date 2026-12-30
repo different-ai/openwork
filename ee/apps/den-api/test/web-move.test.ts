@@ -133,3 +133,18 @@ test("operator handoff requires a complete verified copy and happens under the s
   await assert.rejects(failed.run(wait), /verification_failed/)
   await assert.rejects(fixture().run(wait), /switch_unavailable/)
 })
+
+test("a reviewed alternate history policy must be carried through every phase and counted on verification", async () => {
+  const inputs: string[] = []
+  const probe = (drift = false) => fixture({ transfer: async input => {
+    inputs.push(input.divergentHistory ?? "refuse")
+    return { ...inspection, verified: 4, legacyBranches: drift && input.mode === "verify" ? 0 : 1, reconciled: 7 }
+  } })
+  const args = copy.concat("--preserve-divergent")
+  await probe().run()
+  assert.deepEqual(inputs.splice(0), ["refuse", "refuse", "refuse"])
+  assert.equal((await probe().run(args)).legacyBranches, 1)
+  assert.deepEqual(inputs, ["preserve", "preserve", "preserve"])
+  await assert.rejects(probe(true).run(args), /verification_failed/)
+  assert.throws(() => parseMove(args.concat("--preserve-divergent")))
+})

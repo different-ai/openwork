@@ -18,6 +18,8 @@ Each run requires a single stopped computer, a current Web assignment, access an
 
 The source scan checks the primary and isolated engine databases and their WALs. It copies only those files into a private temporary directory and hashes the copies against the originals. The output contains counts and a digest of the normalized history. A missing database, incomplete migration, busy chat or inconsistent copy needs investigation.
 
+When a computer has overlapping engine histories, the importer checks message coverage. If inspection reports divergent versions, compare them before retrying. Pass `--preserve-divergent` to inspect a copy that keeps each differing older conversation as a labeled alternative. Review the reported reconciliation and branch counts and use the same option for copy and verify. This option never overwrites an existing destination. Old interrupted replies retain their partial content. A recent or undated write still stops the job.
+
 ## Copy and switch
 
 Use the digest from the inspected member. Without `--apply`, copy only inspects. Omit `--await-switch` for someone who already uses Cloud chats.

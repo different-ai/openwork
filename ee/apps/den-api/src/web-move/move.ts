@@ -1,17 +1,16 @@
 import { createHash } from "node:crypto"
 import { parseArgs } from "node:util"
+import type { WebHistoryReceipt as Receipt, WebHistoryTransfer } from "../web-history/index.js"
 
 type Actor = { organizationId: string; userId: string }
 type Mode = "inspect" | "copy" | "verify"
-type Request = { owner: string; mode: Mode; expectedDigest?: string; awaitSwitch?: boolean }
+type Request = { owner: string; mode: Mode; expectedDigest?: string; awaitSwitch?: boolean; divergentHistory?: "preserve" }
 type Source = Actor & { stoppedAtMs: number; databases: readonly string[]; check(): Promise<void>; backup(): Promise<void> }
-type Counts = { sessions: number; messages: number; attachments: number; digest: string }
-type Receipt = Counts & { imported: number; verified: number }
 
 export type MoveDependencies = {
   withSource<T>(owner: string, visit: (source: Source) => Promise<T>): Promise<T>
   awaitSwitch?(actor: Actor, receipt: Receipt): Promise<void>
-  transfer(input: Actor & { stoppedAtMs: number; databases: readonly string[]; mode: Mode; expectedDigest?: string }): Promise<Receipt>
+  transfer(input: WebHistoryTransfer): Promise<Receipt>
 }
 
 export class MoveFailure extends Error {}
@@ -26,18 +25,22 @@ export function parseMove(args: string[]): Request {
   const [mode, ...flags] = args
   const { values, tokens } = parseArgs({ args: flags, tokens: true, options: {
     owner: { type: "string" }, expect: { type: "string" }, apply: { type: "boolean" },
-    "await-switch": { type: "boolean" },
+    "await-switch": { type: "boolean" }, "preserve-divergent": { type: "boolean" },
   } })
   const { owner, expect, apply } = values
   if (tokens.length !== Object.keys(values).length || !owner || !hash.test(owner)
     || (mode !== "inspect" && mode !== "copy" && mode !== "verify")
     || (values["await-switch"] && !apply) || (apply && mode !== "copy") || (mode !== "inspect" && !expect)
     || (expect !== undefined && !hash.test(expect))) throw new MoveFailure("invalid_arguments")
-  return { mode: mode === "copy" && !apply ? "inspect" : mode, owner, expectedDigest: expect, awaitSwitch: values["await-switch"] }
+  return {
+    mode: mode === "copy" && !apply ? "inspect" : mode, owner, expectedDigest: expect, awaitSwitch: values["await-switch"],
+    divergentHistory: values["preserve-divergent"] ? "preserve" : undefined,
+  }
 }
 
-function matches(a: Counts, b: Counts) {
+function matches(a: Receipt, b: Receipt) {
   return a.sessions === b.sessions && a.messages === b.messages && a.attachments === b.attachments && a.digest === b.digest
+    && a.legacyBranches === b.legacyBranches && a.reconciled === b.reconciled
 }
 
 export async function moveWebHistory(request: Request, deps: MoveDependencies) {
@@ -46,7 +49,7 @@ export async function moveWebHistory(request: Request, deps: MoveDependencies) {
     if (ownerFingerprint(source) !== request.owner) throw new MoveFailure("owner_mismatch")
     if (!source.databases.length) throw new MoveFailure("missing_database")
     const { userId, organizationId, databases, stoppedAtMs } = source
-    const input = { userId, organizationId, databases, stoppedAtMs }
+    const input = { userId, organizationId, databases, stoppedAtMs, divergentHistory: request.divergentHistory }
     const initial = await deps.transfer({ ...input, mode: "inspect" })
     if (!hash.test(initial.digest) || (request.expectedDigest && request.expectedDigest !== initial.digest)) {
       throw new MoveFailure("source_changed")
