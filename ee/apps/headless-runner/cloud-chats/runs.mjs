@@ -1,6 +1,7 @@
 import { originalsPrefix, putOriginals, removeOriginals } from "./attachments.mjs"
 import { clearPrefix } from "./clear-prefix.mjs"
 import { drainPrefix } from "./queue-alarm.mjs"
+import { persistentVariant } from "./persistent.mjs"
 import { clearQueuedPayload, queueAdmission, queueOrder, readQueuedPayload, readQueuedText, saveQueuedPayload } from "./turn-queue.mjs"
 
 const ownerPattern = /^[a-zA-Z0-9_-]{1,128}:[a-zA-Z0-9_-]{1,128}$/
@@ -26,7 +27,8 @@ async function hashPayload(payload) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")
 }
 
-async function hashRequest(key, prompt, files, agent, promptContext, modelId, delivery) {
+async function hashRequest(key, prompt, files, agent, promptContext, modelId, delivery, modelVariant) {
+  if (modelVariant !== undefined) key = await hashPayload([key, "modelVariant", modelVariant])
   if (delivery === "steer") key = await hashPayload([key, "delivery", delivery])
   if (promptContext !== undefined) key = await hashPayload([key, promptContext])
   const model = modelId === undefined ? [] : [modelId]
@@ -60,7 +62,7 @@ export function createRunStore(storage, owner, scheduleDrain) {
     return `${sessionPrefix}message:${messageId}`
   }
 
-  async function admit({ conversation, messageId, prompt, binding, files, agent, promptContext, modelId, delivery = "queue", pendingPayload, originals, deferSteerReceipt = false }) {
+  async function admit({ conversation, messageId, prompt, binding, files, agent, promptContext, modelId, modelVariant, delivery = "queue", pendingPayload, originals, deferSteerReceipt = false, queueOnly = false }) {
     if (conversation?.organizationId !== organizationId || conversation.createdBy !== userId ||
       conversation.visibility !== "private") {
       throw Object.assign(new Error("Cloud chat not found."), { status: 404 })
@@ -72,10 +74,11 @@ export function createRunStore(storage, owner, scheduleDrain) {
     if (typeof prompt !== "string" || typeof conversationId !== "string" || !conversationId ||
       (delivery !== "queue" && delivery !== "steer") ||
       (modelId !== undefined && (typeof modelId !== "string" || !modelId.trim())) ||
+      (modelVariant !== undefined && (!modelId || !persistentVariant(modelVariant))) ||
       [computerId, computerLabel, bindingRevision, folder].some(value => value !== null && typeof value !== "string")) {
       throw Object.assign(new Error("Invalid Cloud run request."), { status: 400 })
     }
-    const hash = await hashRequest(key, prompt, files, agent, promptContext, modelId, delivery)
+    const hash = await hashRequest(key, prompt, files, agent, promptContext, modelId, delivery, modelVariant)
     return storage.transaction(async tx => {
       const existing = await tx.get(key)
       if (existing) {
@@ -104,7 +107,7 @@ export function createRunStore(storage, owner, scheduleDrain) {
         ...(modelId === undefined ? {} : { modelId }),
         status: "queued", createdAt: Date.now(),
       }
-      const queued = pendingPayload && queueAdmission(await pendingEntries(tx, unsettled), pendingPayload, delivery)
+      const queued = pendingPayload && queueAdmission(await pendingEntries(tx, unsettled), pendingPayload, queueOnly ? "queue" : delivery)
       const receipt = queued && { ...queued.receipt, messageId }
       if (queued) {
         await saveQueuedPayload(tx, key, queued.encoded)
@@ -114,7 +117,8 @@ export function createRunStore(storage, owner, scheduleDrain) {
         await scheduleDrain?.(tx)
       }
       await tx.put(sequenceKey, sequence)
-      await tx.put(key, { hash, order, run, dispatchAttempted: false, ...(queued ? { pending: queued.pending, receipt } : {}), ...(deferSteerReceipt ? { steerUnconfirmed: true } : {}) })
+      await tx.put(key, { hash, order, run, ...(modelVariant ? { modelVariant } : {}), dispatchAttempted: false,
+        ...(queued ? { pending: queued.pending, receipt } : {}), ...(deferSteerReceipt ? { steerUnconfirmed: true } : {}) })
       await tx.put(`${sessionPrefix}history:${order}`, key)
       await tx.put(`${sessionPrefix}unsettled:${order}`, key)
       return { run, duplicate: false, ...(receipt && !deferSteerReceipt ? { receipt } : {}) }
@@ -178,6 +182,11 @@ export function createRunStore(storage, owner, scheduleDrain) {
   async function active(sessionId) {
     const runs = (await outstanding(sessionId)).filter(entry => !entry.pending || entry.dispatchAttempted).map(entry => entry.run)
     return runs.find(run => run.status !== "queued") ?? runs[0] ?? null
+  }
+
+  async function activePersistent(sessionId, messageId) {
+    return (await outstanding(sessionId)).some(entry => entry.dispatchAttempted && persistentVariant(entry.modelVariant) &&
+      (messageId === undefined || entry.run.messageId === messageId))
   }
 
   async function readPending(sessionId, messageId) {
@@ -294,5 +303,5 @@ export function createRunStore(storage, owner, scheduleDrain) {
     await storage.delete(drainPrefix + sessionId)
   }
 
-  return { admit, confirmSteer, assign, get, list, unsettled, active, queue, readPending, hold, isDraining, clearDrainIfIdle, drainSessions, reconcileAll, transition, beginDispatch, recoverIdle, remove }
+  return { admit, confirmSteer, assign, get, list, unsettled, active, activePersistent, queue, readPending, hold, isDraining, clearDrainIfIdle, drainSessions, reconcileAll, transition, beginDispatch, recoverIdle, remove }
 }

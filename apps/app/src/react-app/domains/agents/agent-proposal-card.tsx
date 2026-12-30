@@ -81,6 +81,7 @@ export function AgentProposalCard(props: SessionProposalCardProps) {
           ? <AgentRunResult runtime={runtime} agentId={chat.agentId} runId={chat.firstRunId} routineName={chat.routineName ?? proposal.routine.name} />
           : (
             <AgentChoices
+              busy={start.isPending}
               description={failed}
               choices={[{
                 id: "retry",
@@ -124,6 +125,7 @@ export function AgentProposalCard(props: SessionProposalCardProps) {
         </div>
       ) : null}
       <AgentChoices
+        busy={start.isPending}
         title={t("agents.start_question")}
         description={failed ?? (runtime ? null : t("agents.start_sign_in"))}
         choices={[

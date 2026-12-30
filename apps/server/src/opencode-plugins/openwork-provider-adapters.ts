@@ -336,7 +336,7 @@ function automationContribution(): OpenworkFeatureContribution {
         id: "automation.propose",
         kind: "command",
         title: "Propose an Automation",
-        description: "Offer a scheduled Automation for the person to review and create. This only renders a proposal in the chat; it cannot create, activate, or run anything.",
+        description: "Offer a scheduled Automation as a card in the chat that the person opens to review and turn on. This cannot create, activate, or run anything.",
         provider,
         arguments: [
           argument("name", "string", true, "Short Automation name, at most 120 characters."),

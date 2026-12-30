@@ -121,6 +121,7 @@ export const RETIRED_FEATURE_KEYS = [
   "gatewayIpNotifications", "unifiedFileActions", "automationSimpleReview",
   "sideChatActions", "sideQuestions", "singleSlotSidePane",
   "administratorRecovery",
+  "browserMemorySaver", "idleBrowserThrottling",
 ] as const
 
 export function isFeatureKey(value: string): value is FeatureKey {

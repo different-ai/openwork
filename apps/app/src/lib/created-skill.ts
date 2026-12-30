@@ -47,7 +47,7 @@ export type CreatedSkillsModel = {
 }
 
 const OPENWORK_TOOL = /^(?:openwork|openwork-cloud)_/
-const SAVE_SKILL_TOOL = /^(?:openwork|openwork-cloud)_(?:create_skill|update_skill)$/
+const SAVE_SKILL_TOOL = /^(?:(?:openwork|openwork-cloud)_)?(?:create_skill|update_skill)$/
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -310,7 +310,7 @@ export function skillShareSentence(label: SkillShareLabel | null): { present: st
 }
 
 export function isOpenWorkSkillCall(call: DynamicToolUIPart): boolean {
-  return OPENWORK_TOOL.test(call.toolName) && (SAVE_SKILL_TOOL.test(call.toolName) || skillShareRequest(call) !== null)
+  return SAVE_SKILL_TOOL.test(call.toolName) || (OPENWORK_TOOL.test(call.toolName) && skillShareRequest(call) !== null)
 }
 
 export function createdSkillLibraryDetailId(card: { pluginId: string; skillId: string }): string {

@@ -123,3 +123,13 @@ test("sessions without a valid bound model retain the existing fallback without 
     expect(host.textContent).toBe("local-provider/unrelated-default:default");
   }
 });
+
+test("a running Persistent task never makes the one-turn effort a session default", async () => {
+  const variant = "ow_persist_" + "a".repeat(24);
+  await render("remote", { id: "remote", model: { ...launched, variant } });
+  expect(host.textContent).toBe("remote-provider/launch-model:default");
+  expect(getSessionModelSelection("remote")?.variant).toBeNull();
+  await act(async () => useSessionModelStore.getState().setVariant("remote", variant));
+  expect(getSessionModelSelection("remote")?.variant).toBeNull();
+  expect(window.localStorage.getItem("openwork.sessionModels.v1")).not.toContain(variant);
+});

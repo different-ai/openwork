@@ -7,6 +7,7 @@ import type { ComputerPresentation } from "@openwork/types/desktop-ipc"
 import { desktopBridge } from "@/app/lib/desktop"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { PublicPart } from "@/react-app/kernel/modules/public-part"
 import { openComputerPopout, type ComputerPopout } from "./computer-popout"
 import { useComputerStore } from "./computer-store"
 
@@ -30,7 +31,7 @@ function FullScreen({ children, onExit }: { children: ReactNode; onExit: () => v
       if (previous instanceof HTMLElement && previous.isConnected && previous.getClientRects().length) previous.focus()
     }
   }, [])
-  return createPortal(
+  return <PublicPart path="computers.panel" value={{ mode: "fullscreen" }}>{createPortal(
     <dialog
       ref={dialog}
       aria-label="Computer view, full screen"
@@ -41,7 +42,7 @@ function FullScreen({ children, onExit }: { children: ReactNode; onExit: () => v
       {children}
     </dialog>,
     document.body,
-  )
+  )}</PublicPart>
 }
 
 export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy, stopping, cleanupPending, stopError, onStop }: {
@@ -307,6 +308,8 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
   const live = !minimized && (popout?.window.document ?? document).visibilityState === "visible" && presentation.phase === "working" && frame && loadedFrame === frame.key && now - frame.capturedAt >= 0 && now - frame.capturedAt < 1_500
   const status = unavailable || failedFrame !== null ? "View unavailable" : paused ? "Paused" : live ? "Live" : "Connecting"
   const disabled = controlsBusy || busy !== null || unavailable || cleanupPending || !enabled
+  const controlDisabled = disabled || (paused ? presentation.canContinue !== true : presentation.phase !== "working")
+  const mode = popout ? "popout" : fullscreen ? "fullscreen" : minimized ? "minimized" : "floating"
   const maxX = Math.max(12, bounds.width - cardSize.width - 12)
   const maxY = Math.max(12, bounds.height - cardSize.height - 12)
   const shown = { x: Math.min(maxX, Math.max(12, position.x)), y: Math.min(maxY, Math.max(12, position.y)) }
@@ -328,6 +331,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
   const title = `Computer${presentation.appName ? ` · ${presentation.appName}` : ""}`
 
   const screen = (
+    <PublicPart path="computers.panel.viewport" value={{ mode }}>
     <div
       ref={setViewport}
       className={cn("relative flex min-h-0 items-center justify-center overflow-hidden bg-black/90", fullscreen || popout ? "flex-1" : "shrink")}
@@ -367,48 +371,75 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
       </div> : <p role="status" className="max-w-64 px-5 text-center text-xs leading-relaxed text-white/70">{stopPending ? "Stopping computer use. Waiting for release confirmation." : unavailable || failedFrame !== null ? "The computer view is unavailable. This does not confirm a stop." : paused ? "You have control. Continue when you are ready." : "Connecting to the app window..."}</p>}
       {badge && (interrupted || (frame && loadedFrame !== null)) ? <span className={cn("pointer-events-none absolute bottom-2.5 left-2.5 z-20 rounded-full bg-black/55 px-2 py-0.5 text-[11px] backdrop-blur-md", interrupted ? "text-amber-9" : "text-white/90")} aria-label={`Latest computer input: ${badge}`}>{badge}</span> : null}
     </div>
+    </PublicPart>
   )
 
+  const toolButton = "rounded-full text-white/85 hover:bg-white/15 hover:text-white focus-visible:ring-white/40"
+  const control = !stopPending ? <PublicPart path="computers.panel.control" value={{ mode, paused, disabled: controlDisabled }}>
+    <Button
+      size={mode === "floating" ? "xs" : "sm"}
+      variant={mode === "floating" ? "ghost" : paused ? "default" : "outline"}
+      className={mode === "floating" ? cn("rounded-full px-2.5", paused ? "bg-white text-black hover:bg-white/90 hover:text-black" : toolButton) : undefined}
+      data-testid={paused ? "session-computer-resume" : "session-computer-takeover"}
+      disabled={controlDisabled}
+      aria-busy={busy === "takeover" || busy === "resume"}
+      onClick={() => void interact(paused ? "resume" : "takeover")}
+    >
+      {busy === "takeover" ? "Pausing..." : busy === "resume" ? "Continuing..." : paused ? "Continue" : "Take over"}
+    </Button>
+  </PublicPart> : null
+  const stop = <PublicPart path="computers.panel.stop" value={{ mode, disabled: controlsBusy || !canStop }}>
+    <Button
+      size={mode === "floating" || mode === "minimized" ? "xs" : "sm"}
+      variant="ghost"
+      className={mode === "minimized" ? "rounded-full px-2 text-red-9 hover:bg-white/15 hover:text-red-9" : mode === "floating" ? "rounded-full px-2.5 text-red-9 hover:bg-white/15 hover:text-red-9" : "text-red-11 hover:text-red-11"}
+      data-testid={mode === "minimized" ? undefined : "session-computer-panel-stop"}
+      disabled={controlsBusy || !canStop}
+      aria-busy={stopping}
+      title={mode === "minimized" ? undefined : "Stop this task. The next message can start a new task."}
+      onClick={onStop}
+    >{stopping ? "Stopping..." : "Stop"}</Button>
+  </PublicPart>
   const footer = <>
     <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-3 py-2">
       <div className="min-w-0 flex-1 basis-24 text-xs text-muted-foreground">
         <p className="truncate" title={presentation.windowTitle}>{presentation.windowTitle || presentation.appName || "This computer"}</p>
         <p className="mt-0.5">{stopPending ? "Stop not yet confirmed" : paused ? presentation.canContinue ? "Ready when you are" : "Waiting for your input to finish" : "Watch only"}</p>
       </div>
-      {!stopPending ? <Button
-        size="sm"
-        variant={paused ? "default" : "outline"}
-        data-testid={paused ? "session-computer-resume" : "session-computer-takeover"}
-        disabled={disabled || (paused && presentation.canContinue !== true) || (!paused && presentation.phase !== "working")}
-        aria-busy={busy === "takeover" || busy === "resume"}
-        onClick={() => void interact(paused ? "resume" : "takeover")}
-      >
-        {busy === "takeover" ? "Pausing..." : busy === "resume" ? "Continuing..." : paused ? "Continue" : "Take over"}
-      </Button> : null}
-      <Button size="sm" variant="ghost" className="text-red-11 hover:text-red-11" data-testid="session-computer-panel-stop" disabled={controlsBusy || !canStop} aria-busy={stopping} title="Stop this task. The next message can start a new task." onClick={onStop}>{stopping ? "Stopping..." : "Stop"}</Button>
+      {control}
+      {stop}
     </footer>
     {unavailable || actionError || stopError || cleanupPending ? <p role="alert" className="max-h-24 shrink-0 overflow-y-auto border-t border-border px-3 py-2 text-[11px] leading-relaxed text-amber-11">{stopError || actionError || (cleanupPending ? "Stopping is not yet confirmed. Access stays off while release is checked." : "View unavailable. Work may still be running; Stop is available.")}</p> : null}
   </>
 
   const liveStatus = <span role="status" className={cn("shrink-0 text-xs", live ? "text-green-11" : "text-muted-foreground")} data-testid="session-computer-live-status">{status}</span>
+  const heading = mode === "popout" || mode === "fullscreen" ? <>
+    <PublicPart path="computers.panel.heading" value={{ mode, Icon: Monitor }}>
+      {({ Icon }) => <>
+        <Icon size={popout ? 14 : 16} className={popout ? "shrink-0 text-muted-foreground" : "text-muted-foreground"} />
+        <h2 className={popout ? "min-w-0 truncate text-xs font-medium" : "min-w-0 truncate text-sm font-medium"}>{title}</h2>
+      </>}
+    </PublicPart>
+    <PublicPart path="computers.panel.status" value={{ mode }}>{liveStatus}</PublicPart>
+  </> : null
 
   if (popout) {
-    return createPortal(
+    return <PublicPart path="computers.panel" value={{ mode: "popout" }}>{createPortal(
       <div className="flex h-dvh flex-col bg-popover text-popover-foreground" data-testid="session-computer-popout">
         <header className="titlebar-drag flex h-10 shrink-0 items-center gap-2 border-b border-border pl-3 pr-1.5">
-          <Monitor size={14} className="shrink-0 text-muted-foreground" />
-          <h2 className="min-w-0 truncate text-xs font-medium">{title}</h2>
-          {liveStatus}
+          {heading}
           <span className="flex-1" />
-          <Button variant="ghost" size="icon-xs" className="titlebar-no-drag" aria-label="Put the computer view back in the chat" title="Back in the chat" data-testid="session-computer-pop-in" onClick={popIn}>
-            <PanelBottomClose />
-          </Button>
+          <PublicPart path="computers.panel.popout" value={{ detached: true, Icon: PanelBottomClose }}>
+            {({ Icon }) => <Button variant="ghost" size="icon-xs" className="titlebar-no-drag" aria-label="Put the computer view back in the chat" title="Back in the chat" data-testid="session-computer-pop-in" onClick={popIn}>
+              <Icon />
+            </Button>}
+          </PublicPart>
         </header>
         {screen}
         {footer}
       </div>,
       popout.window.document.body,
-    )
+    )}</PublicPart>
   }
 
   if (fullscreen) {
@@ -416,13 +447,13 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
       <FullScreen onExit={() => expand(false)}>
         <div className="flex h-full flex-col">
           <header className="window-titlebar flex shrink-0 items-center gap-2 border-b border-border px-3 mac:mac-window-controls-inset electron:titlebar-drag">
-            <Monitor size={16} className="text-muted-foreground" />
-            <h2 className="min-w-0 truncate text-sm font-medium">{title}</h2>
-            {liveStatus}
+            {heading}
             <span className="flex-1" />
-            <Button variant="ghost" size="icon-sm" className="titlebar-no-drag" aria-label="Exit full screen" data-computer-exit-fullscreen data-testid="session-computer-exit-fullscreen" onClick={() => expand(false)}>
-              <Minimize2 size={16} />
-            </Button>
+            <PublicPart path="computers.panel.fullscreen" value={{ expanded: true, Icon: Minimize2 }}>
+              {({ Icon }) => <Button variant="ghost" size="icon-sm" className="titlebar-no-drag" aria-label="Exit full screen" data-computer-exit-fullscreen data-testid="session-computer-exit-fullscreen" onClick={() => expand(false)}>
+                <Icon size={16} />
+              </Button>}
+            </PublicPart>
           </header>
           {screen}
           {footer}
@@ -432,7 +463,6 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
   }
 
   const dot = <span aria-hidden className={cn("size-2 shrink-0 rounded-full", live ? "bg-green-9" : paused ? "bg-amber-9" : unavailable || stopPending ? "bg-red-9" : "bg-white/40")} />
-  const toolButton = "rounded-full text-white/85 hover:bg-white/15 hover:text-white focus-visible:ring-white/40"
   const reveal = "opacity-0 transition-opacity duration-150 group-hover/pip:opacity-100 group-focus-within/pip:opacity-100"
   const alert = unavailable || actionError || stopError || cleanupPending
     ? <p role="alert" className="max-h-20 overflow-y-auto bg-black/85 px-3 py-1.5 text-[11px] leading-relaxed text-amber-9">{stopError || actionError || (cleanupPending ? "Stopping is not yet confirmed. Access stays off while release is checked." : "View unavailable. Work may still be running; Stop is available.")}</p>
@@ -466,21 +496,11 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
     },
   }
   const controls = !stopPending || canStop ? <div className="pointer-events-auto flex items-center gap-0.5 rounded-full bg-black/60 p-0.5 shadow-sm backdrop-blur-md">
-    {!stopPending ? <Button
-      size="xs"
-      variant="ghost"
-      className={cn("rounded-full px-2.5", paused ? "bg-white text-black hover:bg-white/90 hover:text-black" : toolButton)}
-      data-testid={paused ? "session-computer-resume" : "session-computer-takeover"}
-      disabled={disabled || (paused && presentation.canContinue !== true) || (!paused && presentation.phase !== "working")}
-      aria-busy={busy === "takeover" || busy === "resume"}
-      onClick={() => void interact(paused ? "resume" : "takeover")}
-    >
-      {busy === "takeover" ? "Pausing..." : busy === "resume" ? "Continuing..." : paused ? "Continue" : "Take over"}
-    </Button> : null}
-    <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-red-9 hover:bg-white/15 hover:text-red-9" data-testid="session-computer-panel-stop" disabled={controlsBusy || !canStop} aria-busy={stopping} title="Stop this task. The next message can start a new task." onClick={onStop}>{stopping ? "Stopping..." : "Stop"}</Button>
+    {control}
+    {stop}
   </div> : null
 
-  return createPortal(
+  return <PublicPart path="computers.panel" value={{ mode }}>{createPortal(
     <aside
       ref={card}
       aria-label={title}
@@ -496,6 +516,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
     >
       <p id={`${id}-move`} className="sr-only">Drag anywhere within the chat, or past the edge of OpenWork to give it its own window. Arrow keys also move it. Shift moves faster. Home and End move to corners. Escape minimizes the view without stopping work.</p>
       {minimized ? <div className="flex h-9 items-center gap-1 pl-1 pr-1">
+        <PublicPart path="computers.panel.move" value={{ minimized }}>
         <button
           ref={moveButton}
           type="button"
@@ -509,11 +530,15 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
           {dot}
           <span className="max-w-32 truncate">{presentation.appName || "Computer"}</span>
         </button>
-        <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Restore computer view" title="Show the computer view" data-testid="session-computer-minimize" onClick={() => minimize(false)}><PictureInPicture2 /></Button>
-        <Button variant="ghost" size="xs" className="rounded-full px-2 text-red-9 hover:bg-white/15 hover:text-red-9" disabled={controlsBusy || !canStop} aria-busy={stopping} onClick={onStop}>{stopping ? "Stopping..." : "Stop"}</Button>
+        </PublicPart>
+        <PublicPart path="computers.panel.minimize" value={{ minimized, Icon: PictureInPicture2 }}>
+          {({ Icon }) => <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Restore computer view" title="Show the computer view" data-testid="session-computer-minimize" onClick={() => minimize(false)}><Icon /></Button>}
+        </PublicPart>
+        {stop}
       </div> : <>
         <div className="relative">
           {screen}
+          <PublicPart path="computers.panel.move" value={{ minimized }}>
           <button
             ref={moveButton}
             type="button"
@@ -524,6 +549,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
             style={{ cursor: dragging ? "grabbing" : "grab" }}
             {...moveHandlers}
           />
+          </PublicPart>
           <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-2 bg-gradient-to-b from-black/45 to-transparent p-2">
             <div className="flex min-w-0 items-center rounded-full bg-black/55 px-1.5 py-1.5 text-[11px] font-medium leading-none backdrop-blur-md">
               {dot}
@@ -532,9 +558,15 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
             </div>
             <span className="flex-1" />
             <div className={cn("pointer-events-auto flex items-center rounded-full bg-black/55 p-0.5 backdrop-blur-md", reveal)}>
-              <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Open computer view in its own window" title="Its own window, over any app" data-testid="session-computer-pop-out" onClick={() => popOut()}><ExternalLink /></Button>
-              <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Expand computer view full screen" title="Full screen" data-testid="session-computer-fullscreen-toggle" onClick={() => expand(true)}><Maximize2 /></Button>
-              <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Minimize computer view" title="Hide the view without stopping work" data-testid="session-computer-minimize" onClick={() => minimize(true)}><Minus /></Button>
+              <PublicPart path="computers.panel.popout" value={{ detached: false, Icon: ExternalLink }}>
+                {({ Icon }) => <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Open computer view in its own window" title="Its own window, over any app" data-testid="session-computer-pop-out" onClick={() => popOut()}><Icon /></Button>}
+              </PublicPart>
+              <PublicPart path="computers.panel.fullscreen" value={{ expanded: false, Icon: Maximize2 }}>
+                {({ Icon }) => <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Expand computer view full screen" title="Full screen" data-testid="session-computer-fullscreen-toggle" onClick={() => expand(true)}><Icon /></Button>}
+              </PublicPart>
+              <PublicPart path="computers.panel.minimize" value={{ minimized, Icon: Minus }}>
+                {({ Icon }) => <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Minimize computer view" title="Hide the view without stopping work" data-testid="session-computer-minimize" onClick={() => minimize(true)}><Icon /></Button>}
+              </PublicPart>
             </div>
           </div>
           <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-end bg-gradient-to-t from-black/45 to-transparent p-2">
@@ -546,5 +578,5 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
       {minimized && (stopPending || stopError) ? <p role="status" className="px-3 pb-2 text-[11px] text-amber-9">Stop not yet confirmed. Restore the view for details.</p> : null}
     </aside>,
     slot,
-  )
+  )}</PublicPart>
 }

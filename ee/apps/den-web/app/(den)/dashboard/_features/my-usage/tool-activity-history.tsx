@@ -1,6 +1,7 @@
 "use client";
 
 import { useInfiniteQuery, type InfiniteData } from "@tanstack/react-query";
+import { PublicPart } from "@openwork/ui/modules";
 import { Copy, Lock, Search } from "lucide-react";
 import { useId, useState } from "react";
 import { z } from "zod";
@@ -93,34 +94,47 @@ export function ToolActivityHistory({ orgId, memberId }: { orgId: string; member
   const history = useToolActivity(orgId, memberId, search);
   const unavailable = history.error instanceof ToolActivityUnavailable;
   const runs = history.data?.pages.flatMap((page) => page.runs) ?? [];
+  const searchField = (placeholder: string) => (
+    <div className="min-w-44 flex-1 sm:max-w-sm">
+      <DenInput type="search" aria-label="Search tool activity" placeholder={placeholder} icon={Search} maxLength={120}
+        value={draft} disabled={unavailable} onChange={(event) => setDraft(event.target.value)} />
+    </div>
+  );
   return (
     <section className="min-w-0" aria-labelledby={titleId} data-testid="my-tool-activity">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className={SECTION_TITLE_CLASS} id={titleId}>Tool activity</h2>
+        <PublicPart path="dashboard.usage.personal.activity.heading" value={{ label: "Tool activity" }}>
+          {({ label }) => <h2 className={SECTION_TITLE_CLASS} id={titleId}>{label}</h2>}
+        </PublicPart>
         <span className={`text-[12px] ${muted}`}>Past 30 days</span>
       </div>
-      <form role="search" aria-label="Tool activity" className="mt-3 flex flex-wrap items-center gap-2" onSubmit={(event) => {
-        event.preventDefault();
-        if (draft.trim() === search) void history.refetch();
-        else setSearch(draft.trim());
-      }}>
-        <div className="min-w-44 flex-1 sm:max-w-sm">
-          <DenInput type="search" aria-label="Search tool activity" placeholder="Tool, status, or run reference" icon={Search} maxLength={120}
-            value={draft} disabled={unavailable} onChange={(event) => setDraft(event.target.value)} />
-        </div>
-        <DenButton type="submit" variant="secondary" disabled={unavailable}>Search</DenButton>
-        {search || draft ? <DenButton type="button" variant="ghost" disabled={unavailable} onClick={() => { setDraft(""); setSearch(""); }}>Clear search</DenButton> : null}
-      </form>
+      <PublicPart path="dashboard.usage.personal.activity.search" value={{ placeholder: "Tool, status, or run reference", disabled: unavailable }}>
+        {({ placeholder }) => <form role="search" aria-label="Tool activity" className="mt-3 flex flex-wrap items-center gap-2" onSubmit={(event) => {
+          event.preventDefault();
+          if (draft.trim() === search) void history.refetch();
+          else setSearch(draft.trim());
+        }}>
+          {searchField(placeholder)}
+          <DenButton type="submit" variant="secondary" disabled={unavailable}>Search</DenButton>
+          {search || draft ? <DenButton type="button" variant="ghost" disabled={unavailable} onClick={() => { setDraft(""); setSearch(""); }}>Clear search</DenButton> : null}
+        </form>}
+      </PublicPart>
       <div className="mt-2 min-w-0" aria-busy={history.isPending}>
         {unavailable ? <DenNotice presentation="inline" tone="neutral" icon={Lock} message="Tool activity isn’t available. Check your workspace access or ask your admin." />
-          : history.isPending ? <div role="status" aria-label="Loading tool activity" className="grid gap-3 py-3"><DenSkeleton className="h-8 w-full" /><DenSkeleton className="h-8 w-full" /></div>
+          : history.isPending ? <PublicPart path="dashboard.usage.personal.activity.loading" value={{ label: "Loading tool activity" }}>
+            {({ label }) => <div role="status" aria-label={label} className="grid gap-3 py-3"><DenSkeleton className="h-8 w-full" /><DenSkeleton className="h-8 w-full" /></div>}
+          </PublicPart>
             : <>
               {runs.length > 0 ? <ul aria-label="Tool runs">{runs.map((run) => <ToolRunRow key={run.id} run={run} />)}</ul> : null}
               {history.isError ? <DenNotice presentation="inline" tone="error"
                 message={history.isFetchNextPageError ? "Couldn’t load more tool runs." : runs.length ? `Couldn’t refresh. Last checked ${new Date(history.dataUpdatedAt).toLocaleString()}.` : "Couldn’t load your tool activity."}
                 action={<DenButton size="compact" variant="secondary" disabled={history.isFetching} onClick={() => { if (history.isFetchNextPageError) void history.fetchNextPage(); else void history.refetch(); }}>Try again</DenButton>} />
                 : runs.length === 0 ? <p role="status" className={`py-3 text-[13px] ${muted}`}>{search ? "No matching tool runs. Try another search." : "No tool runs in the past 30 days."}</p> : null}
-              {history.hasNextPage && !history.isFetchNextPageError ? <DenButton className="mt-2" variant="secondary" size="compact" disabled={history.isFetching} onClick={() => void history.fetchNextPage()}>Show older runs</DenButton> : null}
+              {history.hasNextPage && !history.isFetchNextPageError ? (
+                <PublicPart path="dashboard.usage.personal.activity.older" value={{ label: "Show older runs", disabled: history.isFetching }}>
+                  {({ label }) => <DenButton type="button" className="mt-2" variant="secondary" size="compact" disabled={history.isFetching} onClick={() => void history.fetchNextPage()}>{label}</DenButton>}
+                </PublicPart>
+              ) : null}
             </>}
       </div>
     </section>

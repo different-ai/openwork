@@ -38,6 +38,7 @@ import { loadProviderCatalogFromFile } from "./provider-catalog.js"
 import type { FundedModelGuard } from "./funded-model-access.js"
 import { gatewayProviderTestPath, registerProviderTestRoute } from "./provider-test.js"
 import type { GatewayDependencies } from "./gateway.js"
+import { hasPersistentRequest } from "./persistent-responses.js"
 import { describeUpstreamFetchFailure, hasNoTransformCacheControl, isIdentityContentEncoding, isJsonContentType, readBoundedBody, RequestBodyLimitError } from "./relay.js"
 import { createRequestLogRecorder, insertRequestLogIntoDb, REQUEST_LOG_UNAVAILABLE_MESSAGE } from "./request-log.js"
 import { HEADLESS_SESSION_HEADER, parseHeadlessSessionHeader } from "@openwork/types/den/workbot-usage"
@@ -420,6 +421,9 @@ async function prepareBody(request: Request, input: {
     return { error: openAiError(400, "model_required", "JSON request body must include a string model."), errorCode: "model_required", incomingModel: null, upstreamModel: null, stream }
   }
 
+  if (hasPersistentRequest(json, request.headers)) {
+    return { error: openAiError(403, "persistent_not_supported", "Persistent requires an approved native OpenAI Responses route."), errorCode: "persistent_not_supported", incomingModel: requestedModel, upstreamModel: null, stream }
+  }
   const blockedSelection = validateModelSelection(json)
   if (blockedSelection) {
     logProxyError("Unsupported OpenRouter model selection feature", {

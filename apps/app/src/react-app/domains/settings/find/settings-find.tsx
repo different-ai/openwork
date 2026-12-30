@@ -6,6 +6,7 @@ import { FindField } from "@/components/find-field";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isMacPlatform } from "@/app/utils";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 
 import { clearFindHighlights, paintFindHighlights } from "./find-highlights";
 import { FIND_MIN_QUERY_LENGTH, collectFindRanges, wrappedMatchIndex } from "./find-matches";
@@ -44,30 +45,35 @@ export function useSettingsFind(input: {
   return { open, focusNonce, openFind, closeFind };
 }
 
-export function SettingsFindButton(props: { onOpen: () => void }) {
+export function SettingsFindButton(props: { onOpen: () => void; active: boolean }) {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className="rounded-xl text-gray-10 transition-colors hover:bg-muted hover:text-foreground"
-            aria-label={SETTINGS_FIND_LABEL}
-            data-testid="settings-find-button"
-            onClick={props.onOpen}
-          >
-            <TextSearch size={16} />
-          </Button>
-        }
-      />
-      <TooltipContent>{SETTINGS_FIND_LABEL} ({isMacPlatform() ? "⌘F" : "Ctrl+F"})</TooltipContent>
-    </Tooltip>
+    <PublicPart path="settings.frame.find.button" active={props.active} value={{ label: SETTINGS_FIND_LABEL, Icon: TextSearch }}>
+      {({ label, Icon }) => (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="rounded-xl text-gray-10 transition-colors hover:bg-muted hover:text-foreground"
+                aria-label={label}
+                data-testid="settings-find-button"
+                onClick={props.onOpen}
+              >
+                <Icon size={16} />
+              </Button>
+            }
+          />
+          <TooltipContent>{label} ({isMacPlatform() ? "⌘F" : "Ctrl+F"})</TooltipContent>
+        </Tooltip>
+      )}
+    </PublicPart>
   );
 }
 
 type SettingsFindBarProps = {
+  active: boolean;
   contentRef: RefObject<HTMLElement | null>;
   focusNonce: number;
   onClose: () => void;
@@ -147,17 +153,21 @@ export function SettingsFindBar(props: SettingsFindBarProps) {
 
   return (
     <div data-testid="settings-find" className="absolute top-2 right-3 z-30 sm:right-5">
-      <FindField
-        inputRef={inputRef}
-        label={SETTINGS_FIND_LABEL}
-        query={query}
-        onQueryChange={setQuery}
-        counterText={counterText}
-        hasMatches={ranges.length > 0}
-        onNext={() => move(1)}
-        onPrevious={() => move(-1)}
-        onClose={props.onClose}
-      />
+      <PublicPart path="settings.frame.find.field" active={props.active} value={{ label: SETTINGS_FIND_LABEL }}>
+        {({ label }) => (
+          <FindField
+            inputRef={inputRef}
+            label={label}
+            query={query}
+            onQueryChange={setQuery}
+            counterText={counterText}
+            hasMatches={ranges.length > 0}
+            onNext={() => move(1)}
+            onPrevious={() => move(-1)}
+            onClose={props.onClose}
+          />
+        )}
+      </PublicPart>
     </div>
   );
 }

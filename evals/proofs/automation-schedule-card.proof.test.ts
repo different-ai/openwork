@@ -115,7 +115,7 @@ test("a workspace owner reviews and turns on a one-time Automation from chat", a
     await user.type("composer", world.prompt);
     await user.press("Enter");
     await user.see({ text: reply }, wait);
-    await user.see({ role: "button", label: "Review schedule" }, wait);
+    await user.see({ role: "button", label: "Review and turn on" }, wait);
     await user.see({ text: new RegExp(`${scheduleTime.source} · Not on yet`) }, wait);
     await user.notSee({ role: "button", label: "Create and turn on" });
     const cards = await card("draft");
@@ -134,7 +134,7 @@ test("a workspace owner reviews and turns on a one-time Automation from chat", a
   });
 
   await step("the review dialog shows the instructions and the turn-on button", async () => {
-    await user.click({ role: "button", label: "Review schedule" });
+    await user.click({ role: "button", label: "Review and turn on" });
     await user.see({ role: "dialog", label: name }, wait);
     await user.see({ text: instructions }, wait);
     await user.see({ role: "button", label: "Create and turn on" }, wait);
@@ -179,7 +179,7 @@ test("a workspace owner reviews and turns on a one-time Automation from chat", a
     await user.reload();
     await user.see({ role: "button", label: "Scheduled message" }, wait);
     await user.see({ text: scheduleTime }, wait);
-    await user.notSee({ role: "button", label: "Review schedule" });
+    await user.notSee({ role: "button", label: "Review and turn on" });
     const cards = await card("scheduled");
     const saved = await list();
     const sameAutomation = saved.length === 1 && saved[0]?.automation.id === created.id;

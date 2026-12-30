@@ -26,12 +26,11 @@ type ActionContextMenuProps = {
   children?: ReactNode;
   render?: ReactElement;
   className?: string;
-  contentClassName?: string;
   includeEditing?: boolean;
   tabIndex?: number;
 };
 
-export function ActionContextMenu({ actions, children, render, className, contentClassName, includeEditing = false, tabIndex }: ActionContextMenuProps) {
+export function ActionContextMenu({ actions, children, render, className, includeEditing = false, tabIndex }: ActionContextMenuProps) {
   const showNative = useNativeContextMenu();
   const empty = actions.length === 0;
 
@@ -77,7 +76,7 @@ export function ActionContextMenu({ actions, children, render, className, conten
   return (
     <ContextMenu disabled={empty}>
       <ContextMenuTrigger render={render} className={className} tabIndex={tabIndex} onKeyDown={onKeyDown} {...editableMarker} {...(children !== undefined ? { children } : {})} />
-      <ContextMenuContent className={contentClassName}>
+      <ContextMenuContent>
         <ActionMenuItems actions={actions} variant="context" />
       </ContextMenuContent>
     </ContextMenu>

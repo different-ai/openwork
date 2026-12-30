@@ -1,6 +1,7 @@
 import type { ArtifactViewAction, ArtifactViewChrome } from "@openwork/artifacts";
 import { Download, Ellipsis, ExternalLink, Link, Share, X } from "lucide-react";
 
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { toast } from "@/components/ui/sonner";
@@ -28,40 +29,54 @@ export function AgentArtifactChrome({ chrome, onClose }: { chrome: ArtifactViewC
         <div className="flex min-w-0 flex-1 items-center gap-1.5 ps-1">
           <h3 className="min-w-0 truncate text-sm font-medium text-foreground">{chrome.title}</h3>
           <span className="shrink-0 text-xs text-muted-foreground" aria-live="polite">
-            {chrome.justUpdated ? t("agents.artifact_updated") : ""}
+            {chrome.justUpdated && <PublicPart path="agents.artifact.updated" value={{ label: t("agents.artifact_updated") }}>
+              {({ label }) => label}
+            </PublicPart>}
           </span>
         </div>
         {chrome.actions.length ? (
           <DropdownMenu>
-            <DropdownMenuTrigger
-              render={(
-                <Button variant="ghost" size="icon-sm" aria-label={t("agents.artifact_actions")}>
-                  <Ellipsis />
-                </Button>
+            <PublicPart path="agents.artifact.actions" value={{ label: t("agents.artifact_actions"), Icon: Ellipsis }}>
+              {({ label, Icon }) => (
+                <DropdownMenuTrigger
+                  render={(
+                    <Button variant="ghost" size="icon-sm" aria-label={label}>
+                      <Icon />
+                    </Button>
+                  )}
+                />
               )}
-            />
+            </PublicPart>
             <DropdownMenuContent align="end">
               {chrome.actions.map((action) => {
                 const { icon: Icon, label } = ACTIONS[action.id];
                 return (
-                  <DropdownMenuItem key={action.id} data-agent-artifact-action={action.id} onClick={() => runAction(action)}>
-                    <Icon /> {t(label)}
-                  </DropdownMenuItem>
+                  <PublicPart key={action.id} path="agents.artifact.item" value={{ kind: action.id, Icon }}>
+                    {({ Icon }) => (
+                      <DropdownMenuItem data-agent-artifact-action={action.id} onClick={() => runAction(action)}>
+                        <Icon /> {t(label)}
+                      </DropdownMenuItem>
+                    )}
+                  </PublicPart>
                 );
               })}
             </DropdownMenuContent>
           </DropdownMenu>
         ) : null}
-        <Tooltip>
-          <TooltipTrigger
-            render={(
-              <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label={t("agents.artifact_close")}>
-                <X />
-              </Button>
-            )}
-          />
-          <TooltipContent>{t("agents.artifact_close")}</TooltipContent>
-        </Tooltip>
+        <PublicPart path="agents.artifact.close" value={{ label: t("agents.artifact_close"), Icon: X, invoke: onClose }}>
+          {({ label, Icon, invoke }) => (
+            <Tooltip>
+              <TooltipTrigger
+                render={(
+                  <Button variant="ghost" size="icon-sm" onClick={invoke} aria-label={label}>
+                    <Icon />
+                  </Button>
+                )}
+              />
+              <TooltipContent>{label}</TooltipContent>
+            </Tooltip>
+          )}
+        </PublicPart>
       </SidePaneToolbar>
     </TooltipProvider>
   );

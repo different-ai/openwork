@@ -68,9 +68,17 @@ Native shell runs outside the sandbox. Commands can read, change or delete files
 
 On the receiving computer, open **Settings › Devices › Computer terminals** and allow native shell from the computer where your chat runs. If the receiving computer only has the [CLI](/cloud/cli), run `openwork computers pair` on your signed-in computer. Choose your chat's computer as the source. Run `openwork computers enroll` on the receiving computer, enter the code at the hidden prompt and confirm the source. Keep the code out of chat.
 
-Open the computer menu in your chat. Under **Command approvals in this chat**, choose the other computer. **Ask every time** is the default. **Allow basic checks** skips prompts for simple directory or version checks. **Auto** also remembers exact repeats of successful commands you approved. **Full access** skips native prompts for all commands on that computer.
+You don’t need to choose an approval mode before you start. When a native command appears above the message box, select **Allow once** or **Deny**. In Ask mode, **Allow and use Auto for this chat** approves the current command once and lets routine checks run on that computer. Choose **Show command** to see the details of a recognized check.
 
-Choose 15 minutes, one hour or this chat. **Revoke access** restores prompts for future commands. To end sharing, stop it on the receiving computer.
+To change the mode between messages, click the mode next to the other composer controls. To manage another computer without switching to it, open the computer menu and look under **Command approvals in this chat**.
+
+- **Ask** (default) — Review every action requiring permission.
+- **Auto** — Automatically approve safe, in-scope actions. Ask when uncertain. Approving a command once does not teach Auto to run it again.
+- **Full access** — Skip discretionary prompts, subject to organization policies.
+
+If you previously chose **Allow basic checks**, the setting returns to **Ask**. Choose **Auto** to allow safe checks.
+
+Choose the duration separately: 15 minutes, one hour, this chat or **Until revoked**. Only **Until revoked** survives a restart. Access applies to this chat and this computer's current sharing grant. **Revoke access** restores prompts for future commands. To end sharing, stop it on the receiving computer.
 
 ## Start a task on another computer
 

@@ -1,7 +1,8 @@
 "use client";
 
 import type { InferenceUsageBucket } from "../../../_lib/inference-status";
-import { CARD_TITLE_CLASS, SECTION_TITLE_CLASS } from "../../../_components/ui/dashboard-styles";
+import { PublicPart } from "@openwork/ui/modules";
+import { SECTION_TITLE_CLASS } from "../../../_components/ui/dashboard-styles";
 import { analyticsSurfaceClass } from "./analytics-layout";
 
 type InferenceWindowType = InferenceUsageBucket["windowType"];
@@ -39,7 +40,9 @@ export function UsageLimitsCard({ buckets }: { buckets: InferenceUsageBucket[] }
 
   return <section aria-label="Usage limits" className="grid gap-3">
     <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <h2 className={SECTION_TITLE_CLASS}>Shared usage limits</h2>
+      <PublicPart path="dashboard.usage.gateway.limitsHeading" value={{ label: "Shared usage limits" }}>
+        {({ label }) => <h2 className={SECTION_TITLE_CLASS}>{label}</h2>}
+      </PublicPart>
       <p className="text-xs text-[var(--dls-text-secondary)]">Included in your plan, shared across active members</p>
     </div>
     <div className="grid gap-3 sm:grid-cols-3">

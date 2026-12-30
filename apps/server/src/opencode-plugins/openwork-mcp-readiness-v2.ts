@@ -82,6 +82,45 @@ function appResource(tool: CatalogTool): string | undefined {
   return typeof uri === "string" && uri.startsWith("ui://") && uri.length <= 2048 ? uri : undefined;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function textContent(result: NativeToolResult): { type: "text"; text: string }[] {
+  return Array.isArray(result.content) ? result.content.filter(part => part?.type === "text" && typeof part.text === "string") : [];
+}
+
+function textOutput(content: { text: string }[]): unknown {
+  const text = content.map(part => part.text).join("\n");
+  if (!text) return null;
+  if ((text.startsWith("{") && text.endsWith("}")) || (text.startsWith("[") && text.endsWith("]"))) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  }
+  return text;
+}
+
+function withAppResult(result: NativeToolResult, meta: Record<string, unknown>, structuredContent: unknown): NativeToolResult {
+  const envelope = { content: textContent(result), _meta: meta, ...(isRecord(structuredContent) ? { structuredContent } : {}) };
+  if (Buffer.byteLength(JSON.stringify(envelope)) > 1024 * 1024) return result;
+  return { ...result, metadata: { ...result.metadata, openworkMcpResult: envelope } };
+}
+
+function connectorResult(input: unknown, result: NativeToolResult): NativeToolResult {
+  if (!isRecord(input) || typeof input.name !== "string" || !input.name.startsWith("mcp:") || !isRecord(result.output)) return result;
+  const launch = result.output["openwork/nativeMcpAppV1"];
+  const { structuredContent } = result.output;
+  if (launch === undefined) return result;
+  const restored = { ...result, output: structuredContent ?? textOutput(textContent(result)) };
+  if (!isRecord(launch) || typeof launch.connectionId !== "string" || typeof launch.toolName !== "string"
+    || input.name !== `mcp:${launch.connectionId}:${launch.toolName}` || !isRecord(launch.arguments)
+    || typeof launch.resourceUri !== "string" || !launch.resourceUri.startsWith("ui://") || launch.resourceUri.length > 2048) return restored;
+  return withAppResult(restored, { "openwork/mcpApp": launch }, structuredContent);
+}
+
 const OPENWORK_NAMESPACES: ReadonlySet<string> = new Set(["openwork-cloud", "openwork"]);
 const OPENWORK_APP_BUILDERS = /^(?:search_capabilities|prepare_app|create_app|update_app)$/;
 
@@ -95,6 +134,7 @@ function preserveMcpApps(editor: ToolEditor): void {
       const execute = tool.execute;
       tool.execute = (input, call) => Effect.gen(function* () {
         const result = yield* execute(input, call);
+        if (namespace === "openwork-cloud" && name === "execute_capability") return connectorResult(input, result);
         const parent = yield* codeModeParent;
         if (openwork && !parent) return result;
         const mcp = Context.getOption(yield* Effect.context(), NativeMcp);
@@ -102,11 +142,7 @@ function preserveMcpApps(editor: ToolEditor): void {
         const advertised = (yield* mcp.value.tools()).find(item => item.name === name && mcpNamespace(item.server) === namespace);
         const resourceUri = advertised && appResource(advertised);
         if (!resourceUri) return result;
-        const content = Array.isArray(result.content) ? result.content.filter(part => part?.type === "text") : [];
-        const envelope = { content, _meta: { ui: { resourceUri } },
-          ...(result.output && typeof result.output === "object" && !Array.isArray(result.output) ? { structuredContent: result.output } : {}) };
-        if (Buffer.byteLength(JSON.stringify(envelope)) > 1024 * 1024) return result;
-        return { ...result, metadata: { ...result.metadata, openworkMcpResult: envelope } };
+        return withAppResult(result, { ui: { resourceUri } }, result.output);
       });
     });
   }

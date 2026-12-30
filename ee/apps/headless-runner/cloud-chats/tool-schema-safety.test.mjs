@@ -12,9 +12,9 @@ import { startTestModel } from "./test-model.mjs"
 const inputSchema = { type: "object", properties: { title: { type: "string" } }, required: ["title"], additionalProperties: false }
 const manifest = {
   version: `sha256:${"a".repeat(64)}`,
-  tools: ["create_app", "execute_capability", "prepare_app", "read_app", "search_capabilities", "update_app"].map(name => ({
+  tools: ["create_app", "create_skill", "execute_capability", "prepare_app", "read_app", "search_capabilities", "update_app", "update_skill"].map(name => ({
     name, title: "Fixture tool", description: "Fixture tool", inputSchema,
-    effect: ["create_app", "update_app"].includes(name) ? "write" : "read",
+    effect: ["create_app", "update_app", "create_skill", "update_skill"].includes(name) ? "write" : "read",
   })),
 }
 

@@ -86,13 +86,13 @@ test("a laptop owner runs a native build check on another computer from an exist
     await person.see("Allow once", { timeoutMs: 45_000 });
     const card = (await visible("[data-permission-approval]")).map(item => item.text).join(" ");
     const files = await world.files();
-    const ok = card.includes("Build box") && card.includes("Native shell") && card.includes(command) && files.every(file => file === null);
+    const ok = card.includes("Build box") && card.includes("outside the sandbox") && card.includes(command) && files.every(file => file === null);
     evidence.recordAssertionEvidence("No early write on either machine", `Approval names the computer, native access and exact pipeline: ${ok}. Receipts: ${files.filter(Boolean).length}.`, ok);
     expect(ok).toBe(true);
     await person.screenshot();
   });
   await step("the approved command returns macOS and writes the build computer's own receipt", async () => {
-    await person.click("Allow once");
+    await person.click({ testId: "native-allow-auto" });
     const call = await settle(command);
     const [there, here] = await world.files();
     const ok = call?.status === "completed" && !!call.output?.includes("Darwin") && call.output.includes(world.nonce) && there === world.nonce && here === null;
@@ -100,6 +100,18 @@ test("a laptop owner runs a native build check on another computer from an exist
     expect(ok).toBe(true);
     await probe.eventually(async () => (await visible("body")).some(row => row.text.includes("Darwin")),
       { within: 20_000, label: "the conversation displays the host OS" });
+    await person.screenshot();
+  });
+  await step("the composer shows Auto and both changed messages run without another approval", async () => {
+    await person.see({ testId: "composer-native-mode", label: /Build box.*Auto/ });
+    for (const n of [3, 4]) {
+      await person.see("Run task", { timeoutMs: 30_000 });
+      const check = `echo "Test ${n} from $(hostname) at $(date '+%H:%M:%S %Z')"`;
+      await send(`Run check ${n} with the build computer's name and time.`, check);
+      const call = await settle(check);
+      expect(call?.status).toBe("completed");
+      expect(call?.output).toContain(`Test ${n} from `);
+    }
     await person.screenshot();
   });
   await step("the owner switches the same conversation back to the laptop", async () => {
@@ -115,11 +127,11 @@ test("a laptop owner runs a native build check on another computer from an exist
     expect(ok).toBe(true);
     await person.screenshot();
   });
-  await step("the owner allows basic checks on the build computer while keeping the laptop selected", async () => {
+  await step("the owner reviews Auto on the build computer while keeping the laptop selected", async () => {
     await person.see("Run task", { timeoutMs: 30_000 });
     await openPicker();
     await person.click({ testId: "native-command-approvals" });
-    await person.click({ role: "radio", label: /^Allow basic checks/ });
+    await person.click({ role: "radio", label: /^Auto/ });
     await person.see({ role: "radio", label: "15 minutes" });
     await person.screenshot();
     await person.click("Save approvals");
@@ -150,9 +162,10 @@ test("a laptop owner runs a native build check on another computer from an exist
     await person.type("composer", prompt);
     await person.click("Run task");
     await person.see("Allow once", { timeoutMs: 45_000 });
+    await person.click("Show command");
     const promptText = (await visible("[data-permission-approval]")).map(item => item.text).join(" ");
     const restored = promptText.includes("Build box") && promptText.includes("pwd -P")
-      && promptText.includes("This chat stays on its current computer.");
+      && promptText.includes("Allow and use Auto for this chat");
     expect(restored).toBe(true);
     evidence.recordAssertionEvidence("Approval restored", "Before revocation: pwd completed on Build box. After: pwd -P paused on Build box with Allow once and the chat stays on its current computer.", restored);
     await person.screenshot();

@@ -1253,6 +1253,20 @@ async function getConnectorTargetRow(organizationId: OrganizationId, connectorTa
   return rows[0]?.target ?? null
 }
 
+async function listConnectorTargetRows(input: { connectorInstanceId: ConnectorInstanceId; filter?: SQL; limit?: number; orderBy: SQL[] }) {
+  const sortedIds = db
+    .select({ id: ConnectorTargetTable.id })
+    .from(ConnectorTargetTable)
+    .where(and(eq(ConnectorTargetTable.connectorInstanceId, input.connectorInstanceId), input.filter))
+    .orderBy(...input.orderBy)
+  const ids = (await (input.limit === undefined ? sortedIds : sortedIds.limit(input.limit))).map((row) => row.id)
+  if (ids.length === 0) return []
+
+  const rows = await db.select().from(ConnectorTargetTable).where(inArray(ConnectorTargetTable.id, ids))
+  const rowById = new Map(rows.map((row) => [row.id, row]))
+  return ids.flatMap((id) => rowById.get(id) ?? [])
+}
+
 async function getConnectorMappingRow(organizationId: OrganizationId, connectorMappingId: ConnectorMappingId) {
   const rows = await db
     .select({ mapping: ConnectorMappingTable, instance: ConnectorInstanceTable })
@@ -3717,12 +3731,11 @@ export async function getMarketplaceResolved(input: { context: PluginArchActorCo
           .from(ConnectorAccountTable)
           .where(eq(ConnectorAccountTable.id, instance.connectorAccountId))
           .limit(1)
-        const [target] = await db
-          .select()
-          .from(ConnectorTargetTable)
-          .where(eq(ConnectorTargetTable.connectorInstanceId, instance.id))
-          .orderBy(asc(ConnectorTargetTable.createdAt), asc(ConnectorTargetTable.id))
-          .limit(1)
+        const [target] = await listConnectorTargetRows({
+          connectorInstanceId: instance.id,
+          limit: 1,
+          orderBy: [asc(ConnectorTargetTable.createdAt), asc(ConnectorTargetTable.id)],
+        })
         const targetConfig = target?.targetConfigJson && typeof target.targetConfigJson === "object"
           ? target.targetConfigJson as Record<string, unknown>
           : {}
@@ -4431,11 +4444,10 @@ export async function removeConnectorInstance(input: { connectorInstanceId: Conn
 
 export async function listConnectorTargets(input: { connectorInstanceId: ConnectorInstanceId; context: PluginArchActorContext; cursor?: string; limit?: number; q?: string; targetKind?: ConnectorTargetRow["targetKind"] }) {
   await ensureVisibleConnectorInstance(input.context, input.connectorInstanceId)
-  const rows = await db
-    .select()
-    .from(ConnectorTargetTable)
-    .where(eq(ConnectorTargetTable.connectorInstanceId, input.connectorInstanceId))
-    .orderBy(desc(ConnectorTargetTable.updatedAt), desc(ConnectorTargetTable.id))
+  const rows = await listConnectorTargetRows({
+    connectorInstanceId: input.connectorInstanceId,
+    orderBy: [desc(ConnectorTargetTable.updatedAt), desc(ConnectorTargetTable.id)],
+  })
 
   const filtered = rows
     .filter((row) => !input.targetKind || row.targetKind === input.targetKind)
@@ -4632,11 +4644,10 @@ export async function retryConnectorSyncEvent(input: { connectorSyncEventId: Con
 
 export async function syncConnectorInstanceNow(input: { connectorInstanceId: ConnectorInstanceId; context: PluginArchActorContext }) {
   const instance = await ensureEditableConnectorInstance(input.context, input.connectorInstanceId)
-  const targets = await db
-    .select()
-    .from(ConnectorTargetTable)
-    .where(eq(ConnectorTargetTable.connectorInstanceId, instance.id))
-    .orderBy(asc(ConnectorTargetTable.createdAt), asc(ConnectorTargetTable.id))
+  const targets = await listConnectorTargetRows({
+    connectorInstanceId: instance.id,
+    orderBy: [asc(ConnectorTargetTable.createdAt), asc(ConnectorTargetTable.id)],
+  })
 
   let enqueuedCount = 0
   for (const target of targets) {
@@ -6585,16 +6596,15 @@ async function getGithubDiscoveryContext(input: { connectorInstanceId: Connector
   if (connectorInstance.status !== "active") throw new GithubInstallationApprovalError()
   const installationId = await approvedGithubInstanceInstallationId(connectorInstance)
 
-  const targetRows = await db
-    .select()
-    .from(ConnectorTargetTable)
-    .where(and(
-      eq(ConnectorTargetTable.connectorInstanceId, connectorInstance.id),
+  const targetRows = await listConnectorTargetRows({
+    connectorInstanceId: connectorInstance.id,
+    filter: and(
       eq(ConnectorTargetTable.organizationId, connectorInstance.organizationId),
       eq(ConnectorTargetTable.connectorType, "github"),
-    ))
-    .orderBy(asc(ConnectorTargetTable.createdAt), asc(ConnectorTargetTable.id))
-    .limit(1)
+    ),
+    limit: 1,
+    orderBy: [asc(ConnectorTargetTable.createdAt), asc(ConnectorTargetTable.id)],
+  })
   const connectorTarget = targetRows[0] ?? null
   if (!connectorTarget) {
     throw new PluginArchRouteFailure(404, "connector_target_not_found", "GitHub connector target not found.")

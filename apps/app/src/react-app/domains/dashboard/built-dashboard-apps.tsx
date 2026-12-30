@@ -5,6 +5,7 @@ import { Blocks, Check, Minus, MoreHorizontal, Plus, RefreshCw, Share2 } from "l
 import { DenApiError } from "@/app/lib/den";
 import type { BuiltMcpAppCatalogEntry } from "@/app/lib/built-mcp-app-catalog";
 import { Button } from "@/components/ui/button";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import {
   Command,
   CommandEmpty,
@@ -124,41 +125,50 @@ export function BuiltAppPicker({
       value={search}
       onValueChange={setSearch}
     >
-      <CommandInput
-        aria-label="Search artifacts"
-        placeholder="Search artifacts by name or tool"
-        className="h-14 border-b! pr-10"
-      />
-      <p className="px-4 pt-3 text-xs text-muted-foreground">{search.trim() ? "Matches" : "Artifacts available to you"} <span className="ml-1 tabular-nums">{matching.length}</span></p>
-      <CommandEmpty>No artifacts match your search.</CommandEmpty>
+      <PublicPart path="catalog.picker.search" value={{ placeholder: "Search artifacts by name or tool", searching: Boolean(search.trim()) }}>
+        {({ placeholder }) => <CommandInput
+          aria-label="Search artifacts"
+          placeholder={placeholder}
+          className="h-14 border-b! pr-10"
+        />}
+      </PublicPart>
+      <PublicPart path="catalog.picker.results" value={{ label: search.trim() ? "Matches" : "Artifacts available to you", count: matching.length, searching: Boolean(search.trim()) }}>
+        {({ label }) => <p className="px-4 pt-3 text-xs text-muted-foreground">{label} <span className="ml-1 tabular-nums">{matching.length}</span></p>}
+      </PublicPart>
+      <CommandEmpty>
+        <PublicPart path="catalog.picker.empty" value={{ label: "No artifacts match your search." }}>
+          {({ label }) => label}
+        </PublicPart>
+      </CommandEmpty>
       <CommandPanel className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain [scrollbar-width:thin] [&>[data-slot=scroll-area]]:h-auto">
         <CommandList>
           {(app: BuiltMcpAppCatalogEntry) => (
-            <CommandItem
-              key={app.connectionId}
-              value={app}
-              aria-label={`Add ${app.title}`}
-              disabled={built.ids.includes(app.connectionId)}
-              onClick={() => {
-                built.setAdded(app.connectionId, true);
-                toast(`Added ${app.title}`, { id: "personal-dashboard-placement", action: { label: "Undo", onClick: () => built.setAdded(app.connectionId, false) } });
-                onAdded();
-              }}
-            >
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-background"><Blocks className="size-4 text-muted-foreground" /></span>
-              <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{app.title}</span><span className="block truncate text-xs text-muted-foreground">{app.pluginName}</span></span>
-              <span className="text-xs text-muted-foreground">
-                {built.ids.includes(app.connectionId) ? (
-                  <Check className="size-4" aria-label="Added" />
-                ) : (
-                  "Add"
-                )}
-              </span>
-            </CommandItem>
+            <PublicPart key={app.connectionId} path="catalog.picker.item" value={{ Icon: Blocks, label: "Add", disabled: built.ids.includes(app.connectionId) }}>
+              {({ Icon, label, disabled }) => (
+                <CommandItem
+                  value={app}
+                  aria-label={`Add ${app.title}`}
+                  disabled={disabled}
+                  onClick={() => {
+                    built.setAdded(app.connectionId, true);
+                    toast(`Added ${app.title}`, { id: "personal-dashboard-placement", action: { label: "Undo", onClick: () => built.setAdded(app.connectionId, false) } });
+                    onAdded();
+                  }}
+                >
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-background"><Icon className="size-4 text-muted-foreground" /></span>
+                  <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{app.title}</span><span className="block truncate text-xs text-muted-foreground">{app.pluginName}</span></span>
+                  <span className="text-xs text-muted-foreground">
+                    {disabled ? <Check className="size-4" aria-label="Added" /> : label}
+                  </span>
+                </CommandItem>
+              )}
+            </PublicPart>
           )}
         </CommandList>
       </CommandPanel>
-      <div className="flex justify-between gap-3 border-t px-4 py-3 text-xs text-muted-foreground"><span>Only artifacts you can open show here.</span><span aria-hidden="true">↑↓ to move · ↵ to add</span></div>
+      <PublicPart path="catalog.picker.footer" value={{ label: "Only artifacts you can open show here." }}>
+        {({ label }) => <div className="flex justify-between gap-3 border-t px-4 py-3 text-xs text-muted-foreground"><span>{label}</span><span aria-hidden="true">↑↓ to move · ↵ to add</span></div>}
+      </PublicPart>
     </Command>
   );
 }
@@ -183,13 +193,9 @@ export function BuiltDashboardTiles({
         <p role="alert" className="text-sm">
           Shared artifacts could not be loaded.
         </p>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void built.query.refetch()}
-        >
-          Try again
-        </Button>
+        <PublicPart path="catalog.dashboard.retry" value={{ label: "Try again", shared: true }}>
+          {({ label }) => <Button variant="outline" size="sm" onClick={() => void built.query.refetch()}>{label}</Button>}
+        </PublicPart>
       </div>
     );
   if (!personal.length) return null;
@@ -222,7 +228,11 @@ export function BuiltDashboardTiles({
             )}
           />
         ))}
-        {onAdd ? <button type="button" onClick={onAdd} className="flex min-h-64 w-full flex-col items-center justify-center gap-3 rounded-xl border border-dashed text-sm text-muted-foreground hover:bg-muted/30 focus-visible:outline-2 focus-visible:outline-ring"><Plus className="size-5" />Add an artifact{built.apps.length > personal.length ? <span className="text-xs">{built.apps.length - personal.length} more available to you</span> : null}</button> : null}
+        {onAdd ? <PublicPart path="catalog.dashboard.addMore" value={{ Icon: Plus, label: "Add an artifact", remaining: built.apps.length - personal.length }}>
+          {({ Icon, label, remaining }) => <button type="button" onClick={onAdd} className="flex min-h-64 w-full flex-col items-center justify-center gap-3 rounded-xl border border-dashed text-sm text-muted-foreground hover:bg-muted/30 focus-visible:outline-2 focus-visible:outline-ring">
+            <Icon className="size-5" />{label}{remaining > 0 ? <span className="text-xs">{remaining} more available to you</span> : null}
+          </button>}
+        </PublicPart> : null}
       </DashboardMasonry>
     </section>
   );
@@ -245,18 +255,26 @@ function BuiltDashboardTileMenu({
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger render={<Button variant="ghost" size="icon" className="size-7 bg-background/90" aria-label={`Artifact options for ${app.title}`} title={`Artifact options for ${app.title}`} />}>
-          <MoreHorizontal className="size-4" />
-        </DropdownMenuTrigger>
+        <PublicPart path="catalog.options" value={{ Icon: MoreHorizontal, disabled: false }}>
+          {({ Icon }) => <DropdownMenuTrigger render={<Button variant="ghost" size="icon" className="size-7 bg-background/90" aria-label={`Artifact options for ${app.title}`} title={`Artifact options for ${app.title}`} />}>
+            <Icon className="size-4" />
+          </DropdownMenuTrigger>}
+        </PublicPart>
         <DropdownMenuContent align="end">
           <DropdownMenuGroup>
             <DropdownMenuLabel>
               <span className="block">{app.title}</span>
               {badge}
             </DropdownMenuLabel>
-            {onRefresh ? <DropdownMenuItem disabled={refreshing} aria-label={`Refresh ${app.title}`} onClick={onRefresh}><RefreshCw className={`size-4 ${refreshing ? "animate-spin" : ""}`} />Refresh</DropdownMenuItem> : null}
-            <DropdownMenuItem aria-label={`Share ${app.title}`} onClick={() => setSharing(true)}><Share2 className="size-4" />Share</DropdownMenuItem>
-            <DropdownMenuItem aria-label={`Remove ${app.title} from dashboard`} onClick={onRemove}><Minus className="size-4" />Remove from dashboard</DropdownMenuItem>
+            {onRefresh ? <PublicPart path="catalog.options.refresh" value={{ Icon: RefreshCw, label: "Refresh", disabled: refreshing }}>
+              {({ Icon, label }) => <DropdownMenuItem disabled={refreshing} aria-label={`Refresh ${app.title}`} onClick={onRefresh}><Icon className={`size-4 ${refreshing ? "animate-spin" : ""}`} />{label}</DropdownMenuItem>}
+            </PublicPart> : null}
+            <PublicPart path="catalog.options.share" value={{ Icon: Share2, label: "Share" }}>
+              {({ Icon, label }) => <DropdownMenuItem aria-label={`Share ${app.title}`} onClick={() => setSharing(true)}><Icon className="size-4" />{label}</DropdownMenuItem>}
+            </PublicPart>
+            <PublicPart path="catalog.options.remove" value={{ Icon: Minus, label: "Remove from dashboard" }}>
+              {({ Icon, label }) => <DropdownMenuItem aria-label={`Remove ${app.title} from dashboard`} onClick={onRemove}><Icon className="size-4" />{label}</DropdownMenuItem>}
+            </PublicPart>
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>

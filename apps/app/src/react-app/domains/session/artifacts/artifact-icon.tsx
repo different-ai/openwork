@@ -2,6 +2,7 @@
 import { File, FileCode, FileImage, FileSpreadsheet, FileText, FileType, Globe, Presentation } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import type { OpenTargetPreview } from "./open-target";
 
 interface ArtifactIconProps {
@@ -9,46 +10,25 @@ interface ArtifactIconProps {
   className?: string;
 }
 
+const icons = {
+  browser: [Globe, "text-sky-9"],
+  markdown: [FileText, "text-blue-9"],
+  code: [FileCode, "text-violet-9"],
+  sheet: [FileSpreadsheet, "text-green-9"],
+  slides: [Presentation, "text-amber-9"],
+  document: [FileText, "text-blue-9"],
+  image: [FileImage, "text-violet-9"],
+  pdf: [FileText, "text-red-9"],
+  html: [FileCode, "text-orange-9"],
+  text: [FileType, "text-slate-9"],
+  external: [File, "text-slate-9"],
+} satisfies Record<OpenTargetPreview, [typeof File, string]>;
+
 export function ArtifactIcon({ type, className }: ArtifactIconProps) {
-  if (type === "browser") {
-    return <Globe className={cn("size-3.5 shrink-0 text-sky-9", className)} />;
-  }
-
-  if (type === "markdown") {
-    return <FileText className={cn("size-3.5 shrink-0 text-blue-9", className)} />;
-  }
-
-  if (type === "code") {
-    return <FileCode className={cn("size-3.5 shrink-0 text-violet-9", className)} />;
-  }
-
-  if (type === "sheet") {
-    return <FileSpreadsheet className={cn("size-3.5 shrink-0 text-green-9", className)} />;
-  }
-
-  if (type === "slides") {
-    return <Presentation className={cn("size-3.5 shrink-0 text-amber-9", className)} />;
-  }
-
-  if (type === "document") {
-    return <FileText className={cn("size-3.5 shrink-0 text-blue-9", className)} />;
-  }
-
-  if (type === "image") {
-    return <FileImage className={cn("size-3.5 shrink-0 text-violet-9", className)} />;
-  }
-
-  if (type === "pdf") {
-    return <FileText className={cn("size-3.5 shrink-0 text-red-9", className)} />;
-  }
-
-  if (type === "html") {
-    return <FileCode className={cn("size-3.5 shrink-0 text-orange-9", className)} />;
-  }
-
-  if (type === "text") {
-    return <FileType className={cn("size-3.5 shrink-0 text-slate-9", className)} />;
-  }
-
-  return <File className={cn("size-3.5 shrink-0 text-slate-9", className)} />;
+  const [glyph, color] = icons[type] ?? icons.external;
+  return (
+    <PublicPart path="artifacts.fileIcon" value={{ Icon: glyph, preview: type }}>
+      {({ Icon }) => <Icon className={cn("size-3.5 shrink-0", color, className)} />}
+    </PublicPart>
+  );
 }

@@ -1,0 +1,6 @@
+{
+  "name": "Handoff",
+  "client": "client.tsx",
+  "server": "server.ts",
+  "permissions": ["identity.read", "storage.read", "storage.write", "blobs.read", "blobs.write", "models.generate"]
+}

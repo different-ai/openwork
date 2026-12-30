@@ -7,7 +7,8 @@ const guidance = "Use a @/components/ui floating primitive (Popover, DropdownMen
 
 // Outside-press listeners that are not floating surfaces, with the reason.
 const outsidePressAllowed = new Map([
-  ["react-app/domains/session/chat/session-empty-hero.tsx", "ends mobile composition when the person leaves the composer dock"],
+  ['react-app/domains/session/chat/session-empty-hero.tsx:document.addEventListener("pointerdown", leaveComposer);', "ends mobile composition when the person leaves the composer dock"],
+  ['react-app/domains/shortcuts/use-model-shortcut-keys.ts:window.addEventListener("pointerdown", onPointerCheck, true);', "rechecks held modifiers to end dictation when the keyup event was missed"],
 ]);
 
 function sourceFiles(dir: string): string[] {
@@ -40,7 +41,11 @@ describe("floating surface guard", () => {
 
   test("no surface closes itself with a document or window outside-press listener", () => {
     const listeners = offenders((line) => /\b(?:document|window)\.addEventListener\(\s*["'](?:mousedown|pointerdown|click|touchstart)["']/.test(line))
-      .filter((location) => !outsidePressAllowed.has(location.slice(0, location.lastIndexOf(":"))));
+      .filter((location) => {
+        const [path, number] = location.split(":");
+        const statement = files.find((file) => file.relativePath === path)?.lines[Number(number) - 1]?.trim();
+        return !outsidePressAllowed.has(path + ":" + statement);
+      });
     expect(listeners, guidance).toEqual([]);
   });
 });

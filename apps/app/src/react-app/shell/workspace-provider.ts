@@ -8,6 +8,7 @@ type WorkspaceContextValue = {
   opencodeBaseUrl: string;
   openworkServerClient: OpenworkServerClient | null;
   workspaceId: string;
+  projectId?: string;
   selectedWorkspaceRoot: string;
 };
 
@@ -18,6 +19,7 @@ type WorkspaceProviderProps = {
   opencodeBaseUrl?: string;
   openworkServerClient?: OpenworkServerClient | null;
   workspaceId?: string;
+  projectId?: string;
   selectedWorkspaceRoot: string;
   children: React.ReactNode;
 };
@@ -27,12 +29,13 @@ export function WorkspaceProvider({
   opencodeBaseUrl = "",
   openworkServerClient = null,
   workspaceId = "",
+  projectId,
   selectedWorkspaceRoot,
   children,
 }: WorkspaceProviderProps) {
   const value = React.useMemo(
-    () => ({ client, opencodeBaseUrl, openworkServerClient, workspaceId, selectedWorkspaceRoot }),
-    [client, opencodeBaseUrl, openworkServerClient, workspaceId, selectedWorkspaceRoot],
+    () => ({ client, opencodeBaseUrl, openworkServerClient, workspaceId, projectId, selectedWorkspaceRoot }),
+    [client, opencodeBaseUrl, openworkServerClient, workspaceId, projectId, selectedWorkspaceRoot],
   );
 
   return React.createElement(WorkspaceContext.Provider, { value }, children);

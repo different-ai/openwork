@@ -19,6 +19,7 @@ import { t } from "@/i18n"
 import { useOrgFeatureInvalidation } from "@/react-app/infra/org-feature-polling"
 import { ORG_FEATURES_QUERY_PREFIX, useCurrentOrgFeatures } from "@/react-app/infra/org-feature-query"
 import { DenAuthContext } from "@/react-app/kernel/den-auth-context"
+import { PublicPart } from "@/react-app/kernel/modules/public-part"
 import { computerTerminalsEnabled, terminalApi } from "./computer-terminal-api"
 import { isThisComputer, useThisDeviceId } from "./this-device-store"
 import { useRemoteDevicesQuery } from "./use-remote-devices"
@@ -54,7 +55,9 @@ function VerifiedTerminals({ scope, organizationId }: { scope: readonly unknown[
   useOrgFeatureInvalidation(ORG_FEATURES_QUERY_PREFIX)
   const features = useCurrentOrgFeatures({ client, organizationId }, { enabled: ready, poll: true })
   if (!client || !ready || !features.isSuccess || !features.data.computerTerminals || !computerTerminalsEnabled()) return null
-  return <TerminalSection scope={scope} client={client} organizationId={organizationId} />
+  return <PublicPart path="computers.terminals" value={{}}>
+    <TerminalSection scope={scope} client={client} organizationId={organizationId} />
+  </PublicPart>
 }
 
 function TerminalSection({ scope, client, organizationId }: { scope: readonly unknown[]; client: DenClient; organizationId: string }) {
@@ -81,39 +84,52 @@ function TerminalSection({ scope, client, organizationId }: { scope: readonly un
     : "Couldn’t check shared terminals."
   const computers = blocked ? [] : list.data?.computers ?? []
   const targetAvailable = list.isSuccess && computers.some(computer => computer.id === target?.id)
+  const openDisabled = !list.isSuccess || Boolean(viewer)
 
   return <section aria-labelledby={titleId} className="flex flex-col gap-4">
-    <h3 id={titleId} className="text-base font-medium text-foreground">Computer terminals</h3>
+    <PublicPart path="computers.terminals.heading" value={{ label: "Computer terminals" }}>
+      {({ label }) => <h3 id={titleId} className="text-base font-medium text-foreground">{label}</h3>}
+    </PublicPart>
     {isTerminalBridge(bridge) ? <DesktopTerminalSharing bridge={bridge} client={client} organizationId={organizationId} allowed={list.isSuccess} onChange={() => {
       if (list.isSuccess) void list.refetch()
     }} /> : null}
     <div className="grid gap-2">
-      <h4 className="text-sm font-medium">Computers sharing a terminal</h4>
+      <PublicPart path="computers.terminals.list.heading" value={{ label: "Computers sharing a terminal" }}>
+        {({ label }) => <h4 className="text-sm font-medium">{label}</h4>}
+      </PublicPart>
       {list.isPending ? <Skeleton aria-label="Checking shared terminals" className="h-12 w-full" /> : null}
       {list.isError ? <div className={rowClass}>
-        <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-          {blocked ? <Lock aria-hidden className="size-4 shrink-0" strokeWidth={1.5} /> : null}
-          {listError}
-        </p>
-        <Button size="sm" variant="outline" disabled={list.isFetching} onClick={() => void list.refetch()}>Try again</Button>
+        <PublicPart path="computers.terminals.list.error" value={{ blocked }}>
+          <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+            {blocked ? <Lock aria-hidden className="size-4 shrink-0" strokeWidth={1.5} /> : null}
+            {listError}
+          </p>
+        </PublicPart>
+        <PublicPart path="computers.terminals.list.retry" value={{ label: "Try again", disabled: list.isFetching }}>
+          {({ label }) => <Button size="sm" variant="outline" disabled={list.isFetching} onClick={() => void list.refetch()}>{label}</Button>}
+        </PublicPart>
       </div> : null}
-      {list.isSuccess && !computers.length ? <p className="text-sm text-muted-foreground">None of your computers are sharing a terminal.</p> : null}
+      {list.isSuccess && !computers.length ? <PublicPart path="computers.terminals.list.empty" value={{ label: "None of your computers are sharing a terminal." }}>
+        {({ label }) => <p className="text-sm text-muted-foreground">{label}</p>}
+      </PublicPart> : null}
       {computers.length ? <ul className="divide-y divide-border border-y border-border">
         {computers.map(computer => <li key={computer.id} className={rowClass}>
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-medium" title={computer.label}>{computer.label}</div>
             <div className="text-xs text-muted-foreground">{platformLabels.get(computer.platform) ?? computer.platform}</div>
           </div>
-          <Button size="sm" variant="outline" disabled={!list.isSuccess || Boolean(viewer)} aria-label={`Open terminal on ${computer.label}`} onClick={() => setTarget(computer)}>Open terminal</Button>
+          <PublicPart path="computers.terminals.list.open" value={{ disabled: openDisabled }}>
+            <Button size="sm" variant="outline" disabled={openDisabled} aria-label={`Open terminal on ${computer.label}`} onClick={() => setTarget(computer)}>Open terminal</Button>
+          </PublicPart>
         </li>)}
       </ul> : null}
     </div>
-    {!blocked ? <details className="group">
+    {!blocked ? <PublicPart path="computers.terminals.commandLine" value={{}}><details className="group">
       <summary className="flex w-fit cursor-pointer items-center gap-1 text-sm text-muted-foreground">
         <ChevronRight aria-hidden className="size-4 transition-transform group-open:rotate-90 motion-reduce:transition-none" strokeWidth={1.5} />Share from the command line
       </summary>
       <p className="mt-2 break-words text-sm text-muted-foreground">On the computer you want to share, run <code className="font-mono text-foreground">openwork computers join --name "My computer"</code>.</p>
-    </details> : null}
+    </details></PublicPart> : null}
     {target ? <AccessCodeDialog key={target.id} computer={target} available={targetAvailable} onClose={() => setTarget(null)} onConnect={code => {
       if (!targetAvailable || !computerTerminalsEnabled()) return
       setViewer({ computerId: target.id, label: target.label, code })
@@ -233,23 +249,32 @@ function DesktopTerminalSharing({ bridge, client, organizationId, allowed, onCha
         <div className={`${rowClass} border-b border-border`}>
           <div>
             <div className="text-sm font-medium">Interactive terminal on this computer</div>
-            <p role="status" className="text-xs text-muted-foreground">{statusFailed ? "Couldn’t verify sharing" : share ? "Sharing is on" : "Sharing is off"}</p>
+            <PublicPart path="computers.terminals.sharing.status" value={{ verified: !statusFailed }}>
+              <p role="status" className="text-xs text-muted-foreground">{statusFailed ? "Couldn’t verify sharing" : share ? "Sharing is on" : "Sharing is off"}</p>
+            </PublicPart>
           </div>
-          {canStop ? <Button ref={stopButton} size="sm" variant="outline" disabled={busy} aria-busy={busy}
-            aria-describedby={activeSourceId ? nativeStatusId : undefined} onClick={() => void change("stop")}>Stop sharing</Button>
-            : <Button size="sm" variant="outline" disabled={!canStart} aria-busy={busy} onClick={() => void change("start")}>Start sharing</Button>}
+          {canStop ? <PublicPart path="computers.terminals.sharing.stop" value={{ disabled: busy }}>
+            <Button ref={stopButton} size="sm" variant="outline" disabled={busy} aria-busy={busy}
+              aria-describedby={activeSourceId ? nativeStatusId : undefined} onClick={() => void change("stop")}>Stop sharing</Button>
+          </PublicPart> : <PublicPart path="computers.terminals.sharing.start" value={{ disabled: !canStart }}>
+            <Button size="sm" variant="outline" disabled={!canStart} aria-busy={busy} onClick={() => void change("start")}>Start sharing</Button>
+          </PublicPart>}
         </div>
         <div className={`${rowClass} border-b border-border`}>
           <div className="min-w-0">
             <div className="text-sm font-medium">{t("settings.devices.native_shell_label")}</div>
             <p id={nativeStatusId} role="status" className="break-words text-xs text-muted-foreground">{nativeStatus}</p>
           </div>
-          {!activeSourceId ? <DialogTrigger disabled={!canStart} render={<Button ref={setupButton} size="sm" variant="outline" aria-describedby={nativeStatusId} />}>
-            {t("settings.devices.native_shell_setup")}
-          </DialogTrigger> : null}
+          {!activeSourceId ? <PublicPart path="computers.terminals.sharing.setup" value={{ disabled: !canStart }}>
+            <DialogTrigger disabled={!canStart} render={<Button ref={setupButton} size="sm" variant="outline" aria-describedby={nativeStatusId} />}>
+              {t("settings.devices.native_shell_setup")}
+            </DialogTrigger>
+          </PublicPart> : null}
         </div>
       </>}
-      {share && allowed && !statusFailed && !busy ? <SharedAccessCode code={share.code} /> : null}
+      {share && allowed && !statusFailed && !busy ? <PublicPart path="computers.terminals.sharing.code" value={{}}>
+        <SharedAccessCode code={share.code} />
+      </PublicPart> : null}
       {!sourcePickerOpen ? error : null}
     </div>
     <DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto" finalFocus={() => stopButton.current ?? setupButton.current ?? true}>
@@ -313,8 +338,12 @@ function SharedAccessCode({ code }: { code: string }) {
         {!revealed ? <span className="sr-only">Code hidden</span> : null}
       </div>
       <div className="flex flex-wrap gap-1">
-        <Button size="sm" variant="ghost" onClick={() => setRevealedCode(revealed ? null : code)}>{revealed ? "Hide code" : "Show code"}</Button>
-        <Button size="sm" variant="outline" onClick={() => void copy()}>Copy code</Button>
+        <PublicPart path="computers.terminals.sharing.code.reveal" value={{}}>
+          <Button size="sm" variant="ghost" onClick={() => setRevealedCode(revealed ? null : code)}>{revealed ? "Hide code" : "Show code"}</Button>
+        </PublicPart>
+        <PublicPart path="computers.terminals.sharing.code.copy" value={{}}>
+          <Button size="sm" variant="outline" onClick={() => void copy()}>Copy code</Button>
+        </PublicPart>
       </div>
     </div>
     {copyResult?.code === code ? copyResult.copied
@@ -342,6 +371,7 @@ function AccessCodeDialog({ computer, available, onClose, onConnect }: {
   return <Dialog open onOpenChange={open => { if (!open) onClose() }}>
     <DialogContent initialFocus={input}>
       <DialogHeader><DialogTitle className="break-words">Open terminal on {computer.label}</DialogTitle></DialogHeader>
+      <PublicPart path="computers.terminals.connect" value={{ disabled: !available }}>
       <form className="grid gap-4" onSubmit={connect}>
         <div className="grid gap-2">
           <Label htmlFor={inputId}>Access code</Label>
@@ -356,6 +386,7 @@ function AccessCodeDialog({ computer, available, onClose, onConnect }: {
           <Button type="submit" disabled={!available}>Open terminal</Button>
         </DialogFooter>
       </form>
+      </PublicPart>
     </DialogContent>
   </Dialog>
 }

@@ -1,7 +1,10 @@
 import { createHeadlessThreadClient } from "@openwork/headless-threads"
+import { parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
+import { z } from "zod"
 import { cloudDocumentText } from "./cloud-document-text.js"
+import { allowStructuredAttachments } from "@openwork/types/modules"
 import { cloudImagePreviews } from "./cloud-image-previews.js"
-import { CLOUD_CHAT_MAX_FILES, cloudChatLiveCursorSchema, cloudChatSessionIdSchema } from "@openwork/types/den/remote-sessions"
+import { CLOUD_CHAT_MAX_FILES, cloudChatLiveCursorSchema, cloudChatSessionIdSchema, persistentVariantSchema } from "@openwork/types/den/remote-sessions"
 import type { RemoteSessionExecuteDeps, RemoteSessionRuntime, RemoteSessionThreadClient } from "../mcp/remote-session-capabilities.js"
 import { appLogger } from "../observability/logger.js"
 
@@ -237,6 +240,54 @@ export async function chatCellEngineRequest(scope: Scope, { method, path, search
 
 type LoadCatalog = typeof import("./cloud-catalog.js").cloudChatCatalog
 
+const engineModels = z.object({ data: z.array(z.object({
+  id: z.string(),
+  providerID: z.string(),
+  enabled: z.boolean().optional(),
+  variants: z.array(z.object({
+    id: z.string(),
+    disabled: z.boolean().optional(),
+    settings: z.object({ openworkPersistent: z.unknown().optional(), openworkBehavior: z.object({ pin: z.string(), variant: z.string(), behaviorId: z.string() }).optional() }).optional(),
+  })).optional(),
+})) })
+
+export async function supportedPersistentModels(scope: Scope, models: Awaited<ReturnType<LoadCatalog>>["models"], signal?: AbortSignal) {
+  const supported = new Set<string>()
+  const candidates = models.filter(model => (model.persistent || model.behaviors?.length) && model.protocol === "openai-responses" && model.provider === "openai"
+    && model.gatewayProviderId && parseGatewayModelAlias(model.id))
+  if (!candidates.length) return supported
+  try {
+    const response = await chatCellEngineRequest(scope, { method: "GET", path: "/api/model", signal })
+    if (!response.ok || !response.body) {
+      await response.body?.cancel()
+      return supported
+    }
+    const bytes = await readBoundedBody(response.body, ENGINE_BODY_LIMIT, signal)
+    if (!bytes) return supported
+    const result = engineModels.safeParse(JSON.parse(new TextDecoder().decode(bytes)))
+    if (!result.success) return supported
+    for (const { id, persistent, behaviors } of candidates) {
+      const matches = result.data.data.filter(model => model.id === id && model.providerID === "openwork")
+      if (matches.length !== 1 || !matches[0]?.enabled) continue
+      for (const choice of behaviors ?? []) {
+        const options = matches[0].variants?.filter(item => item.id === choice.variant)
+        const entry = options?.[0]?.settings?.openworkBehavior
+        if (options?.length === 1 && !options[0]?.disabled && entry?.pin === choice.pin &&
+          entry.variant === choice.variant && entry.behaviorId === choice.behaviorId) supported.add(id + ":" + choice.variant)
+      }
+      if (!persistent) continue
+      const variants = matches[0].variants?.filter(variant => variant.id === persistent.variant)
+      if (variants?.length === 1 && !variants[0]?.disabled && variants[0]?.settings?.openworkPersistent === persistent.pin) {
+        supported.add(id)
+      }
+    }
+  } catch {
+    signal?.throwIfAborted()
+    supported.clear()
+  }
+  return supported
+}
+
 function threadClient(config: CellConfig, owner: string, scope: Scope, loadCatalog: LoadCatalog): RemoteSessionThreadClient {
   const managed = config.modelId.startsWith("gwm_")
   const client = createHeadlessThreadClient({
@@ -276,10 +327,13 @@ export function chatCellDeps(
     ...deps,
     cloudAvailable: () => cellConfig() !== null,
     async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, model, files, agent, promptContext, delivery }) {
+      if (files?.length && !allowStructuredAttachments(process.env.OPENWORK_REQUIRED_ATTACHMENT_RULES, scope.organizationId)) {
+        return Response.json({ error: "attachments_denied", message: "Your organization does not allow attachments here." }, { status: 403 })
+      }
       let modelId: string | undefined
       if (model) {
         const config = cellConfig()
-        if (model.providerId !== "openwork" || model.variant !== undefined) {
+        if (model.providerId !== "openwork" || (model.variant !== undefined && !persistentVariantSchema.safeParse(model.variant).success)) {
           return Response.json(MODEL_NOT_AVAILABLE, { status: 409 })
         }
         if (config?.modelId.startsWith("gwm_")) {
@@ -288,7 +342,12 @@ export function chatCellDeps(
             scope.signal?.throwIfAborted()
             const { models } = await loadCatalog({ organizationId: scope.organizationId, userId: scope.userId })
             scope.signal?.throwIfAborted()
-            if (!models.some(entry => entry.id === model.modelId)) {
+            const selected = models.find(entry => entry.id === model.modelId)
+            const variant = model.variant
+            if (!selected || (variant !== undefined && (
+              (variant !== selected.persistent?.variant && !selected.behaviors?.some(choice => choice.variant === variant))
+              || !(await supportedPersistentModels(scope, [selected], scope.signal)).has(
+                variant === selected.persistent?.variant ? selected.id : selected.id + ":" + variant)))) {
               return Response.json(MODEL_NOT_AVAILABLE, { status: 409 })
             }
             modelId = model.modelId
@@ -310,7 +369,7 @@ export function chatCellDeps(
             }
             return Response.json(CATALOG_UNAVAILABLE, { status: 503 })
           }
-        } else if (model.modelId !== config?.modelId) {
+        } else if (model.variant !== undefined || model.modelId !== config?.modelId) {
           return Response.json(MODEL_NOT_AVAILABLE, { status: 409 })
         }
       }
@@ -324,7 +383,10 @@ export function chatCellDeps(
       }
       return chatCellRequest(scope, `/api/session/${sessionId}/prompt`, {
         method: "POST",
-        body: JSON.stringify({ id: messageId, text: prompt, expectedBindingRevision, files, imagePreviews, agent, documentText, promptContext, modelId, delivery }),
+        body: JSON.stringify({
+          id: messageId, text: prompt, expectedBindingRevision, files, imagePreviews, agent, documentText, promptContext, modelId,
+          modelVariant: model?.variant, delivery: model?.variant && delivery === "steer" ? "queue" : delivery,
+        }),
         signal: scope.signal,
       })
     },

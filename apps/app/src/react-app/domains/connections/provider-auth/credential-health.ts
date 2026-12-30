@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { z } from "zod";
+import { isCloudManagedProviderKey } from "./cloud-provider-config";
 
 export type ProviderCredentialHealth = "unverified" | "verified" | "rejected";
 
@@ -28,7 +29,12 @@ export function providerCredentialScope(baseUrl: string): string {
   } catch { return "unresolved"; }
 }
 
+type ModelDenial = { modelId: string; observedAt: number };
+type ProviderRejection = ModelDenial | z.infer<typeof entrySchema>;
+
 type CredentialHealthState = {
+  modelDenials: Record<string, ModelDenial>;
+  denyModel: (workspaceId: string, providerId: string, modelId: string, startedAt: number) => void;
   entries: Record<string, z.infer<typeof entrySchema>>;
   revisions: Record<string, number>;
   configurations: Record<string, string>;
@@ -36,10 +42,11 @@ type CredentialHealthState = {
   bindWorkspace: (workspaceId: string, scope: string) => void;
   configure: (workspaceId: string, providerId: string, version: string) => void;
   changed: (workspaceId: string, providerId: string) => void;
-  observe: (workspaceId: string, providerId: string, status: "verified" | "rejected", startedAt: number, observedAt?: number) => void;
+  observe: (workspaceId: string, providerId: string, status: "verified" | "rejected", startedAt: number, observedAt?: number, modelId?: string | null) => void;
 };
 
 export const useProviderCredentialHealth = create<CredentialHealthState>()(persist((set) => ({
+  modelDenials: {},
   entries: {},
   revisions: {},
   configurations: {},
@@ -47,16 +54,18 @@ export const useProviderCredentialHealth = create<CredentialHealthState>()(persi
   bindWorkspace: (workspaceId, scope) => set((state) => {
     const previous = state.workspaceScopes[workspaceId];
     if (previous === scope) return state;
+    const modelDenials = { ...state.modelDenials };
     const entries = { ...state.entries };
     const revisions = { ...state.revisions };
     if (previous !== undefined) {
       const prefix = JSON.stringify([workspaceId]).slice(0, -1) + ",";
-      for (const key of Object.keys(entries)) if (key.startsWith(prefix)) {
+      for (const key of Object.keys({ ...entries, ...modelDenials })) if (key.startsWith(prefix)) {
         delete entries[key];
+        delete modelDenials[key];
         revisions[key] = Date.now();
       }
     }
-    return { entries, revisions, workspaceScopes: { ...state.workspaceScopes, [workspaceId]: scope } };
+    return { modelDenials, entries, revisions, workspaceScopes: { ...state.workspaceScopes, [workspaceId]: scope } };
   }),
   configure: (workspaceId, providerId, version) => {
     const key = credentialHealthKey(workspaceId, providerId);
@@ -65,6 +74,7 @@ export const useProviderCredentialHealth = create<CredentialHealthState>()(persi
     set((state) => ({ configurations: { ...state.configurations, [key]: version } }));
   },
   changed: (workspaceId, providerId) => set((state) => {
+    const modelDenials = { ...state.modelDenials };
     const entries = { ...state.entries };
     const revisions = { ...state.revisions };
     const scope = state.workspaceScopes[workspaceId];
@@ -72,17 +82,31 @@ export const useProviderCredentialHealth = create<CredentialHealthState>()(persi
     for (const id of workspaces) {
       const key = credentialHealthKey(id, providerId);
       delete entries[key];
+      delete modelDenials[key];
       revisions[key] = Date.now();
     }
-    return { entries, revisions };
+    return { modelDenials, entries, revisions };
   }),
-  observe: (workspaceId, providerId, status, startedAt, observedAt = Date.now()) => set((state) => {
+  denyModel: (workspaceId, providerId, modelId, startedAt) => set((state) => {
+    const key = credentialHealthKey(workspaceId, providerId);
+    if ((state.revisions[key] ?? 0) >= startedAt) return state;
+    return { modelDenials: { ...state.modelDenials, [key]: { modelId, observedAt: Date.now() } } };
+  }),
+  observe: (workspaceId, providerId, status, startedAt, observedAt = Date.now(), modelId) => set((state) => {
     const key = credentialHealthKey(workspaceId, providerId);
     const revision = state.revisions[key] ?? 0;
     if (revision >= startedAt) return state;
+    let modelDenials = state.modelDenials;
+    const denial = modelDenials[key];
+    if (status === "verified" && denial && denial.modelId === modelId && observedAt >= denial.observedAt) {
+      modelDenials = { ...modelDenials };
+      delete modelDenials[key];
+    }
     const current = state.entries[key];
-    if (current && (current.observedAt > observedAt || (current.observedAt === observedAt && current.status === status))) return state;
-    return { entries: { ...state.entries, [key]: { status, revision, observedAt } } };
+    if (current && (current.observedAt > observedAt || (current.observedAt === observedAt && current.status === status))) {
+      return modelDenials === state.modelDenials ? state : { modelDenials };
+    }
+    return { modelDenials, entries: { ...state.entries, [key]: { status, revision, observedAt } } };
   }),
 }), {
   name: "openwork.provider-credential-health.v1",
@@ -103,3 +127,15 @@ export const useProviderCredentialHealth = create<CredentialHealthState>()(persi
     return parsed.success ? { ...current, ...parsed.data } : current;
   },
 }));
+
+export function recentProviderRejection(workspaceId: string, providerId: string, modelId: string): ProviderRejection | undefined {
+  if (isCloudManagedProviderKey(providerId)) return;
+  const key = credentialHealthKey(workspaceId, providerId);
+  const { entries, modelDenials } = useProviderCredentialHealth.getState();
+  const entry = entries[key];
+  const denial = modelDenials[key];
+  const now = Date.now();
+  const recent = (at: number) => at > 0 && at <= now && now - at < 5 * 60_000;
+  if (entry?.status === "rejected" && recent(entry.observedAt)) return entry;
+  if (denial?.modelId === modelId && recent(denial.observedAt)) return denial;
+}

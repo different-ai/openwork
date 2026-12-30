@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transcript · Review room</title><link rel="stylesheet" href="/base.css">
+</head><body>
+<header><a href="/apps" class="brand">OpenWork</a><span class="crumb">Review room</span><span class="status" id="status">Connecting</span></header>
+<main class="wrap">
+<div role="alert" hidden></div>
+<div class="title"><div><span class="eyebrow">Recording 01</span><h1>Project handoff</h1></div>
+<label>Follow <select aria-label="Follow player" disabled><option>Studio</option><option>Second screen</option></select></label></div>
+<div class="split">
+<section class="panel"><video id="studio" controls preload="auto" muted playsinline src="/recording.mp4"></video>
+<div class="row"><h2>Studio</h2><span class="subtle">8 sec · silent sample</span></div>
+<div class="preview"><video id="second" controls preload="auto" muted playsinline src="/recording.mp4"></video>
+<div><h2>Second screen</h2><p class="subtle">Select a player to choose where each cue opens.</p></div></div>
+</section>
+<section class="panel"><div class="row"><h2>Transcript</h2><span class="subtle">4 cues</span></div><div id="segments"></div></section>
+</div></main><script type="module" src="/transcript-view.mjs"></script></body></html>

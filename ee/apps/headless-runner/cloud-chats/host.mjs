@@ -11,6 +11,7 @@ const worker = fileURLToPath(new URL("./worker.mjs", import.meta.url))
 const esbuild = fileURLToPath(new URL("../node_modules/.bin/esbuild", import.meta.url))
 const envNames = [
   "OPENWORK_CHAT_CELL_TOKEN",
+  "OPENWORK_CHAT_CATALOG",
   "OPENWORK_CHAT_COMPUTER_URL",
   "OPENWORK_CHAT_COMPUTER_TOKEN",
   "OPENWORK_CHAT_DEN_URL",

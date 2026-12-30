@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { PublicPart } from "@openwork/ui/modules";
 import { DenSkeleton } from "../../../_components/ui/skeleton";
 import { AUTOMATION_CARD_CLASS } from "../../../_components/ui/dashboard-styles";
 
@@ -15,7 +16,9 @@ export function StatCard({ title, value, sub, attention = false }: {
   title: string; value: string; sub?: string; attention?: boolean;
 }) {
   return <div className={`${AUTOMATION_CARD_CLASS} p-4`} data-analytics-stat data-attention={attention}>
-    <div className="text-[12px] font-medium text-[var(--dls-text-secondary)]">{title}</div>
+    <PublicPart path="dashboard.usage.analytics.statHeading" value={{ heading: title }}>
+      <div className="text-[12px] font-medium text-[var(--dls-text-secondary)]">{title}</div>
+    </PublicPart>
     <div className={`mt-2 text-xl font-semibold leading-7 tracking-tight tabular-nums ${attention ? "text-[var(--ow-danger)]" : "text-[var(--dls-text-primary)]"}`}>
       {value === "…" ? <DenSkeleton className="h-8 w-16" /> : value}
     </div>

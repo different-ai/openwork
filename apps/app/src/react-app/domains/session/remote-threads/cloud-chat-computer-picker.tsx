@@ -1,5 +1,6 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { DenApiError, type DenClient } from "@/app/lib/den"
+import { PublicPart } from "@/react-app/kernel/modules/public-part"
 import { useCloudChatAccess, useDesktopFeature } from "../status/use-desktop-feature"
 import { CloudComputerControl, type CloudDirectoryClient } from "../surface/composer/cloud-computer-control"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
@@ -127,13 +128,17 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
 
   return (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5">
-      <CloudComputerControl client={client} org={org} scope={scope} computers={queryError ? [] : computers}
-        label={label} status={status} selectedId={selected?.computerId ?? fallback?.id ?? null} reselect={needsSelection}
-        pending={change.isPending || loading} loading={loading} lockedReason={blockedReason}
-        error={queryError ? "Couldn’t verify the available computers." : null}
-        refresh={() => { if (!change.isPending && !refreshing) void refresh() }}
-        onSelect={choose} clear={!queryError && selected ? () => choose("") : undefined} />
-      {change.error ? <span role="alert" className="text-xs text-muted-foreground">{selectionError(change.error)}</span> : null}
+      <PublicPart path="computers.cloud.selection" value={{ disabled, locked }}>
+        <CloudComputerControl client={client} org={org} scope={scope} computers={queryError ? [] : computers}
+          label={label} status={status} selectedId={selected?.computerId ?? fallback?.id ?? null} reselect={needsSelection}
+          pending={change.isPending || loading} loading={loading} lockedReason={blockedReason}
+          error={queryError ? "Couldn’t verify the available computers." : null}
+          refresh={() => { if (!change.isPending && !refreshing) void refresh() }}
+          onSelect={choose} clear={!queryError && selected ? () => choose("") : undefined} />
+      </PublicPart>
+      {change.error ? <PublicPart path="computers.cloud.selection.error" value={{}}>
+        <span role="alert" className="text-xs text-muted-foreground">{selectionError(change.error)}</span>
+      </PublicPart> : null}
     </div>
   )
 }

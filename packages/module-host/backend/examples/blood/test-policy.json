@@ -1,0 +1,16 @@
+{
+  "organizationId": "local",
+  "installationId": "notebook",
+  "backend": "blood",
+  "resources": {
+    "identity.read": "local-test",
+    "storage.read": "local-test",
+    "storage.write": "local-test",
+    "blobs.read": "local-test",
+    "blobs.write": "local-test",
+    "models.generate": "local-test"
+  },
+  "reads": ["notebookOwner", "listMeetings", "getMeeting", "searchMeetings", "exportMeeting", "extractTasks"],
+  "tools": ["searchMeetings", "getMeeting"],
+  "delegate": {"memberId": "tester", "actorId": "assistant"}
+}

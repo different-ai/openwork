@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { t } from "../../../i18n";
 import { CreateWorkspaceLocalPanel } from "./create-workspace-local-panel";
 import {
@@ -153,21 +154,27 @@ export function CreateWorkspaceModal(props: CreateWorkspaceModalProps) {
       >
         <DialogHeader className="flex-row">
           {screen !== "chooser" ? (
-            <Button
-              onClick={() => setScreen("chooser")}
-              disabled={submitting}
-              variant="ghost"
-              size="icon"
-              aria-label={t("dashboard.modal_back")}
-            >
-              <ArrowLeft className="size-4" />
-            </Button>
+            <PublicPart path="projects.workspace.create.back" value={{
+              label: t("dashboard.modal_back"), Icon: ArrowLeft, disabled: submitting, invoke: () => setScreen("chooser"),
+            }}>
+              {({ label, Icon, invoke }) => (
+                <Button onClick={invoke} disabled={submitting} variant="ghost" size="icon" aria-label={label}>
+                  <Icon className="size-4" />
+                </Button>
+              )}
+            </PublicPart>
           ) : null}
           <div className="min-w-0 flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <DialogTitle>{headerTitle}</DialogTitle>
+              <PublicPart path="projects.workspace.create.heading" value={{ title: headerTitle, screen }}>
+                {({ title }) => <DialogTitle>{title}</DialogTitle>}
+              </PublicPart>
             </div>
-            <DialogDescription>{headerSubtitle}</DialogDescription>
+            <DialogDescription>
+              <PublicPart path="projects.workspace.create.description" value={{ label: headerSubtitle, screen }}>
+                {({ label }) => label}
+              </PublicPart>
+            </DialogDescription>
           </div>
         </DialogHeader>
 
@@ -187,29 +194,34 @@ export function CreateWorkspaceModal(props: CreateWorkspaceModalProps) {
                 disabled={props.localDisabled}
                 endAdornment={
                   props.localDisabled ? (
-                    <span className={tagClass}>
-                      {t("dashboard.desktop_badge")}
-                    </span>
+                    <PublicPart path="projects.workspace.create.local.badge" value={{ label: t("dashboard.desktop_badge") }}>
+                      {({ label }) => <span className={tagClass}>{label}</span>}
+                    </PublicPart>
                   ) : undefined
                 }
               />
               {props.onImportConfig ? (
                 <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={() => props.onImportConfig?.()}
-                    disabled={props.importingConfig}
-                    className={pillGhostClass}
-                  >
-                    {props.importingConfig ? (
-                      <span className="inline-flex items-center gap-2">
-                        <Loader2 size={14} className="animate-spin" />
-                        {t("dashboard.importing")}
-                      </span>
-                    ) : (
-                      t("dashboard.import_config")
+                  <PublicPart path="projects.workspace.create.importConfig" value={{
+                    label: t(props.importingConfig ? "dashboard.importing" : "dashboard.import_config"),
+                    disabled: Boolean(props.importingConfig),
+                  }}>
+                    {({ label }) => (
+                      <button
+                        type="button"
+                        onClick={() => props.onImportConfig?.()}
+                        disabled={props.importingConfig}
+                        className={pillGhostClass}
+                      >
+                        {props.importingConfig ? (
+                          <span className="inline-flex items-center gap-2">
+                            <Loader2 size={14} className="animate-spin" />
+                            {label}
+                          </span>
+                        ) : label}
+                      </button>
                     )}
-                  </button>
+                  </PublicPart>
                 </div>
               ) : null}
             </div>

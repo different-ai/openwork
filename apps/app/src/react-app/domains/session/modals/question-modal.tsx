@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { t } from "@/i18n";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import {
   isQuestionCollapseChord,
   QUESTION_COLLAPSE_PANEL_CLASS,
@@ -301,10 +302,14 @@ export function QuestionPanel(props: QuestionPanelProps) {
     });
   };
   const backButton = canGoBack ? (
-    <Button variant="ghost" size="sm" disabled={props.busy} onClick={goBack} data-question-back="">
-      <ChevronLeft data-icon="inline-start" />
-      {t("common.back")}
-    </Button>
+    <PublicPart path="session.question.back" value={{ label: t("common.back"), Icon: ChevronLeft, disabled: props.busy }}>
+      {({ label, Icon }) => (
+        <Button variant="ghost" size={props.variant === "thread" ? "xs" : "sm"} disabled={props.busy} onClick={goBack} data-question-back="">
+          <Icon data-icon="inline-start" />
+          {label}
+        </Button>
+      )}
+    </PublicPart>
   ) : null;
 
   const toggleOption = (option: string) => {
@@ -324,6 +329,13 @@ export function QuestionPanel(props: QuestionPanelProps) {
 
   const focusCustomInput = useRef(false);
   if (!currentQuestion) return null;
+
+  const progress = { current: state.currentIndex + 1, total: props.questions.length };
+  const counter = (
+    <PublicPart path="session.question.progress" value={progress}>
+      {t("question_modal.question_counter", undefined, progress)}
+    </PublicPart>
+  );
 
   if (props.variant === "thread") {
     const otherSelected = customAnswerEnabled && state.customAnswerActive;
@@ -470,19 +482,9 @@ export function QuestionPanel(props: QuestionPanelProps) {
               className="h-8 min-w-0 basis-full text-sm"
             />
           ) : null}
-          {canGoBack ? (
-            <Button variant="ghost" size="xs" disabled={props.busy} onClick={goBack} data-question-back="">
-              <ChevronLeft data-icon="inline-start" />
-              {t("common.back")}
-            </Button>
-          ) : null}
+          {backButton}
           {props.questions.length > 1 ? (
-            <span className="text-xs text-muted-foreground">
-              {t("question_modal.question_counter", undefined, {
-                current: state.currentIndex + 1,
-                total: props.questions.length,
-              })}
-            </span>
+            <span className="text-xs text-muted-foreground">{counter}</span>
           ) : null}
           <div className="ms-auto flex items-center gap-2">
             {props.onDismiss ? (
@@ -545,9 +547,13 @@ export function QuestionPanel(props: QuestionPanelProps) {
         {customAnswerEnabled ? (
           <div className={textOnly ? undefined : "border-t border-dls-border pt-3"}>
             {textOnly ? null : (
-              <label className="block text-xs font-semibold text-dls-secondary mb-2 uppercase tracking-wide">
-                {t("question_modal.custom_answer_label")}
-              </label>
+              <PublicPart path="session.question.customAnswerHelp" value={{ label: t("question_modal.custom_answer_label") }}>
+                {({ label }) => (
+                  <label className="block text-xs font-semibold text-dls-secondary mb-2 uppercase tracking-wide">
+                    {label}
+                  </label>
+                )}
+              </PublicPart>
             )}
             <div className="flex items-center gap-2">
               <input
@@ -609,8 +615,12 @@ export function QuestionPanel(props: QuestionPanelProps) {
       </div>
   );
 
+  const heading = currentQuestion.header || (
+    <PublicPart path="session.question.fallbackHeading" value={{ label: t("common.question") }}>
+      {({ label }) => label}
+    </PublicPart>
+  );
   if (props.collapsible) {
-    const heading = currentQuestion.header || t("common.question");
     return (
       <Collapsible
         open={!collapsed}
@@ -634,29 +644,28 @@ export function QuestionPanel(props: QuestionPanelProps) {
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <div className="text-sm font-medium leading-5 text-gray-12">{heading}</div>
-                  <div className="text-[11px] font-medium leading-4 text-gray-9">
-                    {t("question_modal.question_counter", undefined, {
-                      current: state.currentIndex + 1,
-                      total: props.questions.length,
-                    })}
-                  </div>
+                  <div className="text-[11px] font-medium leading-4 text-gray-9">{counter}</div>
                 </div>
               </div>
             )}
-            <CollapsibleTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className={`shrink-0 text-gray-10 aria-expanded:text-gray-10 aria-expanded:hover:text-foreground ${collapsed ? "-mr-2" : "-mt-1"}`}
-                />
-              }
-              data-question-collapse-toggle=""
-            >
-              {collapsed ? <ChevronUp data-icon="inline-start" /> : <ChevronDown data-icon="inline-start" />}
-              {collapsed ? t("question_modal.expand") : t("question_modal.collapse")}
-              <span className="text-[11px] font-normal text-gray-9" aria-hidden="true">{questionCollapseChordLabel()}</span>
-            </CollapsibleTrigger>
+            <PublicPart path="session.question.disclosure" value={{ Icon: collapsed ? ChevronUp : ChevronDown, expanded: !collapsed }}>
+              {({ Icon }) => (
+                <CollapsibleTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className={`shrink-0 text-gray-10 aria-expanded:text-gray-10 aria-expanded:hover:text-foreground ${collapsed ? "-mr-2" : "-mt-1"}`}
+                    />
+                  }
+                  data-question-collapse-toggle=""
+                >
+                  <Icon data-icon="inline-start" />
+                  {collapsed ? t("question_modal.expand") : t("question_modal.collapse")}
+                  <span className="text-[11px] font-normal text-gray-9" aria-hidden="true">{questionCollapseChordLabel()}</span>
+                </CollapsibleTrigger>
+              )}
+            </PublicPart>
             {props.onDismiss && !collapsed ? (
               <Button
                 variant="ghost"
@@ -689,15 +698,8 @@ export function QuestionPanel(props: QuestionPanelProps) {
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <div className="text-sm font-medium leading-5 text-gray-12">
-                {currentQuestion.header || t("common.question")}
-              </div>
-              <div className="text-[11px] font-medium leading-4 text-gray-9">
-                {t("question_modal.question_counter", undefined, {
-                  current: state.currentIndex + 1,
-                  total: props.questions.length,
-                })}
-              </div>
+              <div className="text-sm font-medium leading-5 text-gray-12">{heading}</div>
+              <div className="text-[11px] font-medium leading-4 text-gray-9">{counter}</div>
             </div>
           </div>
           {props.onDismiss ? (

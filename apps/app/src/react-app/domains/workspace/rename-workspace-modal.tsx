@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { t } from "../../../i18n";
 
 export type RenameWorkspaceModalProps = {
@@ -37,42 +38,55 @@ export function RenameWorkspaceModal(props: RenameWorkspaceModalProps) {
     >
       <DialogContent className="sm:max-w-lg" initialFocus={inputRef}>
         <DialogHeader>
-          <DialogTitle>{t("workspace.rename_title")}</DialogTitle>
-          <DialogDescription>{t("workspace.rename_description")}</DialogDescription>
+          <PublicPart path="projects.workspace.rename.heading" value={{ title: t("workspace.rename_title") }}>
+            {({ title }) => <DialogTitle>{title}</DialogTitle>}
+          </PublicPart>
+          <DialogDescription>
+            <PublicPart path="projects.workspace.rename.description" value={{ label: t("workspace.rename_description") }}>
+              {({ label }) => label}
+            </PublicPart>
+          </DialogDescription>
         </DialogHeader>
 
-        <Field>
-          <FieldLabel htmlFor="rename-workspace-title">{t("workspace.rename_label")}</FieldLabel>
-          <Input
-            ref={inputRef}
-            id="rename-workspace-title"
-            type="text"
-            value={props.title}
-            onChange={(event) => props.onTitleChange(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.key === "Process") {
-                return;
-              }
-              if (event.key !== "Enter") {
-                return;
-              }
-              event.preventDefault();
-              if (props.canSave) props.onSave();
-            }}
-            placeholder={t("workspace.rename_placeholder")}
-          />
-        </Field>
+        <PublicPart path="projects.workspace.rename.name" value={{
+          label: t("workspace.rename_label"), placeholder: t("workspace.rename_placeholder"),
+        }}>
+          {({ label, placeholder }) => (
+            <Field>
+              <FieldLabel htmlFor="rename-workspace-title">{label}</FieldLabel>
+              <Input
+                ref={inputRef}
+                id="rename-workspace-title"
+                type="text"
+                value={props.title}
+                onChange={(event) => props.onTitleChange(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.key === "Process") {
+                    return;
+                  }
+                  if (event.key !== "Enter") {
+                    return;
+                  }
+                  event.preventDefault();
+                  if (props.canSave) props.onSave();
+                }}
+                placeholder={placeholder}
+              />
+            </Field>
+          )}
+        </PublicPart>
 
         <DialogFooter>
-          <DialogClose
-            disabled={props.busy}
-            render={<Button variant="outline" type="button" disabled={props.busy} />}
-          >
-            {t("common.cancel")}
-          </DialogClose>
-          <Button type="button" onClick={props.onSave} disabled={!props.canSave}>
-            {t("common.save")}
-          </Button>
+          <PublicPart path="projects.workspace.rename.cancel" value={{ label: t("common.cancel"), disabled: props.busy }}>
+            {({ label, disabled }) => (
+              <DialogClose disabled={disabled} render={<Button variant="outline" type="button" disabled={disabled} />}>
+                {label}
+              </DialogClose>
+            )}
+          </PublicPart>
+          <PublicPart path="projects.workspace.rename.save" value={{ label: t("common.save"), disabled: !props.canSave }}>
+            {({ label, disabled }) => <Button type="button" onClick={props.onSave} disabled={disabled}>{label}</Button>}
+          </PublicPart>
         </DialogFooter>
       </DialogContent>
     </Dialog>

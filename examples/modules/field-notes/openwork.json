@@ -1,0 +1,25 @@
+{
+  "id": "field-notes",
+  "name": "Field notes",
+  "version": "1.0.0",
+  "reason": "Use a single row for notes on the go.",
+  "permissions": [
+    "composer.replace"
+  ],
+  "actions": [],
+  "surfaces": {
+    "composer": {
+      "view": {
+        "editor": "composer.draft",
+        "layout": "row",
+        "placeholder": "What happened on your visit?",
+        "voice": {
+          "action": "dictation.toggle",
+          "appearance": "label",
+          "when": "empty"
+        },
+        "submit": "composer.send"
+      }
+    }
+  }
+}

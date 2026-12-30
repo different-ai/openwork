@@ -726,13 +726,7 @@ export function createEnterpriseMcpClient(options: EnterpriseMcpClientOptions): 
         redirectUri: input.redirectUri,
         operationPhase: "tool-discovery",
         operation: async (session) => {
-          return collectEnterpriseMcpTools({
-            requestOptions: session.requestOptions,
-            listPage: (cursor, options) => session.client.listTools(
-              cursor ? { cursor } : undefined,
-              options,
-            ),
-          })
+          return collectEnterpriseMcpTools(session)
         },
       })
     },
@@ -780,13 +774,7 @@ export function createEnterpriseMcpClient(options: EnterpriseMcpClientOptions): 
         redirectUri: input.redirectUri,
         operationPhase: "tool-execution",
         operation: async (session) => {
-          const tools = await collectEnterpriseMcpTools({
-            requestOptions: session.requestOptions,
-            listPage: (cursor, options) => session.client.listTools(
-              cursor ? { cursor } : undefined,
-              options,
-            ),
-          })
+          const tools = await collectEnterpriseMcpTools(session)
           await input.beforeCall(tools)
           const result = await session.client.callTool({
             name: toolName,

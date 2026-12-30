@@ -2,6 +2,7 @@
 import { useRef, useState } from "react";
 import { ArrowRight, ArrowUpRight, Check, Info, Loader2, LockKeyhole, Search, Server } from "lucide-react";
 
+import { PublicPart, useLayoutProtection } from "@openwork/ui/modules";
 import { Button } from "@/components/ui/button";
 import type { SecretFieldHandle } from "@/components/secret-field";
 import type { DenExternalMcpConnection, DenExternalMcpPreset } from "../../../../app/lib/den";
@@ -91,39 +92,57 @@ function CatalogRow({ preset, added, signIn, onPick, guided, access }: {
   const settings = signIn?.problem?.settings;
   const hint = needsSetup && !access ? t("extensions.connector_admin_first", { name: preset.displayName }) : connectorSummary(preset);
   return (
-    <div data-connector={preset.displayName} data-state={needsSetup ? "needs-setup" : undefined} className="flex items-center gap-3 border-b border-dls-border/60 py-2.5 last:border-b-0">
-      <ConnectorIcon preset={preset} guided={guided} />
-      <div className="min-w-0 flex-1">
-        <p className="text-[13px] font-medium text-dls-text">{preset.displayName}</p>
-        {signIn?.problem ? (
-          <p role="status" data-testid="library-connector-problem" className="text-xs text-red-11">{signIn.problem.reason}</p>
-        ) : <p className={needsSetup ? "text-xs text-dls-secondary" : "truncate text-xs text-dls-secondary"}>{hint}</p>}
+    <PublicPart path="library.catalog.entry" value={{ added, needsSetup: Boolean(needsSetup), problem: Boolean(signIn?.problem) }}>
+      <div data-connector={preset.displayName} data-state={needsSetup ? "needs-setup" : undefined} className="flex items-center gap-3 border-b border-dls-border/60 py-2.5 last:border-b-0">
+        <ConnectorIcon preset={preset} guided={guided} />
+        <div className="min-w-0 flex-1">
+          <p className="text-[13px] font-medium text-dls-text">{preset.displayName}</p>
+          {signIn?.problem ? (
+            <p role="status" data-testid="library-connector-problem" className="text-xs text-red-11">{signIn.problem.reason}</p>
+          ) : <p className={needsSetup ? "text-xs text-dls-secondary" : "truncate text-xs text-dls-secondary"}>{hint}</p>}
+        </div>
+        {signIn?.needsAdmin && access && !access.canSetUp ? (
+          <PublicPart path="library.catalog.entry.request" value={{ custom: false }}>
+            <ConnectorAccessRequest context={access.request} name={preset.displayName} presetId={preset.presetId} />
+          </PublicPart>
+        ) : signIn?.needsAdmin ? (
+          <PublicPart path="library.catalog.entry.setup" value={{}}>
+            <Button type="button" variant="outline" size="sm" onClick={signIn.onSignIn} aria-label={t("extensions.connector_see_setup_named", { name: preset.displayName })}>{t("extensions.connector_see_setup")}</Button>
+          </PublicPart>
+        ) : settings && signIn?.onOpenSettings ? (
+          <PublicPart path="library.catalog.entry.settings" value={{}}>
+            <Button type="button" variant="outline" size="sm" onClick={() => signIn.onOpenSettings?.(settings.url)}>
+              {settings.label}<ArrowUpRight size={13} aria-hidden="true" />
+            </Button>
+          </PublicPart>
+        ) : signIn ? (
+          <PublicPart path="library.catalog.entry.signIn" value={{ disabled: signIn.busy }}>
+            <Button type="button" size="sm" disabled={signIn.busy} onClick={signIn.onSignIn}>
+              {signIn.busy ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : null}
+              {t("extensions.connector_sign_in_with", { name: preset.displayName })}
+            </Button>
+          </PublicPart>
+        ) : added ? (
+          <PublicPart path="library.catalog.entry.added" value={{ label: t("extensions.connector_added"), Icon: Check }}>
+            {({ label, Icon }) => (
+              <span className="flex items-center gap-1 text-xs text-dls-secondary"><Icon size={12} />{label}</span>
+            )}
+          </PublicPart>
+        ) : access && needsAccessRequest(preset, access) ? (
+          <PublicPart path="library.catalog.entry.request" value={{ custom: false }}>
+            <ConnectorAccessRequest context={access.request} name={preset.displayName} presetId={preset.presetId} />
+          </PublicPart>
+        ) : (
+          <PublicPart path="library.catalog.entry.pick" value={{ needsSetup: Boolean(needsSetup), connect: Boolean(connect) }}>
+            <Button type="button" variant={needsSetup ? "outline" : connect ? "default" : "secondary"} size="sm"
+              aria-label={needsSetup ? t("extensions.connector_see_setup_named", { name: preset.displayName }) : connect ? t("extensions.connector_connect_named", { name: preset.displayName }) : t("extensions.connector_add_named", { name: preset.displayName })}
+              onClick={() => onPick(preset)}>
+              {needsSetup ? t("extensions.connector_see_setup") : connect ? t("connect.row_action_connect") : t("extensions.connector_add")}
+            </Button>
+          </PublicPart>
+        )}
       </div>
-      {signIn?.needsAdmin && access && !access.canSetUp ? (
-        <ConnectorAccessRequest context={access.request} name={preset.displayName} presetId={preset.presetId} />
-      ) : signIn?.needsAdmin ? (
-        <Button variant="outline" size="sm" onClick={signIn.onSignIn} aria-label={t("extensions.connector_see_setup_named", { name: preset.displayName })}>{t("extensions.connector_see_setup")}</Button>
-      ) : settings && signIn?.onOpenSettings ? (
-        <Button variant="outline" size="sm" onClick={() => signIn.onOpenSettings?.(settings.url)}>
-          {settings.label}<ArrowUpRight size={13} aria-hidden="true" />
-        </Button>
-      ) : signIn ? (
-        <Button size="sm" disabled={signIn.busy} onClick={signIn.onSignIn}>
-          {signIn.busy ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : null}
-          {t("extensions.connector_sign_in_with", { name: preset.displayName })}
-        </Button>
-      ) : added ? (
-        <span className="flex items-center gap-1 text-xs text-dls-secondary"><Check size={12} />{t("extensions.connector_added")}</span>
-      ) : access && needsAccessRequest(preset, access) ? (
-        <ConnectorAccessRequest context={access.request} name={preset.displayName} presetId={preset.presetId} />
-      ) : (
-        <Button variant={needsSetup ? "outline" : connect ? "default" : "secondary"} size="sm"
-          aria-label={needsSetup ? t("extensions.connector_see_setup_named", { name: preset.displayName }) : connect ? t("extensions.connector_connect_named", { name: preset.displayName }) : t("extensions.connector_add_named", { name: preset.displayName })}
-          onClick={() => onPick(preset)}>
-          {needsSetup ? t("extensions.connector_see_setup") : connect ? t("connect.row_action_connect") : t("extensions.connector_add")}
-        </Button>
-      )}
-    </div>
+    </PublicPart>
   );
 }
 
@@ -172,16 +191,24 @@ export function LibraryConnectorCatalogPage(props: {
     <CatalogFrame embedded={props.embedded} onBack={props.onBack}>
       {props.embedded ? !props.preview && !needle && (
         <div>
-          <h2 className="text-base font-medium text-dls-text">{t("extensions.discover_connectors")}</h2>
+          <PublicPart path="library.catalog.heading" value={{ label: t("extensions.discover_connectors") }}>
+            {({ label }) => (
+              <h2 className="text-base font-medium text-dls-text">{label}</h2>
+            )}
+          </PublicPart>
           <p className="mt-1 text-[13px] text-dls-secondary">{t(props.access?.canSetUp ? "extensions.discover_intro" : "extensions.discover_member")}</p>
         </div>
       ) : (
-        <label className="relative block">
-          <Search size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-dls-secondary" />
-          <input type="search" value={query} aria-label={t("extensions.connector_catalog_filter")} placeholder={t("extensions.connector_catalog_filter")}
-            className="h-9 w-full rounded-lg border border-dls-border bg-background pr-3 pl-8 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-            onChange={event => setQuery(event.currentTarget.value)} />
-        </label>
+        <PublicPart path="library.catalog.search" value={{ placeholder: t("extensions.connector_catalog_filter"), Icon: Search, searching: Boolean(needle) }}>
+          {({ placeholder, Icon }) => (
+            <label className="relative block">
+              <Icon size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-dls-secondary" />
+              <input type="search" value={query} aria-label={placeholder} placeholder={placeholder}
+                className="h-9 w-full rounded-lg border border-dls-border bg-background pr-3 pl-8 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                onChange={event => setQuery(event.currentTarget.value)} />
+            </label>
+          )}
+        </PublicPart>
       )}
       <div className="flex flex-col">
         {customRequests.length > 0 && <section aria-label={t("extensions.request_heading")}>
@@ -193,19 +220,30 @@ export function LibraryConnectorCatalogPage(props: {
         {props.guided ? groupConnectorPresets(visible, props.addedUrls, props.signInsByUrl, props.access).map(({ kind, items }) => {
           const showMore = kind === "signin" && !needle && items.length > 4;
           return (
-            <section key={kind} aria-label={groupHeading(kind)} data-catalog-section={kind} className="mt-6 first:mt-0">
-              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-dls-border/60 pb-2">
-                <h3 className="flex items-center gap-1.5 text-[13px] font-medium text-dls-text">
-                  {kind === "setup" && <LockKeyhole size={14} strokeWidth={1.5} className="text-dls-secondary" aria-hidden="true" />}
-                  {groupHeading(kind)}
-                </h3>
-                {kind === "setup" && <span className="text-xs text-dls-secondary">{t("extensions.connector_setup_brief")}</span>}
-              </div>
-              <div>{(showMore && !expanded ? items.slice(0, 4) : items).map(row)}</div>
-              {showMore && <Button variant="ghost" size="sm" className="-ml-2 text-xs text-dls-secondary" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-                {expanded ? t("extensions.connector_less") : t("extensions.connector_more", { count: items.length - 4 })}
-              </Button>}
-            </section>
+            <PublicPart key={kind} path="library.catalog.group" value={{ kind, count: items.length }}>
+              <section aria-label={groupHeading(kind)} data-catalog-section={kind} className="mt-6 first:mt-0">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-dls-border/60 pb-2">
+                  <h3 className="flex items-center gap-1.5 text-[13px] font-medium text-dls-text">
+                    {kind === "setup" && <LockKeyhole size={14} strokeWidth={1.5} className="text-dls-secondary" aria-hidden="true" />}
+                    {groupHeading(kind)}
+                  </h3>
+                  {kind === "setup" && <span className="text-xs text-dls-secondary">{t("extensions.connector_setup_brief")}</span>}
+                </div>
+                <div>{(showMore && !expanded ? items.slice(0, 4) : items).map(row)}</div>
+                {showMore && (
+                  <PublicPart path="library.catalog.group.expand" value={{
+                    expanded, invoke: () => setExpanded(current => !current),
+                    label: expanded ? t("extensions.connector_less") : t("extensions.connector_more", { count: items.length - 4 }),
+                  }}>
+                    {({ label, invoke }) => (
+                      <Button type="button" variant="ghost" size="sm" className="-ml-2 text-xs text-dls-secondary" aria-expanded={expanded} onClick={invoke}>
+                        {label}
+                      </Button>
+                    )}
+                  </PublicPart>
+                )}
+              </section>
+            </PublicPart>
           );
         }) : visible.map(row)}
         {loadState.kind === "loading" ? (
@@ -216,12 +254,28 @@ export function LibraryConnectorCatalogPage(props: {
         ) : loadState.kind === "error" ? (
           <div className="flex flex-col items-center gap-2 py-6">
             <p role="alert" className="text-sm text-dls-text">{t("extensions.connector_catalog_error")}</p>
-            <Button variant="outline" size="sm" onClick={loadState.onRetry}>{t("common.retry")}</Button>
+            <PublicPart path="library.catalog.retry" value={{ label: t("common.retry") }}>
+              {({ label }) => (
+                <Button type="button" variant="outline" size="sm" onClick={loadState.onRetry}>{label}</Button>
+              )}
+            </PublicPart>
           </div>
         ) : !visible.length && !props.preview && !customRequests.length ? (
-          <p role="status" className="py-6 text-center text-sm text-dls-secondary">{emptyMessage}</p>
+          <PublicPart path="library.catalog.empty" value={{ label: emptyMessage, searching: Boolean(needle) }}>
+            {({ label }) => (
+              <p role="status" className="py-6 text-center text-sm text-dls-secondary">{label}</p>
+            )}
+          </PublicPart>
         ) : null}
-        {props.preview && <Button variant="ghost" size="sm" className="group -ml-2 w-fit text-dls-secondary" onClick={props.onBrowse}>{t("extensions.discover_more")}<ArrowRight className="transition-transform duration-150 ease-out motion-safe:group-hover:translate-x-0.5 motion-reduce:transition-none" /></Button>}
+        {props.preview && (
+          <PublicPart path="library.catalog.browse" value={{ label: t("extensions.discover_more"), Icon: ArrowRight, invoke: () => props.onBrowse?.() }}>
+            {({ label, Icon, invoke }) => (
+              <Button type="button" variant="ghost" size="sm" className="group -ml-2 w-fit text-dls-secondary" onClick={invoke}>
+                {label}<Icon className="transition-transform duration-150 ease-out motion-safe:group-hover:translate-x-0.5 motion-reduce:transition-none" />
+              </Button>
+            )}
+          </PublicPart>
+        )}
       </div>
       {showCustom && <div className="flex items-center gap-3 rounded-xl border border-dashed border-dls-border px-3 py-3">
         <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-dls-border text-dls-secondary">
@@ -231,9 +285,17 @@ export function LibraryConnectorCatalogPage(props: {
           <p className="text-[13px] font-medium text-dls-text">{t("extensions.connector_something_else_title")}</p>
           <p className="text-xs text-dls-secondary">{t(requestCustom ? "extensions.request_custom_hint" : "extensions.connector_something_else_hint")}</p>
         </div>
-        {requestCustom && props.access
-          ? <ConnectorAccessRequest context={props.access.request} />
-          : <Button variant="secondary" size="sm" onClick={props.onSomethingElse}>{t("extensions.connector_add_mcp")}</Button>}
+        {requestCustom && props.access ? (
+          <PublicPart path="library.catalog.entry.request" value={{ custom: true }}>
+            <ConnectorAccessRequest context={props.access.request} />
+          </PublicPart>
+        ) : (
+          <PublicPart path="library.catalog.custom" value={{ label: t("extensions.connector_add_mcp") }}>
+            {({ label }) => (
+              <Button type="button" variant="secondary" size="sm" onClick={props.onSomethingElse}>{label}</Button>
+            )}
+          </PublicPart>
+        )}
       </div>}
     </CatalogFrame>
   );
@@ -256,8 +318,11 @@ export function LibraryConnectorSetupPage(props: {
   const needsOrganizationApp = connectorNeedsOrganizationApp(preset, props.guided);
   const lockedForMember = needsOrganizationApp && !props.canSetUpOrganizationApp;
   const signsIn = preset.authType === "oauth";
+  const submitDisabled = busy || (preset.authType === "apikey" && !hasApiKey);
+  useLayoutProtection(busy || hasApiKey);
 
   const submit = async () => {
+    if (needsOrganizationApp || submitDisabled) return;
     const apiKey = preset.authType === "apikey" ? apiKeyField.current?.take() ?? "" : "";
     if (preset.authType === "apikey" && !apiKey.trim()) {
       setError(t("extensions.add_mcp_api_key_required"));
@@ -289,30 +354,37 @@ export function LibraryConnectorSetupPage(props: {
   const primaryAction = needsOrganizationApp
     ? props.canSetUpOrganizationApp
       ? (
-        <Button disabled={!props.onSetUpInCloud} onClick={() => props.onSetUpInCloud?.()}>
-          {t("extensions.connector_set_up_in_cloud")}
-          <ArrowUpRight size={14} aria-hidden="true" />
-        </Button>
+        <PublicPart path="library.setup.cloud" value={{ disabled: !props.onSetUpInCloud }}>
+          <Button type="button" disabled={!props.onSetUpInCloud} onClick={() => props.onSetUpInCloud?.()}>
+            {t("extensions.connector_set_up_in_cloud")}
+            <ArrowUpRight size={14} aria-hidden="true" />
+          </Button>
+        </PublicPart>
       )
       : (
-        <Button
-          variant="outline"
-          disabled
-          focusableWhenDisabled
-          title={lockedReason}
-          data-testid="library-connector-locked"
-          className="text-muted-foreground"
-        >
-          <LockKeyhole size={14} aria-hidden="true" />
-          {t("extensions.connector_sign_in_with", { name: preset.displayName })}
-          <span className="sr-only">. {lockedReason}</span>
-        </Button>
+        <PublicPart path="library.setup.locked" value={{ disabled: true }}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled
+            focusableWhenDisabled
+            title={lockedReason}
+            data-testid="library-connector-locked"
+            className="text-muted-foreground"
+          >
+            <LockKeyhole size={14} aria-hidden="true" />
+            {t("extensions.connector_sign_in_with", { name: preset.displayName })}
+            <span className="sr-only">. {lockedReason}</span>
+          </Button>
+        </PublicPart>
       )
     : (
-      <Button disabled={busy || (preset.authType === "apikey" && !hasApiKey)} onClick={() => void submit()}>
-        {busy ? <Loader2 size={14} className="animate-spin" /> : null}
-        {signsIn ? t("extensions.connector_sign_in_with", { name: preset.displayName }) : t("extensions.connector_add")}
-      </Button>
+      <PublicPart path="library.setup.submit" value={{ method: preset.authType, disabled: submitDisabled }}>
+        <Button type="button" disabled={submitDisabled} onClick={() => void submit()}>
+          {busy ? <Loader2 size={14} className="animate-spin" /> : null}
+          {signsIn ? t("extensions.connector_sign_in_with", { name: preset.displayName }) : t("extensions.connector_add")}
+        </Button>
+      </PublicPart>
     );
 
   return (
@@ -327,7 +399,11 @@ export function LibraryConnectorSetupPage(props: {
       footerNote={needsOrganizationApp ? undefined : t("extensions.add_page_just_me_note")}
       actions={(
         <>
-          <Button variant="outline" disabled={busy} onClick={props.guided ? props.onCatalog : props.onBack}>{props.guided ? t("extensions.connector_go_back") : t("common.cancel")}</Button>
+          <PublicPart path="library.setup.cancel" value={{ label: props.guided ? t("extensions.connector_go_back") : t("common.cancel"), disabled: busy }}>
+            {({ label }) => (
+              <Button type="button" variant="outline" disabled={busy} onClick={props.guided ? props.onCatalog : props.onBack}>{label}</Button>
+            )}
+          </PublicPart>
           {primaryAction}
         </>
       )}
@@ -350,39 +426,43 @@ export function LibraryConnectorSetupPage(props: {
           </ul>
         </section>
       ) : null}
-      <div
-        data-testid="library-connector-note"
-        data-state={needsOrganizationApp ? (lockedForMember ? "locked" : "needs-setup") : undefined}
-        className="flex flex-col gap-3 rounded-lg bg-dls-hover px-3.5 py-3"
-      >
-        {needsOrganizationApp ? (
-          <div className="flex items-start gap-2 text-[13px]">
-            {lockedForMember
-              ? <LockKeyhole size={15} aria-hidden="true" className="mt-0.5 shrink-0 text-dls-secondary" />
-              : <Info size={15} aria-hidden="true" className="mt-0.5 shrink-0 text-dls-secondary" />}
-            <div className="flex min-w-0 flex-col gap-0.5">
-              <p className="font-medium text-dls-text">{t("extensions.connector_org_app_state")}</p>
-              <p className="text-dls-secondary">{note}</p>
-              {props.guided && <p className="mt-1 text-dls-secondary">{t("extensions.connector_setup_time")}</p>}
+      <PublicPart path="library.setup.notice" value={{ locked: lockedForMember, needsSetup: needsOrganizationApp }}>
+        <div
+          data-testid="library-connector-note"
+          data-state={needsOrganizationApp ? (lockedForMember ? "locked" : "needs-setup") : undefined}
+          className="flex flex-col gap-3 rounded-lg bg-dls-hover px-3.5 py-3"
+        >
+          {needsOrganizationApp ? (
+            <div className="flex items-start gap-2 text-[13px]">
+              {lockedForMember
+                ? <LockKeyhole size={15} aria-hidden="true" className="mt-0.5 shrink-0 text-dls-secondary" />
+                : <Info size={15} aria-hidden="true" className="mt-0.5 shrink-0 text-dls-secondary" />}
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <p className="font-medium text-dls-text">{t("extensions.connector_org_app_state")}</p>
+                <p className="text-dls-secondary">{note}</p>
+                {props.guided && <p className="mt-1 text-dls-secondary">{t("extensions.connector_setup_time")}</p>}
+              </div>
             </div>
-          </div>
-        ) : (
-          <p className="flex items-start gap-2 text-[13px] text-dls-secondary">
-            <Info size={15} className="mt-0.5 shrink-0" />
-            <span>{note}</span>
-          </p>
-        )}
-        {preset.authType === "apikey" ? (
-          <SecretTextInput
-            id="library-connector-api-key"
-            label={t("extensions.add_mcp_api_key_label")}
-            disabled={busy}
-            handleRef={apiKeyField}
-            onValueChange={setHasApiKey}
-            className={librarySecretFieldClass}
-          />
-        ) : null}
-      </div>
+          ) : (
+            <p className="flex items-start gap-2 text-[13px] text-dls-secondary">
+              <Info size={15} className="mt-0.5 shrink-0" />
+              <span>{note}</span>
+            </p>
+          )}
+          {preset.authType === "apikey" ? (
+            <PublicPart path="library.setup.secret" value={{ disabled: busy }}>
+              <SecretTextInput
+                id="library-connector-api-key"
+                label={t("extensions.add_mcp_api_key_label")}
+                disabled={busy}
+                handleRef={apiKeyField}
+                onValueChange={setHasApiKey}
+                className={librarySecretFieldClass}
+              />
+            </PublicPart>
+          ) : null}
+        </div>
+      </PublicPart>
       {error ? <p role="alert" className="text-[13px] text-red-11">{error}</p> : null}
     </LibraryPage>
   );

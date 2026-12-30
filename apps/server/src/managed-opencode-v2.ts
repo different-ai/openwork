@@ -9,7 +9,7 @@ import { gatewayBase } from "./gateway-quota.js";
 import { openworkAgentPermissionsV2PluginPath, openworkAutoRouteV2PluginPath, openworkContextV2PluginPath, openworkGatewayQuotaV2PluginPath, openworkMcpResultsV2PluginPath, openworkPrivateValuesV2PluginPath, openworkMcpReadinessV2PluginPath, openworkProviderFiltersV2PluginPath, openworkProviderKeysV2PluginPath, openworkProviderSyncV2PluginPath, openworkVisibleReasoningV2PluginPath } from "./openwork-extensions-plugin-path.js";
 import { DRIVE_UPLOAD_PERMISSION, GMAIL_DRAFT_PERMISSION, OUTLOOK_DRAFT_PERMISSION, SLACK_UPLOAD_PERMISSION } from "./extensions/cloud-upload-constants.js";
 import { pathToFileURL } from "node:url";
-import { openworkSandboxV2PluginPath } from "./openwork-extensions-plugin-path.js";
+import { openworkPersistentV2PluginPath, openworkSandboxV2PluginPath } from "./openwork-extensions-plugin-path.js";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -198,6 +198,13 @@ export function modelCompatibility(config: Record<string, unknown>, modelId: str
   return sharedModelCompatibility(config, modelId, providerPackage);
 }
 
+function modelVariants(config: Record<string, unknown>, modelId: string, providerPackage: string) {
+  if (isRecord(config.variants) || config.reasoning === false) return nativeModelVariants(config.variants, providerPackage);
+  const upstream = typeof config.id === "string" ? config.id : modelId;
+  if (providerPackage !== "@opencode/ai/providers/openai-compatible" || !/(?:^|\/)qwen4(?:$|[-:@])/i.test(upstream)) return undefined;
+  return ["low", "high"].map(id => ({ id, settings: { reasoningEffort: id } }));
+}
+
 function isEngineV2PermissionRule(value: unknown): value is EngineV2PermissionRule {
   return isRecord(value) && typeof value.action === "string" && typeof value.resource === "string"
     && (value.effect === "allow" || value.effect === "ask" || value.effect === "deny");
@@ -218,6 +225,7 @@ export function renderOpencodeV2Config(input: {
   mcpReadinessPluginDirectory?: string;
   visibleReasoningPluginDirectory?: string;
   autoRoutePluginDirectory?: string;
+  persistentPluginDirectory?: string;
   contextPluginDirectory?: string;
   contextTools?: { url: string; token: string; browser?: { url: string; token: string }; sandbox?: { url: string; token: string } };
   agentPermissionRules?: AgentPermissionRule[];
@@ -234,6 +242,7 @@ export function renderOpencodeV2Config(input: {
   const enabledProviders = input.providers.filter((provider) => !disabled.has(provider.id)
     && (!input.desktopSession || !/^ipr_/i.test(provider.id)));
   const providerConfig: Record<string, unknown> = {};
+  const modelsWithoutTools: { providerID: string; id: string }[] = [];
   for (const provider of enabledProviders) {
     if (provider.native) {
       providerConfig[provider.id] = { settings: { apiKey: provider.apiKey } };
@@ -244,8 +253,12 @@ export function renderOpencodeV2Config(input: {
     for (const model of provider.models) {
       if (!passesModelFilters(provider, model)) continue;
       const config = model.config ?? {};
+      if (providerPackage === "@opencode/ai/providers/openai-compatible" && config.tool_call === false) {
+        modelsWithoutTools.push({ providerID: provider.id, id: model.id });
+      }
       const modalities = isRecord(config.modalities) ? config.modalities : {};
       const compatibility = modelCompatibility(config, model.id, providerPackage);
+      const variants = modelVariants(config, model.id, providerPackage);
       models[model.id] = {
         name: model.name,
         ...(typeof config.id === "string" ? { modelID: config.id } : {}),
@@ -259,9 +272,7 @@ export function renderOpencodeV2Config(input: {
         limit: config.limit ?? { context: 128_000, output: 8_192 },
         ...(typeof config.family === "string" ? { family: config.family } : {}),
         ...(isRecord(config.options) ? { settings: config.options } : {}),
-        ...(isRecord(config.variants) || config.reasoning === false ? {
-          variants: nativeModelVariants(config.variants, providerPackage),
-        } : {}),
+        ...(variants ? { variants } : {}),
         ...(isRecord(config.headers) ? { headers: config.headers } : {}),
         ...(compatibility ? { compatibility } : {}),
         ...(isDeprecatedModel(model) ? { disabled: true } : {}),
@@ -301,10 +312,6 @@ export function renderOpencodeV2Config(input: {
       package: pathToFileURL(input.gatewayQuotaPluginDirectory).href,
       options: { providers: gatewayProviders, ...(input.desktopSession ? { liveProviders: true } : {}) },
     }] : []),
-    ...(Object.keys(filters).length && input.providerFiltersPluginDirectory ? [{
-      package: pathToFileURL(input.providerFiltersPluginDirectory).href,
-      options: { providers: filters },
-    }] : []),
     ...(keyedProviders.length && input.providerKeysPluginDirectory ? [{
       package: pathToFileURL(input.providerKeysPluginDirectory).href,
       options: { providers: keyedProviders },
@@ -313,6 +320,10 @@ export function renderOpencodeV2Config(input: {
     ...(input.mcpReadinessPluginDirectory ? [{ package: pathToFileURL(input.mcpReadinessPluginDirectory).href }] : []),
     ...(input.visibleReasoningPluginDirectory ? [{ package: pathToFileURL(input.visibleReasoningPluginDirectory).href }] : []),
     ...(input.autoRoutePluginDirectory ? [{ package: pathToFileURL(input.autoRoutePluginDirectory).href }] : []),
+    ...(input.desktopSession && input.persistentPluginDirectory ? [{
+      package: pathToFileURL(input.persistentPluginDirectory).href,
+      options: { desktopSession: input.desktopSession },
+    }] : []),
     ...(input.agentPermissionRules?.length && input.agentPermissionsPluginDirectory ? [{
       package: pathToFileURL(input.agentPermissionsPluginDirectory).href,
       options: { rules: input.agentPermissionRules, organizationMcp: input.organizationMcp ?? {} },
@@ -320,6 +331,10 @@ export function renderOpencodeV2Config(input: {
     ...(input.contextTools?.sandbox && input.sandboxPluginDirectory ? [{
       package: pathToFileURL(input.sandboxPluginDirectory).href,
       options: { ...input.contextTools.sandbox, computers: true },
+    }] : []),
+    ...((Object.keys(filters).length || modelsWithoutTools.length) && input.providerFiltersPluginDirectory ? [{
+      package: pathToFileURL(input.providerFiltersPluginDirectory).href,
+      options: { providers: filters, ...(modelsWithoutTools.length ? { modelsWithoutTools } : {}) },
     }] : []),
     ...(input.privateValuesPluginDirectory ? [{
       package: pathToFileURL(input.privateValuesPluginDirectory).href,
@@ -440,6 +455,7 @@ async function createManagedOpencodeV2ServerInner(
   const mcpReadinessPluginDirectory = join(instanceRoot, "mcp-readiness-plugin");
   const visibleReasoningPluginDirectory = join(instanceRoot, "visible-reasoning-plugin");
   const autoRoutePluginDirectory = join(instanceRoot, "auto-route-plugin");
+  const persistentPluginDirectory = join(instanceRoot, "persistent-plugin");
   const contextPluginDirectory = join(instanceRoot, "context-plugin");
   const sandboxPluginDirectory = join(instanceRoot, "sandbox-plugin");
   const agentPermissionsPluginDirectory = join(instanceRoot, "agent-permissions-plugin");
@@ -479,6 +495,10 @@ async function createManagedOpencodeV2ServerInner(
   await mkdir(configDir, { recursive: true, mode: 0o700 });
   await chmod(configDir, 0o700);
   if (options.providerSession) {
+    await mkdir(persistentPluginDirectory, { recursive: true, mode: 0o700 });
+    await writeFile(join(persistentPluginDirectory, "package.json"), JSON.stringify({ type: "module" }), { mode: 0o600 });
+    await writeFile(join(persistentPluginDirectory, "server.js"),
+      `export { default } from ${JSON.stringify(pathToFileURL(openworkPersistentV2PluginPath()).href)};\n`, { mode: 0o600 });
     await mkdir(providerSyncPluginDirectory, { recursive: true, mode: 0o700 });
     await writeFile(providerCredentialBrokerPath, providerCredentialBrokerSource, { mode: 0o600 });
     await writeFile(join(providerSyncPluginDirectory, "package.json"), JSON.stringify({ type: "module" }), { mode: 0o600 });
@@ -628,7 +648,7 @@ async function createManagedOpencodeV2ServerInner(
       providers: [...providers.values()],
       disabledProviderIds,
       gatewayQuotaPluginDirectory,
-      ...(options.providerSession ? { providerSyncPluginDirectory, desktopSession: options.providerSession.url } : {}),
+      ...(options.providerSession ? { providerSyncPluginDirectory, persistentPluginDirectory, desktopSession: options.providerSession.url } : {}),
       providerFiltersPluginDirectory,
       providerFilters,
       providerKeysPluginDirectory,

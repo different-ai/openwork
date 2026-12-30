@@ -33,6 +33,9 @@ export function useNativeDictation(options: {
   startNative?: (signal: AbortSignal) => Promise<NativeDictationResult>
   recognition?: BrowserSpeechConstructor
   recognitionTitle?: string
+  providerKey?: string
+  onActivity?: (active: boolean) => void
+  finalizationTimeoutMs?: number
   local?: boolean
 }) {
   const [platform, setPlatform] = useState<DictationPlatform>("unsupported")
@@ -51,11 +54,15 @@ export function useNativeDictation(options: {
   const publishedDrafts = useRef(new Set<string>())
   const acknowledgedDraft = useRef<string | null>(null)
   const takeScope = useRef<string | undefined>(undefined)
+  const durationLimit = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   function clearOwner() {
+    clearTimeout(durationLimit.current)
+    durationLimit.current = undefined
     ownerRef.current = null
     setHoldActive(false)
   }
   function updateState(next: "starting" | "listening" | "stopping" | "idle") {
+    if ((stateRef.current === "idle") !== (next === "idle")) currentOptions.current.onActivity?.(next !== "idle")
     stateRef.current = next
     setState(next)
   }
@@ -66,6 +73,11 @@ export function useNativeDictation(options: {
   }
   const currentOptions = useRef(options)
   currentOptions.current = options
+  const mounted = useRef(false)
+  function currentControl() {
+    const current = currentOptions.current
+    return mounted.current && current.enabled && current.scope === options.scope && current.providerKey === options.providerKey
+  }
   const Constructor = options.recognition ?? browserSpeechConstructor()
   const managedAvailable = Boolean(Constructor)
   const nativeCapable = Boolean(options.startNative && (platform === "macos" || platform === "windows"))
@@ -73,17 +85,20 @@ export function useNativeDictation(options: {
   const available = native || managedAvailable
   useEffect(() => { setPlatform(dictationPlatform(navigator.userAgent, navigator.maxTouchPoints)) }, [])
   useEffect(() => {
+    mounted.current = true
     clearOwner()
     updateState("idle"); setNativeMode(false); setError(null); meter.reset(); setInstallingModel(false); setModelDownloadProgress(null)
     return () => {
+      mounted.current = false
       generation.current++
       resetTakeDraft()
       clearOwner()
+      if (stateRef.current !== "idle") options.onActivity?.(false)
       stateRef.current = "idle"
       request.current?.abort(); request.current = null
       session.current?.cancel(); session.current = null
     }
-  }, [options.enabled, options.scope])
+  }, [options.enabled, options.scope, options.providerKey])
   function commit() {
     generation.current++
     resetTakeDraft()
@@ -113,9 +128,9 @@ export function useNativeDictation(options: {
   }
   async function finish() {
     const id = generation.current
-    const scope = currentOptions.current.scope
+    const { scope, providerKey } = currentOptions.current
     const text = await session.current?.finish()
-    return id === generation.current && scope === currentOptions.current.scope && currentOptions.current.enabled
+    return id === generation.current && scope === currentOptions.current.scope && providerKey === currentOptions.current.providerKey && currentOptions.current.enabled
       ? text ?? null : null
   }
   useEffect(() => {
@@ -130,7 +145,17 @@ export function useNativeDictation(options: {
     document.addEventListener("visibilitychange", hidden)
     return () => document.removeEventListener("visibilitychange", hidden)
   }, [])
-  function startManaged(Speech: BrowserSpeechConstructor, opts: typeof options, allowFallback: boolean) {
+  function startManaged(take: DictationTakeOwner, maxSeconds?: number) {
+    const opts = currentOptions.current
+    const Speech = opts.recognition ?? browserSpeechConstructor()
+    if (!Speech) return false
+    if (maxSeconds !== undefined && (!Number.isInteger(maxSeconds) || maxSeconds < 1 || maxSeconds > 30)) return false
+    let recognition
+    try { recognition = new Speech() }
+    catch { setError("Couldn’t start dictation. Check microphone access."); return false }
+    ownerRef.current = take
+    setHoldActive(take.kind === "hold")
+    setNativeMode(false)
     opts.focusInput()
     setError(null)
     meter.reset()
@@ -139,16 +164,17 @@ export function useNativeDictation(options: {
     const id = ++generation.current
     const scope = opts.scope
     const ownsTake = () => id === generation.current && scope === currentOptions.current.scope && currentOptions.current.enabled
+      && opts.providerKey === currentOptions.current.providerKey
     publishedDrafts.current.clear()
     acknowledgedDraft.current = opts.text
     takeScope.current = scope
-    const fallback = allowFallback && Boolean(opts.recognition) && nativeCapable && !opts.local
+    const fallback = maxSeconds === undefined && take.kind === "toggle" && Boolean(opts.recognition) && nativeCapable && !opts.local
     let listened = false
     let failed: string | null = null
     const owner = createBrowserDictation({
-      recognition: new Speech(), text: opts.text, selection: opts.selection(),
+      recognition, text: opts.text, selection: opts.selection(),
       language: opts.recognition ? navigator.language || "en-US" : document.documentElement.lang || navigator.language || "en-US",
-      finalizationTimeoutMs: opts.local ? 6000 : undefined,
+      finalizationTimeoutMs: opts.finalizationTimeoutMs ?? (opts.local ? 6000 : undefined),
       resultFrames: opts.local && typeof window.requestAnimationFrame === "function"
         && !window.matchMedia("(prefers-reduced-motion: reduce)").matches ? {
           request: callback => window.requestAnimationFrame(callback),
@@ -168,6 +194,11 @@ export function useNativeDictation(options: {
       },
       onState: next => {
         if (!ownsTake()) return
+        if (next === "listening" && !listened && maxSeconds) {
+          durationLimit.current = setTimeout(() => {
+            if (ownsTake() && stateRef.current === "listening") session.current?.stop()
+          }, maxSeconds * 1000)
+        }
         if (next === "listening") listened = true
         updateState(next)
         if (next !== "starting") setInstallingModel(false)
@@ -186,22 +217,18 @@ export function useNativeDictation(options: {
       onError: (message, code) => {
         if (!ownsTake()) return
         if (fallback && !listened) failed = message
-        else setError(opts.local && !listened && code !== "model-unavailable"
+        else setError(opts.local && !opts.providerKey && !listened && code !== "model-unavailable"
           ? "Local dictation couldn’t start. Check microphone and Speech Recognition permissions and your system language."
           : message)
       },
     })
     session.current = owner
     owner.start()
-  }
-  function startHold(holdId: number): boolean {
-    const opts = currentOptions.current
-    const Speech = opts.recognition ?? browserSpeechConstructor()
-    if (!opts.enabled || !Speech || session.current || request.current || stateRef.current !== "idle") return false
-    ownerRef.current = { kind: "hold", holdId }
-    setHoldActive(true)
-    startManaged(Speech, opts, false)
     return session.current !== null
+  }
+  function startHold(holdId: number, maxSeconds?: number): boolean {
+    if (!currentControl() || session.current || request.current || stateRef.current !== "idle") return false
+    return startManaged({ kind: "hold", holdId }, maxSeconds)
   }
   function endHold(holdId: number) {
     if (ownerRef.current?.kind !== "hold" || ownerRef.current.holdId !== holdId) return
@@ -214,8 +241,8 @@ export function useNativeDictation(options: {
     clearOwner()
     cancel()
   }
-  async function toggle() {
-    if (!options.enabled || request.current || stateRef.current === "starting" || stateRef.current === "stopping") return
+  async function toggle(maxSeconds?: number) {
+    if (!currentControl() || request.current || stateRef.current === "starting" || stateRef.current === "stopping") return
     if (session.current) {
       if (stateRef.current === "listening") {
         clearOwner()
@@ -223,7 +250,8 @@ export function useNativeDictation(options: {
       }
       return
     }
-    if (native) {
+    if (state !== "idle") return
+    if (native && maxSeconds === undefined) {
       options.focusInput()
       setError(null)
       meter.reset()
@@ -233,11 +261,7 @@ export function useNativeDictation(options: {
       setHoldActive(false)
       return launchNative()
     }
-    const Speech = options.recognition ?? browserSpeechConstructor()
-    if (!Speech) return
-    ownerRef.current = { kind: "toggle" }
-    setHoldActive(false)
-    startManaged(Speech, options, true)
+    startManaged({ kind: "toggle" }, maxSeconds)
   }
   async function launchNative(reason?: string) {
     const start = currentOptions.current.startNative
@@ -265,10 +289,10 @@ export function useNativeDictation(options: {
       if (session.current && text !== session.current.text()) cancel()
       currentOptions.current.onText(text)
     },
-    title: error ?? (native ? "Dictate message with system dictation" : options.recognition
-      ? state === "listening" ? "Stop dictation" : options.recognitionTitle ?? "Dictate message"
-      : available
-      ? state === "listening" ? "Stop dictation" : "Dictate message · Your browser handles speech recognition"
+    title: error ?? (state === "listening" ? "Stop dictation"
+      : native ? "Dictate message with system dictation"
+      : options.recognition ? options.recognitionTitle ?? "Dictate message"
+      : available ? "Dictate message · Your browser handles speech recognition"
       : platform === "windows" ? "Use Windows + H to dictate" : platform === "macos" ? "Use your keyboard’s Dictation shortcut" : "Speech recognition isn’t available in this browser"),
   }
 }

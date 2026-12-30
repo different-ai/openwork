@@ -7,6 +7,7 @@ import type { McpUiStyles, McpUiStyleVariableKey } from "@modelcontextprotocol/e
 import { JSONRPCMessageSchema, type JSONRPCMessage, type CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js"
 
+import { PublicPart } from "@openwork/ui/modules"
 import { connectionActionAppResourceUri, legacyConnectionActionAppResourceUri } from "@openwork/types/connection-action-app"
 import { parseMcpAppResourceUri } from "@openwork/types/mcp-app"
 import { appToolResultConnectionToolName, connectionCardFromMcpToolResult, isConnectionDiscoveryTool } from "@/components/tools/error-attribution"
@@ -332,24 +333,34 @@ function isRetiredFirstPartyConfirmation(toolName: string, result: PreservedMcpA
 
 const CHAT_MCP_APP_UNAVAILABLE_NOTICE = "Interactive view unavailable. The normal tool result is still available."
 
-export function McpAppDiagnosticNotice({ error, notice, onRetry, engine }: { error: McpAppDiagnostic; notice: string; onRetry?: () => void; engine?: "v1" | "v2" }) {
+type Recovery = { onRetry?: () => void; resolveView?: never } | { resolveView: () => void; onRetry?: never }
+export function McpAppDiagnosticNotice({ error, notice, onRetry, resolveView, engine }: {
+  error: McpAppDiagnostic; notice: string; engine?: "v1" | "v2"
+} & Recovery) {
   const compact = engine === "v2" && (error.causeCode === "server_unavailable" || error.causeCode === "mcp_unreachable")
   const [detailsCopied, setDetailsCopied] = useState(false)
   const details = formatMcpAppDiagnostic(error)
+  const label = compact ? "Retry view" : t("common.retry")
+  const actionClass = compact ? "px-0" : "mt-1 px-0"
+  const resolve = error.stage === "resource-resolution" ? resolveView : undefined
+  const action = resolve ?? onRetry
+  const retry = action ? (
+    <PublicPart path="tools.view.retry" active={Boolean(resolve)} value={{ label, invoke: action }}>
+      {({ label, invoke }) => <Button type="button" variant="link" size="xs" className={actionClass} onClick={invoke}>{label}</Button>}
+    </PublicPart>
+  ) : null
   return (
     <div className="mt-2 text-xs text-muted-foreground" role="status">
       {compact ? (
         <div className="flex items-center gap-2">
           <p>View unavailable</p>
-          {onRetry ? <Button type="button" variant="link" size="xs" className="px-0" onClick={onRetry}>Retry view</Button> : null}
+          {retry}
         </div>
       ) : <p>{notice} {error.message}</p>}
       {!compact && (error.causeCode === "server_unavailable" || error.causeCode === "mcp_unreachable") ? (
         <p className="mt-1">The connection was not ready. Retry, or check the connection under Settings &gt; Library.</p>
       ) : null}
-      {!compact && onRetry ? (
-        <Button type="button" variant="link" size="xs" className="mt-1 px-0" onClick={onRetry}>{t("common.retry")}</Button>
-      ) : null}
+      {compact ? null : retry}
       <details className="mt-1">
         <summary className="cursor-pointer select-none">Technical details{compact ? null : ` (${error.code})`}</summary>
         <p className="mt-1">Copy these details when reporting the rendering problem.</p>
@@ -1130,7 +1141,7 @@ function EmbeddedMcpAppFrame({ part, origin: surfaceOrigin, onReady }: { part: D
   }
   if (!result) return null
   if (!origin) return <p role="status">This artifact is missing its conversation origin. Reopen the conversation to use it.</p>
-  if (error) return <McpAppDiagnosticNotice error={error} notice={CHAT_MCP_APP_UNAVAILABLE_NOTICE} onRetry={() => setResolveToken((token) => token + 1)} engine={origin.engine} />
+  if (error) return <McpAppDiagnosticNotice error={error} notice={CHAT_MCP_APP_UNAVAILABLE_NOTICE} resolveView={() => setResolveToken((token) => token + 1)} engine={origin.engine} />
   if (!app || resolvedFor.current !== resolution) return launch && resolvedFor.current !== resolution
     ? <McpAppLoading /> : null
   if (!app.html.trim()) return null
