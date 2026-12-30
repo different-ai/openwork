@@ -243,10 +243,10 @@ export function createTaskTurnTracker(input: {
     recover,
     hasOpen(scope: string) { return byScope.has(scope); },
     hasMessage(scope: string, messageId: string) { return byScope.get(scope)?.has(messageId) ?? false; },
-    start(scope: string, messageId: string, origin: TaskTurnOrigin, model: TaskTurnModel | undefined, submission: TaskTurnProperties) {
+    start(scope: string, messageId: string, origin: TaskTurnOrigin, model: TaskTurnModel | undefined, submission: TaskTurnProperties, startedAt = now()) {
       recover();
       const turnId = uuid();
-      const marker = { turn_id: turnId, origin, startedAt: now(), provider_id: analyticsModelId(model?.providerId),
+      const marker = { turn_id: turnId, origin, startedAt, provider_id: analyticsModelId(model?.providerId),
         model_id: analyticsModelId(model?.modelId), is_first_run_on_install: input.quality.isFirstRun() };
       let session = byScope.get(scope);
       if (!session) byScope.set(scope, session = new Map());
@@ -256,7 +256,7 @@ export function createTaskTurnTracker(input: {
         ownOutput: { visible: false, text: false }, assistantIds: new Set() };
       turns.set(turnId, turn);
       session.set(messageId, turn);
-      input.quality.start(turnId);
+      input.quality.start(turnId, undefined, startedAt);
       input.capture("task_message_sent", { ...submission, ...properties(marker) });
       if (input.persistEnabled()) persisted.set(turnId, marker);
       persist();

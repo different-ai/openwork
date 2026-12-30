@@ -65,10 +65,10 @@ export function createRunQualityTracker(storage: () => CompletionStorage | undef
       else stopping.delete(sessionId);
     },
     model: (sessionId: string) => runs.get(sessionId)?.model,
-    start(sessionId: string, model?: { providerID: string; modelID: string } | null) {
+    start(sessionId: string, model?: { providerID: string; modelID: string } | null, startedAt = now()) {
       if (sessionId.trim()) runs.set(sessionId, {
         model: model ? { providerId: model.providerID, modelId: model.modelID } : undefined,
-        startedAt: now(), firstOutputAt: null, toolIds: new Set(), toolResults: new Map(), permissionIds: new Set(),
+        startedAt, firstOutputAt: null, toolIds: new Set(), toolResults: new Map(), permissionIds: new Set(),
       });
     },
     output(sessionId: string) {
