@@ -89,13 +89,13 @@ async function fixture(t, catalog) {
     for await (const line of lines) {
       const listener = JSON.parse(line)
       if (listener.event !== "listen" || listener.socket !== "http") continue
-      return async (path, body, member = false) => {
+      return async (path, body, member = false, method = body === undefined ? "GET" : "POST") => {
         const response = await fetch(`http://127.0.0.1:${listener.port}${path}`, {
           headers: { authorization: `Bearer ${cellToken}`, "x-openwork-chat-owner": owner, "content-type": "application/json",
             ...(member ? { "x-openwork-chat-surface": "member" } : {}) },
-          ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }), signal: AbortSignal.timeout(15_000),
+          method, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000),
         })
-        return { status: response.status, body: await response.json() }
+        return { status: response.status, body: response.status === 204 ? null : await response.json() }
       }
     }
     throw new Error("No workerd listener")
@@ -176,4 +176,40 @@ test("healthy catalog lists both models and uses its configured default for crea
   assert.deepEqual(await modelIds(request), [model.id, secondModel.id])
   assert.equal(ok(await request("/api/model/default")).data.id, secondModel.id)
   assert.equal(ok(await request("/api/session", session)).data.model.id, secondModel.id)
+})
+
+test("side chats survive a restart and promotion without copying parent context or accepting arbitrary metadata", options, async t => {
+  const { boot } = await fixture(t, () => [200, { modelId: model.id, models: [model] }])
+  let request = await boot()
+  const parent = `/api/session/${session.id}`
+  ok(await request("/api/session", { ...session, metadata: { privateNote: "only on parent" } }))
+  const link = { kind: "side", parentID: session.id }
+  const created = ok(await request(parent + "/side-chat", { title: "Questions", owned: true }, true)).data
+  assert.notEqual(created.id, session.id)
+  assert.equal(created.parentID, undefined)
+  assert.equal(created.title, "Questions")
+  assert.deepEqual(created.metadata, { openworkSessionLink: { ...link, owned: true } })
+  const path = `/api/session/${created.id}`
+  request = await boot()
+  const listed = ok(await request("/api/session", undefined, true)).data
+  assert.deepEqual(listed.find(chat => chat.id === created.id).metadata.openworkSessionLink, { ...link, owned: true })
+  const nested = ok(await request(path + "/side-chat", {}, true)).data
+  assert.deepEqual(nested.metadata.openworkSessionLink, { kind: "side", parentID: created.id })
+  assert.equal((await request(`/api/session/${nested.id}/side-chat`, {}, true)).status, 409)
+  const change = body => request(path + "/side-chat", body, true, "PATCH")
+  assert.equal((await change({ parentID: "ses_bad", owned: true })).status, 409)
+  assert.equal((await change({ parentID: session.id, owned: false, metadata: {} })).status, 400)
+  for (const owned of [false, true]) {
+    assert.equal((await change({ parentID: session.id, owned })).status, 204)
+    const saved = ok(await request(path, undefined, true)).data
+    assert.deepEqual(saved.metadata.openworkSessionLink, owned ? { ...link, owned } : link)
+  }
+  assert.equal((await request(path, { metadata: {} }, true, "PATCH")).status, 400)
+  assert.equal((await request(parent + "/side-chat", { parentID: "ses_other" }, true)).status, 400)
+  assert.equal((await request(parent + "/side-chat", {}, false)).status, 404)
+  assert.equal((await request(parent + "/side-chat", { metadata: {} }, true)).status, 400)
+  assert.equal((await request("/api/session/ses_missing/side-chat", {}, true)).status, 404)
+  assert.equal((await request(parent + "/side-chat", { owned: "yes" }, true)).status, 400)
+  assert.equal((await request(parent, { archived: true }, true, "PATCH")).status, 204)
+  assert.equal((await request(parent + "/side-chat", {}, true)).status, 409)
 })

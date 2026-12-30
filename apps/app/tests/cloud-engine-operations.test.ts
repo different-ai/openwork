@@ -491,3 +491,45 @@ test("V2 Cloud forwards only the selected Persistent variant to the authenticate
   expect(remoteSessionAction).toHaveBeenCalledTimes(1);
   expect(engineRequests).toHaveLength(2);
 });
+
+test("a linked Cloud chat keeps its parent when promoted and restored, without writing arbitrary metadata", async () => {
+  const parentID = "ses_parent";
+  const route = CLOUD_ENGINE_PATH + "/api/session/";
+  let link = { kind: "side", parentID, owned: true as boolean | undefined };
+  const side = () => Response.json({ data: { id: "ses_side", title: "Notes", metadata: { openworkSessionLink: link, other: "keep" } } });
+  const { client, engineRequests, createCloudChat } = cloud(async request => {
+    const path = new URL(request.url).pathname;
+    if (request.method === "POST" && path === route + parentID + "/side-chat") {
+      expect(await request.json()).toEqual({ title: "Notes", owned: true });
+      return side();
+    }
+    if (request.method === "PATCH" && path === route + "ses_side/side-chat") {
+      const body = await request.json();
+      expect(body).toEqual({ parentID, owned: !link.owned });
+      link = { ...link, owned: body.owned || undefined };
+      return side();
+    }
+    if (request.method === "GET" && path === route + "ses_side") return side();
+    return new Response(null, { status: 404 });
+  });
+  const created = await client.session.create({ title: "Notes", link: { kind: "side", parentID, owned: true } });
+  expect(created.data).toMatchObject({ id: "ses_side", openworkSessionLink: { kind: "side", parentID, owned: true } });
+  await client.clearSessionSideChatOwnership("ses_side", parentID);
+  expect(link.owned).toBeUndefined();
+  await client.restoreSessionSideChatOwnership("ses_side", parentID);
+  expect(link.owned).toBe(true);
+  expect(engineRequests.filter(path => path.startsWith("PATCH"))).toHaveLength(2);
+  expect(createCloudChat).not.toHaveBeenCalled();
+});
+
+test("Cloud never substitutes an unrelated chat or accepts a mismatched link", async () => {
+  const { client, createCloudChat, engineRequests } = cloud(() => Response.json({ data: { id: "ses_other", title: "Wrong" } }));
+  for (const link of [{ kind: "sub", parentID: "ses_parent" }, { kind: "side", parentID: "../bad" }] as const) {
+    expect((await client.session.create({ link })).error).toBeDefined();
+  }
+  expect(engineRequests).toEqual([]);
+  const result = await client.session.create({ link: { kind: "side", parentID: "ses_parent" } });
+  expect(result.error).toBeDefined();
+  expect(engineRequests).toHaveLength(1);
+  expect(createCloudChat).not.toHaveBeenCalled();
+});

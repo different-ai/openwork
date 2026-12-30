@@ -2540,6 +2540,7 @@ export type V2ExternalPromptInput = {
 };
 
 export type V2ExternalEngineOperations = {
+  sideChats?: boolean;
   durableInbox?: boolean;
   archivedSessions?: "separate";
   create?: (input: V2ExternalCreateInput) => Promise<V2ExternalSession>;
@@ -3075,7 +3076,9 @@ export function createClientV2(
     const oldLink = readRecord(metadata, SESSION_LINK_METADATA_KEY) ?? {};
     const { owned: _owned, ...standaloneLink } = oldLink;
     const nextLink = owned ? { ...standaloneLink, kind: "side", parentID: parentId, owned: true } : standaloneLink;
-    const saved = await request("PATCH", path, { metadata: { ...metadata, [SESSION_LINK_METADATA_KEY]: nextLink } });
+    const saved = externalOperations?.sideChats
+      ? await request("PATCH", `${path}/side-chat`, { parentID: parentId, owned })
+      : await request("PATCH", path, { metadata: { ...metadata, [SESSION_LINK_METADATA_KEY]: nextLink } });
     const verifiedLink = saved.response.ok ? readSessionLink((await readMetadata())[SESSION_LINK_METADATA_KEY]) : undefined;
     if (verifiedLink?.kind !== "side" || verifiedLink.parentID !== parentId || Boolean(verifiedLink.owned) !== owned) {
       throw new Error(owned ? "Could not restore side chat ownership." : "Could not sync side chat promotion.");
@@ -3093,8 +3096,25 @@ export function createClientV2(
     const modelID = parameters.model?.id ?? parameters.model?.modelID;
     if (externalOperations) {
       if (!externalOperations.create) return unsupportedResult(baseUrl, "session.create");
-      if (parameters.link) return unsupportedResult(baseUrl, "session.create.link", "Linked chats aren’t available here. Start a new chat instead.");
+      const link = parameters.link;
+      if (link && (!externalOperations.sideChats || link.kind !== "side" || !cloudChatSessionIdSchema.safeParse(link.parentID).success)) {
+        return unsupportedResult(baseUrl, "session.create.link", "Linked chats aren’t available here. Start a new chat instead.");
+      }
       try {
+        if (link) {
+          const result = await request("POST", `/api/session/${link.parentID}/side-chat`, {
+            ...(parameters.title?.trim() ? { title: parameters.title.trim() } : {}),
+            owned: link.owned === true,
+          }, options?.signal);
+          if (!result.response.ok) return failedResult(result);
+          const created = mapV2Session(result.payload, directory, undefined, false, true);
+          const saved = created && readSessionLink(Reflect.get(created, SESSION_LINK_METADATA_KEY));
+          if (!created || !cloudChatSessionIdSchema.safeParse(created.id).success || created.id === link.parentID ||
+            saved?.kind !== "side" || saved.parentID !== link.parentID || Boolean(saved.owned) !== Boolean(link.owned)) {
+            throw new Error("Could not confirm the side chat. Refresh your chats and try again.");
+          }
+          return successfulResult(result, created);
+        }
         const created = mapV2Session(await externalOperations.create({
           ...(parameters.title === undefined ? {} : { title: parameters.title }),
           ...(parameters.model && modelID ? { model: { providerID: parameters.model.providerID, modelID } } : {}),
