@@ -20,7 +20,7 @@ import { connectionCardPayloadFromChatToolResult } from "@/components/tools/erro
 
 export type AppReference = { appId: string; revisionId?: string; receiptId?: string };
 
-export function AppArtifact({ appId, revisionId, receiptId, onClose, onAsk, fallbackEndpoints }: AppReference & { fallbackEndpoints?: DashboardLaunchEndpoint[]; onClose?: () => void; onAsk?: (prompt: string) => Promise<void> }) {
+export function AppArtifact({ appId, revisionId, receiptId, onClose, onAsk, fallbackEndpoints, detached }: AppReference & { detached?: boolean; fallbackEndpoints?: DashboardLaunchEndpoint[]; onClose?: () => void; onAsk?: (prompt: string) => Promise<void> }) {
   const { client, orgId, scope, canManage } = useAppsClient();
   const navigate = useNavigate();
   const { timeZone, now } = useViewerDay();
@@ -129,7 +129,10 @@ export function AppArtifact({ appId, revisionId, receiptId, onClose, onAsk, fall
       </DialogContent>
     </Dialog>
   </section>;
-  return <ArtifactWindow title={app.view.title} artifactKey={JSON.stringify([appId, revisionId, receiptId])}>
+  if (detached) return renderPreview(null, true);
+  return <ArtifactWindow title={app.view.title} artifactKey={JSON.stringify([appId, revisionId, receiptId])}
+    detached={close => <AppArtifact detached appId={appId} revisionId={revisionId} receiptId={receiptId}
+      fallbackEndpoints={fallbackEndpoints} onAsk={onAsk} onClose={close} />}>
     {renderPreview}
   </ArtifactWindow>;
 }

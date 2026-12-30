@@ -1,5 +1,31 @@
 [
   {
+    "file": "apps/app/src/react-app/shell/artifact-window.tsx",
+    "owner": "OpenWindows",
+    "control": "createPortal",
+    "reviewer": "Desktop platform",
+    "reason": "The sandbox transport requires the actual authorized popup document as the portal target. The visible frame and return action are separate public parts."
+  },
+  {
+    "file": "apps/app/src/react-app/shell/artifact-window.tsx",
+    "owner": "WindowSource",
+    "control": "createPortal",
+    "reviewer": "Desktop platform",
+    "reason": "The source owns the toolbar DOM target. The open control itself is composed at artifacts.window.open."
+  },
+  {
+    "file": "apps/app/src/react-app/shell/artifact-window.tsx",
+    "owner": "ArtifactWindowHost",
+    "reviewer": "Desktop platform",
+    "reason": "Only the signed-in workspace can retain and withdraw windows when the account, server, workspace or feature grant changes."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/dashboard/artifacts-page.tsx",
+    "owner": "DetachedGalleryArtifact",
+    "reviewer": "Desktop platform",
+    "reason": "The detached view must revalidate the exact catalog item before rendering a tile and withdraw the popup on access loss. Its tile content keeps the normal gallery parts."
+  },
+  {
     "file": "packages/module-host/runtime/guest-page.mjs",
     "owner": "renderGuestPage",
     "reviewer": "Extensions platform",

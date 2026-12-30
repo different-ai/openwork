@@ -1,5 +1,6 @@
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { createContext, use, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useLocation, useNavigate } from "react-router";
 import { AppWindow, LockKeyhole, PanelRight } from "lucide-react";
 import { markFeatureUsed } from "@/app/lib/den";
 import type { ArtifactHostWindow } from "@/components/chat/mcp-app-frame";
@@ -7,9 +8,11 @@ import { Button } from "@/components/ui/button";
 import { PortalContainerContext } from "@/components/ui/portal-container";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { canFloat, openFloatingWindow } from "@/react-app/infra/floating-window";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { useOrgFeatureState } from "../domains/cloud/use-org-feature";
 import { useAppsIdentity } from "../domains/apps/use-apps";
 import { useWorkspaceMaybe } from "./workspace-provider";
+import { artifactWindowStore, type ArtifactEntry } from "./artifact-window-store";
 
 let nextArtifactWindow = 0;
 
@@ -35,104 +38,126 @@ function prepareArtifactWindow(doc: Document): Promise<void> {
   });
 }
 
-export function ArtifactWindow({ title, artifactKey, active = true, controlContainer, children }: {
+type Registry = ReturnType<typeof artifactWindowStore>;
+type Host = { registry: Registry; workspaceId: string; server: string; enabled: boolean; resolved: boolean };
+const Windows = createContext<Host | null>(null);
+
+function OpenWindows({ registry }: { registry: Registry }) {
+  const entries = useSyncExternalStore(registry.subscribe, registry.read);
+  const lifecycle = useCallback((node: HTMLElement | null) => node ? registry.dispose : undefined, [registry]);
+  return <>
+    <span hidden ref={lifecycle} />
+    {entries.map(entry => {
+      const { slot, title } = entry;
+      if (!slot) return null;
+      const close = () => registry.close(entry);
+      const returnToOpenWork = () => {
+        window.focus();
+        entry.returnToSource();
+        close();
+        entry.focusTrigger();
+      };
+      return createPortal(
+        <PortalContainerContext.Provider value={slot}>
+          <PublicPart path="artifacts.window.frame" value={{}}>
+            <section data-testid="artifact-window" aria-label={title} className="flex h-dvh w-dvw flex-col overflow-hidden bg-background text-foreground">
+              <header className="window-titlebar flex shrink-0 items-center justify-between gap-3 border-b border-border px-3 electron:titlebar-drag mac:mac-window-controls-inset">
+                <span className="truncate text-sm font-medium">{title}</span>
+                <PublicPart path="artifacts.window.return" value={{ Icon: PanelRight, label: "Return to OpenWork" }}>
+                  {({ Icon, label }) => <Button variant="ghost" size="sm" className="shrink-0 titlebar-no-drag" onClick={returnToOpenWork}>
+                    <Icon className="size-4" />{label}
+                  </Button>}
+                </PublicPart>
+              </header>
+              <div className="flex min-h-0 flex-1 flex-col overflow-auto">{entry.content(close)}</div>
+            </section>
+          </PublicPart>
+        </PortalContainerContext.Provider>, slot, entry.key);
+    })}
+  </>;
+}
+
+export function ArtifactWindowHost({ children }: { children: ReactNode }) {
+  const isMac = canFloat() && window.__OPENWORK_ELECTRON__?.meta?.platform === "darwin";
+  const { identityVerified, principalId, scope } = useAppsIdentity();
+  const { workspaceId = "", openworkServerClient } = useWorkspaceMaybe() ?? {};
+  const server = openworkServerClient?.baseUrl ?? "";
+  const memberScope = JSON.stringify([scope, principalId]);
+  const eligible = isMac && identityVerified && Boolean(workspaceId && server);
+  const feature = useOrgFeatureState("artifactWindows", { active: eligible, memberScope });
+  const enabled = eligible && feature.resolved && feature.enabled;
+  const registry = useMemo(artifactWindowStore, [memberScope, workspaceId, server, enabled]);
+  const host = useMemo(() => eligible ? { registry, workspaceId, server, enabled, resolved: feature.resolved } : null,
+    [registry, workspaceId, server, enabled, eligible, feature.resolved]);
+  return <Windows.Provider value={host}>{children}{enabled && <OpenWindows registry={registry} />}</Windows.Provider>;
+}
+
+export function ArtifactWindow({ title, artifactKey, active = true, controlContainer, children, detached, onReturn }: {
   title: string;
   artifactKey: string;
   active?: boolean;
   controlContainer?: HTMLElement | null;
   children: (popOutControl: ReactNode, floating: boolean) => ReactNode;
+  detached?: ArtifactEntry["content"];
+  onReturn?: () => void;
 }) {
-  const isMac = canFloat() && window.__OPENWORK_ELECTRON__?.meta?.platform === "darwin";
-  const { identityVerified, principalId, scope } = useAppsIdentity();
-  const { workspaceId, openworkServerClient } = useWorkspaceMaybe() ?? {};
-  const eligible = active && isMac && identityVerified && Boolean(workspaceId && openworkServerClient);
-  const memberScope = JSON.stringify([scope, principalId]);
-  const feature = useOrgFeatureState("artifactWindows", { active: eligible, memberScope });
-  const enabled = eligible && feature.resolved && feature.enabled;
-  const scopeKey = JSON.stringify([memberScope, workspaceId, openworkServerClient?.baseUrl, artifactKey]);
-  const [shown, setShown] = useState<{ slot: HTMLElement; scopeKey: string } | null>(null);
-  const [opening, setOpening] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const dispose = useRef<(() => void) | null>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const lifecycle = useCallback((node: HTMLElement | null) => {
-    if (!node || !enabled) return;
-    return () => {
-      dispose.current?.();
-      dispose.current = null;
-      setShown(current => current?.scopeKey === scopeKey ? null : current);
-      setOpening(false);
-      setFailed(false);
-    };
-  }, [enabled, scopeKey]);
-  const slot = enabled && shown?.scopeKey === scopeKey ? shown.slot : null;
+  const host = use(Windows);
+  const workspace = useWorkspaceMaybe();
+  const eligible = host && host.workspaceId === workspace?.workspaceId && host.server === workspace.openworkServerClient?.baseUrl;
+  if (!eligible) return children(null, false);
+  return <WindowSource host={host} title={title} artifactKey={artifactKey} active={active} controlContainer={controlContainer}
+    detached={detached} onReturn={onReturn}>{children}</WindowSource>;
+}
 
-  const focusTrigger = () => window.requestAnimationFrame(() => trigger.current?.focus());
-  const returnToOpenWork = () => {
-    window.focus();
-    dispose.current?.();
-    dispose.current = null;
-    setShown(null);
-    focusTrigger();
-  };
+function WindowSource({ host, title, artifactKey, active, controlContainer, children, detached, onReturn }:
+  Parameters<typeof ArtifactWindow>[0] & { host: Host }) {
+  const { registry, enabled, resolved } = host;
+  const entries = useSyncExternalStore(registry.subscribe, registry.read);
+  const entry = entries.find(item => item.key === artifactKey);
+  const slot = entry?.slot;
+  const opening = Boolean(entry && !slot);
+  const [failed, setFailed] = useState<string | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const location = useLocation();
+  const navigate = useNavigate();
   const open = () => {
-    if (!enabled || dispose.current) return;
-    setFailed(false);
-    let ready = false;
-    dispose.current = openFloatingWindow({
+    if (!active || !enabled || entry) return;
+    setFailed(null);
+    registry.open({
+      key: artifactKey, title, content: detached ?? (() => children(null, true)),
+      focusTrigger: () => window.requestAnimationFrame(() => trigger.current?.focus()),
+      returnToSource: () => { onReturn?.(); void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }); },
+      failed: () => setFailed(artifactKey),
+    }, (ready, closed) => openFloatingWindow({
       name: `artifact-${++nextArtifactWindow}`, placementKey: "artifact", title,
       width: 900, height: 700, prepare: prepareArtifactWindow,
-      onReady: (container) => {
-        ready = true;
-        setOpening(false);
-        setShown({ slot: container, scopeKey });
+      onReady: container => {
+        ready(container);
         container.ownerDocument.defaultView?.focus();
         markFeatureUsed("artifactWindows");
       },
-      onClosed: () => {
-        dispose.current = null;
-        setOpening(false);
-        setShown(null);
-        setFailed(!ready);
-        focusTrigger();
-      },
-    });
-    if (dispose.current) setOpening(true);
-    else setFailed(true);
+      onClosed: closed,
+    }));
   };
-
-  const control = !slot && eligible && feature.resolved ? (
-    <Tooltip>
-      <TooltipTrigger render={<Button ref={trigger} variant="ghost" size="icon-sm" aria-label="Open in new window" aria-disabled={!enabled || opening} onClick={open}>
-        {enabled ? <AppWindow className="size-4" /> : <LockKeyhole className="size-4 text-muted-foreground" />}
-      </Button>} />
-      <TooltipContent>{enabled ? "Open in new window" : "Artifact windows are off. Ask your OpenWork administrator about access."}</TooltipContent>
-    </Tooltip>
+  const control = !slot && active && resolved ? (
+    <PublicPart path="artifacts.window.open" value={{ Icon: enabled ? AppWindow : LockKeyhole, label: "Open in new window", disabled: !enabled || opening }}>
+      {({ Icon, label, disabled }) => <Tooltip>
+        <TooltipTrigger render={<Button ref={trigger} variant="ghost" size="icon-sm" aria-label={label} aria-disabled={disabled} onClick={open}>
+          <Icon className="size-4" />
+        </Button>} />
+        <TooltipContent>{enabled ? label : "Artifact windows are off. Ask your OpenWork administrator about access."}</TooltipContent>
+      </Tooltip>}
+    </PublicPart>
   ) : null;
-
+  if (slot) return <div className="flex h-full min-h-28 flex-col items-center justify-center gap-2 p-4 text-center">
+    <p role="status" className="text-sm text-muted-foreground">{title} is open in its own window.</p>
+    <PublicPart path="artifacts.window.focus" value={{ label: "Focus window" }}>
+      {({ label }) => <Button variant="outline" size="sm" onClick={() => slot.ownerDocument.defaultView?.focus()}>{label}</Button>}
+    </PublicPart>
+  </div>;
   return <>
-    <span hidden ref={lifecycle} />
-    {slot ? <>
-      <div className="flex h-full min-h-28 flex-col items-center justify-center gap-2 p-4 text-center">
-        <p role="status" className="text-sm text-muted-foreground">{title} is open in its own window.</p>
-        <Button variant="outline" size="sm" onClick={() => slot.ownerDocument.defaultView?.focus()}>Focus window</Button>
-      </div>
-      {createPortal(
-        <PortalContainerContext.Provider value={slot}>
-          <section data-testid="artifact-window" aria-label={title} className="flex h-dvh w-dvw flex-col overflow-hidden bg-background text-foreground">
-            <header className="window-titlebar flex shrink-0 items-center justify-between gap-3 border-b border-border px-3 electron:titlebar-drag mac:mac-window-controls-inset">
-              <span className="truncate text-sm font-medium">{title}</span>
-              <Button variant="ghost" size="sm" className="shrink-0 titlebar-no-drag" onClick={returnToOpenWork}>
-                <PanelRight className="size-4" />Return to OpenWork
-              </Button>
-            </header>
-            <div className="flex min-h-0 flex-1 flex-col overflow-auto">{children(null, true)}</div>
-          </section>
-        </PortalContainerContext.Provider>, slot)}
-    </> : <>
-      {controlContainer && control ? createPortal(control, controlContainer) : null}
-      {failed ? <p role="status" className="shrink-0 px-3 py-2 text-xs text-muted-foreground">Couldn’t open a window. Try again or use this preview.</p> : null}
-      {children(controlContainer ? null : control, false)}
-    </>}
+    {controlContainer && control ? createPortal(control, controlContainer) : null}
+    {failed === artifactKey ? <p role="status" className="shrink-0 px-3 py-2 text-xs text-muted-foreground">Couldn’t open a window. Try again or use this preview.</p> : null}
+    {children(controlContainer ? null : control, false)}
   </>;
 }

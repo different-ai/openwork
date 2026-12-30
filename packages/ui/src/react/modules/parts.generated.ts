@@ -391,6 +391,13 @@ export type UI = {
         option?: PartChange<Parts["artifacts.panel.view.option"], false>
       }
     }
+    window?: {
+      when?: PartCondition
+      focus?: PartChange<Parts["artifacts.window.focus"], true>
+      frame?: PartChange<Parts["artifacts.window.frame"], true>
+      open?: PartChange<Parts["artifacts.window.open"], true>
+      return?: PartChange<Parts["artifacts.window.return"], true>
+    }
   }
   automations?: {
     when?: PartCondition
@@ -3176,6 +3183,10 @@ export const partDefinitions = {
   "session.question.back": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
   "session.question.disclosure": { fields: ["icon"], data: ["Icon","expanded"], preserve: true },
   "automations.detail.approval.openRun": { fields: ["label"], data: ["label"], preserve: true },
+  "artifacts.window.frame": { fields: [], data: [], preserve: true },
+  "artifacts.window.return": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
+  "artifacts.window.focus": { fields: ["label"], data: ["label"], preserve: true },
+  "artifacts.window.open": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
   "artifacts.gallery": { fields: [], data: ["active","grid","selected"], preserve: true },
   "artifacts.gallery.create": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
   "artifacts.gallery.retry": { fields: ["label"], data: ["label"], preserve: true },
