@@ -44,6 +44,7 @@ export function createStartupLog({ directory, maxBytes = 256 * 1024, now = () =>
   let closed = false;
   let stalled = false;
   let failedPhase = null;
+  let lastSuccessfulPhase = null;
   let summary = null;
   const durations = new Map();
   const write = (record) => {
@@ -84,6 +85,7 @@ export function createStartupLog({ directory, maxBytes = 256 * 1024, now = () =>
       lastCompleted = entry.phase;
       const durationMs = Math.max(0, Math.round(now() - entry.startedAt));
       if (!summary && summaryPhases.has(entry.phase)) {
+        if (message.failed !== true) lastSuccessfulPhase = entry.phase;
         durations.set(entry.phase, Math.max(durations.get(entry.phase) ?? 0, durationMs));
         // Outer wrappers settle after the inner failure. Prefer the phase
         // that started most recently so the wrapper doesn't hide it.
@@ -110,6 +112,8 @@ export function createStartupLog({ directory, maxBytes = 256 * 1024, now = () =>
       }
       summary = {
         stalled,
+        startup_duration_ms: Math.max(0, Math.round(terminalAt - startedAt)),
+        last_completed_phase: lastSuccessfulPhase,
         failed_phase: outcome === "failed" ? failedPhase?.phase ?? null : null,
         // Keep overlapping phases independent. For repeated labels, retain the
         // longest occurrence; a phase still open at the terminal is censored.

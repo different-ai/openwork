@@ -6,8 +6,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { createStartupLog, startupPhase } from "./startup-log.mjs";
 import { createResourceMonitor } from "./resource-monitor.mjs";
-import { createDesktopAnalytics, postAnalyticsBatch } from "./desktop-analytics.mjs";
+import { createDesktopAnalytics, postAnalyticsBatch, registerDesktopAnalyticsIpc } from "./desktop-analytics.mjs";
 
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), "openwork-analytics-"));
@@ -192,6 +193,120 @@ test("PostHog batch confirmation does not confuse transport success with an unex
   assert.equal(await check(Response.json({ status: 1 })), true);
   assert.equal(await check(Response.json({ unexpected: true })), false);
   assert.equal(await check(Response.json({ status: "Ok" }, { status: 503 })), false);
+});
+
+test("sync configuration replies once and lets a trusted renderer enqueue a launch summary", (t) => {
+  const f = fixture(t);
+  const analytics = f.launch({ summarizeStartup: () => ({}) });
+  const handlers = new Map();
+  const on = (channel, handler) => handlers.set(channel, handler);
+  registerDesktopAnalyticsIpc({ on, handle: on }, analytics, event => event.trusted, true);
+  const configure = (config, trusted = true) => {
+    const replies = [];
+    handlers.get("openwork:analytics:configure")({ trusted, set returnValue(value) { replies.push(value); } }, config);
+    return replies;
+  };
+  assert.deepEqual(configure({ ...f.config, host: "https://us.i.posthog.com" }), [true]);
+  assert.deepEqual(configure(null, false), [false]);
+  const enqueue = handlers.get("openwork:analytics:enqueue");
+  assert.equal(enqueue({ trusted: false }, "startup_failed", {}), false);
+  assert.equal(enqueue({ trusted: true }, "startup_ready", { run_number: 2 }), true);
+  const summary = f.state().events.find(({ event }) => event === "startup_phase_summary");
+  assert.equal(summary.properties.outcome, "ready");
+  assert.equal(summary.properties.startup_type, "returning");
+  assert.deepEqual(configure(null), [false]);
+  assert.equal(existsSync(f.file), false);
+});
+
+test("links a native v1 deadline, open work and the first retry without collecting error text", (t) => {
+  const f = fixture(t);
+  let clock = 0;
+  const log = createStartupLog({ directory: f.directory, now: () => clock });
+  t.after(() => log.close());
+  const analytics = f.launch({ summarizeStartup: log.summarize });
+  const resolve = startupPhase("engine.v1.resolve");
+  const window = startupPhase("window.show");
+  clock = 200;
+  resolve();
+  const serve = startupPhase("engine.v1.serve");
+  clock = 75_205;
+  serve(true);
+  analytics.runtimeSettled("failed", Object.assign(new Error("private stdout"), {
+    code: "ENGINE_START_TIMEOUT", configuredTimeoutMs: 60_000, effectiveTimeoutMs: 75_000, engineWaitMs: 75_005,
+    path: "/private/home",
+  }));
+  assert.equal(existsSync(f.file), false);
+  f.start(analytics);
+  analytics.enqueue("startup_failed", { failure_reason: "engine_start_failed", run_number: 1, os: "windows" });
+  window();
+  analytics.runtimeSettled("ready");
+  analytics.runtimeSettled("failed");
+  analytics.enqueue("startup_retry_outcome", { arbitrary: "private" });
+  const [, summary, failure, retry] = f.state().events;
+  assert.equal(summary.event, "startup_phase_summary");
+  assert.equal(summary.properties.failed_phase, "engine.v1.serve");
+  assert.equal(summary.properties["phase_open_ms.window.show"], 75_205);
+  assert.equal(summary.properties["phase_ms.engine.v1.serve"], 75_005);
+  assert.equal(failure.event, "startup_failed");
+  for (const item of [summary, failure]) {
+    const expected = {
+      launch_id: analytics.launchId, startup_type: "first", os: "windows", run_number: 1,
+      startup_duration_ms: 75_205, last_completed_phase: "engine.v1.resolve", engine_version: "v1",
+      failure_code: "ENGINE_START_TIMEOUT", configured_timeout_ms: 60_000, effective_timeout_ms: 75_000, engine_wait_ms: 75_005,
+    };
+    for (const [name, value] of Object.entries(expected)) assert.equal(item.properties[name], value, name);
+  }
+  assert.equal(retry.event, "startup_retry_outcome");
+  assert.equal(retry.properties.launch_id, analytics.launchId);
+  assert.equal(retry.properties.retry_outcome, "runtime_ready");
+  assert.equal(retry.properties.original_failure_code, "ENGINE_START_TIMEOUT");
+  assert.equal(f.state().events.length, 4);
+  assert.doesNotMatch(JSON.stringify(f.state()), /private/);
+});
+
+test("keeps health deadlines distinct, rejects invalid measurements and clears retry state on opt-out", (t) => {
+  const f = fixture(t);
+  const analytics = f.launch({ summarizeStartup: () => ({ last_completed_phase: "/private" }) });
+  f.start(analytics);
+  analytics.runtimeSettled("failed", { code: "ENGINE_HEALTH_TIMEOUT", engineWaitMs: -1, configuredTimeoutMs: "private" });
+  analytics.enqueue("startup_failed", { failure_reason: "engine_start_failed" });
+  const failure = f.state().events.at(-1).properties;
+  assert.equal(failure.engine_version, "v2");
+  assert.equal(failure.failure_code, "ENGINE_HEALTH_TIMEOUT");
+  assert.equal(failure.engine_wait_ms, undefined);
+  assert.equal(failure.configured_timeout_ms, undefined);
+  assert.doesNotMatch(JSON.stringify(f.state()), /private/);
+  analytics.configure(null, "");
+  f.start(analytics);
+  analytics.runtimeSettled("ready");
+  assert.deepEqual(f.state().events.map(({ event }) => event), ["desktop_launch_started"]);
+});
+
+test("a failed retry is separate from the original launch failure", (t) => {
+  const f = fixture(t);
+  const analytics = f.launch({ summarizeStartup: () => ({}) });
+  f.start(analytics);
+  analytics.runtimeSettled("failed", new AggregateError([{ code: "ENGINE_START_TIMEOUT" }, new Error("private cleanup")]));
+  analytics.enqueue("startup_failed", { failure_reason: "engine_start_failed" });
+  analytics.runtimeSettled("failed", { code: "ENOENT" });
+  analytics.runtimeSettled("ready");
+  const retry = f.state().events.at(-1);
+  assert.equal(retry.event, "startup_retry_outcome");
+  assert.equal(retry.properties.retry_outcome, "runtime_failed");
+  assert.equal(retry.properties.original_failure_code, "ENGINE_START_TIMEOUT");
+  assert.equal(retry.properties.failure_code, undefined);
+  assert.equal(f.state().events.length, 4);
+});
+
+test("other startup errors never imply a timeout or a retry", (t) => {
+  const f = fixture(t);
+  const analytics = f.launch({ summarizeStartup: () => ({}) });
+  f.start(analytics);
+  analytics.runtimeSettled("failed", { code: "ENOENT", message: "ENGINE_START_TIMEOUT" });
+  analytics.enqueue("startup_failed", { failure_reason: "engine_start_failed", failure_code: "ENGINE_START_TIMEOUT", engine_version: "v1" });
+  analytics.runtimeSettled("ready");
+  assert.equal(f.state().events.at(-1).event, "startup_failed");
+  assert.doesNotMatch(JSON.stringify(f.state()), /ENOENT|failure_code|engine_version|TIMEOUT/);
 });
 
 test("queues one allowlisted phase summary even when startup settles before consent confirmation", (t) => {

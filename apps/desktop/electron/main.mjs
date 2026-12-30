@@ -1,8 +1,8 @@
 import { processBlankSlateProfile, resolveBlankSlateLaunch } from "./blank-slate-profile.mjs";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { createResourceMonitor } from "./resource-monitor.mjs";
-import { createDesktopAnalytics, postAnalyticsBatch } from "./desktop-analytics.mjs";
+import { createDesktopAnalytics, postAnalyticsBatch, registerDesktopAnalyticsIpc } from "./desktop-analytics.mjs";
 import { createServer } from "node:http";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import {
@@ -2061,6 +2061,7 @@ async function bootRuntimeForSelectedWorkspace(attempt) {
 function startRuntimeBootstrap() {
   const attempt = { failureReason: "workspace_bootstrap_failed" };
   runtimeBootstrapPromise = withStartupPhase("runtime.start", () => bootRuntimeForSelectedWorkspace(attempt)).catch(async (error) => {
+    desktopAnalytics?.runtimeSettled("failed", attempt.failureReason === "engine_start_failed" ? error : undefined);
     // Startup diagnostics only carry "engine_failed"; Sentry gets the real
     // error, with the member's workspace folders redacted.
     const list = await workspaceStore.readWorkspaceState().catch(() => null);
@@ -2082,6 +2083,7 @@ function startRuntimeBootstrap() {
 function recordStartupEngineSettled(result) {
   // Cosmetic Shell work never precedes the initial runtime readiness attempt.
   if (result?.ok !== false) resolveShortcutRuntimeReady();
+  if (result?.ok && !result.skipped) desktopAnalytics?.runtimeSettled("ready");
   if (startupTimings.engineSettledAt !== null) return;
   startupTimings.engineSettledAt = Date.now();
   startupTimings.engine = result?.ok === false ? "failed" : result?.skipped ? "skipped" : "ready";
@@ -3426,27 +3428,7 @@ ipcMain.on("openwork:window-in-view-sync", (event) => {
   event.returnValue = event.sender === mainWindow?.webContents ? mainWindowInView?.inView() ?? true : true;
 });
 const fromAnalyticsFrame = (event) => Boolean(mainWindow && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame);
-ipcMain.on("openwork:analytics:launch-id", (event) => {
-  event.returnValue = fromAnalyticsFrame(event) ? desktopAnalytics?.launchId ?? null : null;
-});
-ipcMain.on("openwork:analytics:configure", (event, config) => {
-  event.returnValue = false;
-  if (!fromAnalyticsFrame(event)) return;
-  const analyticsDestination = analyticsAllowed && config?.host === "https://us.i.posthog.com"
-    && typeof config.key === "string" && /^phc_[A-Za-z0-9]{1,124}$/.test(config.key) && typeof config.distinctId === "string"
-    ? { host: config.host, key: config.key, distinctId: config.distinctId } : null;
-  const fingerprint = analyticsDestination
-    ? createHash("sha256").update(`${analyticsDestination.host}\n${analyticsDestination.key}`).digest("hex") : "";
-  event.returnValue = desktopAnalytics?.configure(analyticsDestination, fingerprint) === true;
-});
-ipcMain.handle("openwork:analytics:enqueue", (event, name, properties) => fromAnalyticsFrame(event)
-  && desktopAnalytics?.enqueue(name, properties) === true);
-ipcMain.on("openwork:analytics:flush", (event) => {
-  if (fromAnalyticsFrame(event)) void desktopAnalytics?.flush();
-});
-ipcMain.on("openwork:analytics:ready", (event) => {
-  if (fromAnalyticsFrame(event)) desktopAnalytics?.advance("app_ready");
-});
+registerDesktopAnalyticsIpc(ipcMain, desktopAnalytics, fromAnalyticsFrame, analyticsAllowed);
 
 ipcMain.handle("openwork:desktop", handleDesktopInvoke);
 const desktopStreamFetch = createDesktopStreamFetch((url, init) => fetchFiniteDesktopHttp(url, init, electronNet.fetch));
