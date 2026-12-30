@@ -2330,17 +2330,12 @@ function useNewSessionDraft(workspaceId: string, groupId?: string) {
   return { hasDraft: hasSourceDraft || pending.length > 0, hasSourceDraft, pending, preview };
 }
 
-export function NewSessionDraftRow({ workspaceId, group }: { workspaceId: string; group?: SessionGroupDefinition }) {
-  const draft = useNewSessionDraft(workspaceId, group?.id);
-  return <DraftRows workspaceId={workspaceId} group={group} draft={draft} />;
-}
-
-function DraftRows({ workspaceId, group, draft, onOpen }: {
+export function NewSessionDraftRow({ workspaceId, group, onOpen }: {
   workspaceId: string;
   group?: SessionGroupDefinition;
-  draft: ReturnType<typeof useNewSessionDraft>;
   onOpen?: () => void;
 }) {
+  const draft = useNewSessionDraft(workspaceId, group?.id);
   return <>
     {draft.pending.map((entry) => <DraftSessionRow key={entry.id} onOpen={onOpen} workspaceId={workspaceId} groupId={group?.id}
       title={persistableComposerDraftText(entry.submitted.draft).trim() || "New session"} pending={entry} />)}
@@ -2402,14 +2397,18 @@ function GroupRemoval({ workspaceId, group, onOpen, children }: {
   const draft = useNewSessionDraft(workspaceId, group.id);
   if (!draft.hasDraft) return children;
   return <>
-    <p className="text-sm text-muted-foreground">{t("session_management.unsent_before_delete")}</p>
-    <SidebarMenuSub className="m-0 max-h-52 overflow-y-auto border-0 p-0">
-      <DraftRows workspaceId={workspaceId} group={group} draft={draft} onOpen={onOpen} />
-    </SidebarMenuSub>
+    <PublicPart path="sidebar.groupMenu.remove.drafts" value={{ label: t("session_management.unsent_before_delete") }}>
+      {({ label }) => <>
+        <p className="text-sm text-muted-foreground">{label}</p>
+        <SidebarMenuSub className="m-0 max-h-52 overflow-y-auto border-0 p-0">
+          <NewSessionDraftRow workspaceId={workspaceId} group={group} onOpen={onOpen} />
+        </SidebarMenuSub>
+      </>}
+    </PublicPart>
     <DialogFooter>
-      <DialogClose render={<Button variant="outline" type="button" />}>
-        {t("common.cancel")}
-      </DialogClose>
+      <PublicPart path="sidebar.groupMenu.remove.cancel" value={{ label: t("common.cancel") }}>
+        {({ label }) => <DialogClose render={<Button variant="outline" type="button" />}>{label}</DialogClose>}
+      </PublicPart>
     </DialogFooter>
   </>;
 }
