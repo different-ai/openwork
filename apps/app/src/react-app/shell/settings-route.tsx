@@ -98,6 +98,8 @@ import ProviderAuthModal, { PROVIDER_LABELS } from "@/react-app/domains/connecti
 import { keylessProviderIds } from "@/react-app/domains/connections/provider-auth/provider-policy";
 import ConnectionsModals from "@/react-app/domains/connections/modals";
 import { ProviderAudiencePicker } from "./provider-audience-picker";
+import { CloudModelSettings } from "@/react-app/domains/settings/pages/cloud-model-settings";
+import { useHostedWebRuntime } from "@/react-app/kernel/hosted-web-runtime";
 import { AiSettingsView } from "@/react-app/domains/settings/pages/ai-view";
 import { ORG_OPENWORK_MODELS_PROVIDER_ID, planOpenWorkModelsRow } from "@/react-app/domains/settings/pages/openwork-models-row";
 import { useProviderAccounts } from "@/react-app/infra/provider-accounts";
@@ -526,6 +528,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const platform = usePlatform();
   const pushToTalkEnabled = useDesktopFeature("dictationPushToTalk");
   const checkDesktopRestriction = useCheckDesktopRestriction();
+  const hostedRuntime = useHostedWebRuntime();
   const restrictionNotice = useRestrictionNotice();
   const desktopConfig = useDesktopConfig();
   const reloadCoordinator = useReloadCoordinator();
@@ -2536,6 +2539,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           </SettingsStack>
         );
       case "ai":
+        if (hostedRuntime !== "workspace") return <CloudModelSettings pending={hostedRuntime === "pending"} />;
         return (
           <>
           {deviceShare.dialog}
