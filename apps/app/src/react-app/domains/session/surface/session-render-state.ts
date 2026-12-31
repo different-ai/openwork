@@ -187,30 +187,41 @@ export function deriveRenderedSessionMessages(input: {
   return applyRevertCursor(messages, revertMessageId);
 }
 
+const promptHistory = new WeakMap<UIMessage, string>();
+
+function historyPrompt(message: UIMessage) {
+  const cached = promptHistory.get(message);
+  if (cached !== undefined) return cached;
+  let unsafe = false;
+  const text = message.parts.flatMap((part) => {
+    if (part.type !== "text") return [];
+    const metadata = part.providerMetadata?.opencode;
+    const token = metadata && typeof metadata === "object" && "composerToken" in metadata
+      ? metadata.composerToken : undefined;
+    if (typeof token === "string") {
+      const skill = parseConnectSkillToken(token);
+      if (skill && part.text === `/${skill.slug}`) return [token];
+      const session = parseSessionReferenceToken(token);
+      if (session && part.text === sessionReferenceText(session)) return [token];
+      const personalAgent = parsePersonalAgentToken(token);
+      if (personalAgent && part.text === personalAgentMentionText(personalAgent)) return [token];
+      unsafe = true;
+    }
+    if (parseSlashCommandInvocation(part.text.replace(/\s+/g, " "))) unsafe = true;
+    return [part.text];
+  }).join("\n").trim();
+  const prompt = unsafe ? "" : text;
+  promptHistory.set(message, prompt);
+  return prompt;
+}
+
 export function deriveComposerHistory(messages: readonly UIMessage[]): string[] {
   const history: string[] = [];
-  for (const message of messages) {
+  for (let i = messages.length - 1; i >= 0 && history.length < 50; i--) {
+    const message = messages[i];
     if (message.role !== "user") continue;
-    let unsafe = false;
-    const text = message.parts.flatMap((part) => {
-      if (part.type !== "text") return [];
-      const metadata = part.providerMetadata?.opencode;
-      const token = metadata && typeof metadata === "object" && "composerToken" in metadata
-        ? metadata.composerToken : undefined;
-      if (typeof token === "string") {
-        const skill = parseConnectSkillToken(token);
-        if (skill && part.text === `/${skill.slug}`) return [token];
-        const session = parseSessionReferenceToken(token);
-        if (session && part.text === sessionReferenceText(session)) return [token];
-        const personalAgent = parsePersonalAgentToken(token);
-        if (personalAgent && part.text === personalAgentMentionText(personalAgent)) return [token];
-        unsafe = true;
-      }
-      if (parseSlashCommandInvocation(part.text.replace(/\s+/g, " "))) unsafe = true;
-      return [part.text];
-    }).join("\n").trim();
-    if (unsafe) continue;
+    const text = historyPrompt(message);
     if (text && history.at(-1) !== text) history.push(text);
   }
-  return history.slice(-50);
+  return history.reverse();
 }
