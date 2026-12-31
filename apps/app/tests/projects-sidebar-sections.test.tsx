@@ -85,9 +85,10 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-async function openSidebar({ statuses = {}, inventory = folders, history, targets = null, showContextMenu }: {
+async function openSidebar({ statuses = {}, inventory = folders, history, targets = null, showContextMenu, onMoveSessionToProject }: {
   statuses?: Record<string, string>; inventory?: WorkspaceSessionGroup[]; history?: ChatHistoryStatus;
   targets?: { workspaceId: string; sessionId: string }[] | null; showContextMenu?: Platform["showContextMenu"];
+  onMoveSessionToProject?: Parameters<typeof AppSidebar>[0]["onMoveSessionToProject"];
 } = {}) {
   container = document.createElement("div");
   document.body.append(container);
@@ -107,6 +108,7 @@ async function openSidebar({ statuses = {}, inventory = folders, history, target
       sessionStatusById={statuses} connectingWorkspaceId={null} workspaceConnectionStateById={{}} newTaskDisabled={false}
       onSelectWorkspace={noop} onOpenSession={calls.open} draftScope={scope} onCreateTaskInWorkspace={calls.draft} onCreateSplitTaskInWorkspace={noop}
       onArchiveSession={calls.archive} onOpenRenameWorkspace={noop} onRevealWorkspace={noop} onForgetWorkspace={noop}
+      onMoveSessionToProject={onMoveSessionToProject}
       onOpenCreateWorkspace={noop} onOpenExtensions={noop}
       status={{} as Parameters<typeof AppSidebar>[0]["status"]}
     />;
@@ -490,4 +492,71 @@ test("section removal responds to drafts in the same workspace while the dialog 
       clearSessionDraft(scope, "North", slot);
     });
   }
+});
+
+const manageItems = () => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+const openRowMenu = async (workspaceRelative: Element, id: string) => {
+  const target = row(workspaceRelative, id).querySelector("button")!;
+  await act(async () => { target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+};
+const chooseMenuItem = async (name: string) => {
+  const item = manageItems().find((candidate) => candidate.textContent === name);
+  if (!item) throw new Error("No menu item " + name);
+  await act(async () => { item.focus(); item.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+};
+
+test("a Recent chat from another project can move into a chat-only project", async () => {
+  useSessionManagementStore.setState({ groupsByWorkspace: {
+    ...initial, home: { groups: [{ id: "finance", label: "Finance" }], assignments: {} },
+  } });
+  const moved = mock(async (_session: unknown, _target: unknown) => {});
+  await openSidebar({ onMoveSessionToProject: moved });
+  await openRowMenu(recents(), "North renewal");
+  expect(manageItems().map((item) => item.textContent)).toContain("Move to project");
+  expect(manageItems().map((item) => item.textContent)).toContain("Move to project section");
+  const trigger = manageItems().find((item) => item.textContent === "Move to project")!;
+  await act(async () => { trigger.focus(); trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })); });
+  expect(manageItems().map((item) => item.textContent)).toEqual(expect.arrayContaining(["Finance", "South"]));
+  await chooseMenuItem("Finance");
+  expect(moved.mock.calls).toEqual([[{ workspaceId: "North", sessionId: "North renewal" },
+    { workspaceId: "home", groupId: "finance", label: "Finance" }]]);
+});
+
+test("home chats list every project and folder in Move to project, and same-workspace moves still assign", async () => {
+  useSessionManagementStore.setState({ groupsByWorkspace: {
+    ...initial, home: { groups: [{ id: "finance", label: "Finance" }], assignments: {} },
+  } });
+  const moved = mock(async (_session: unknown, _target: unknown) => {});
+  await openSidebar({ onMoveSessionToProject: moved });
+  await openRowMenu(recents(), "Lunch");
+  const trigger = manageItems().find((item) => item.textContent === "Move to project")!;
+  await act(async () => { trigger.focus(); trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })); });
+  expect(manageItems().map((item) => item.textContent)).toEqual(expect.arrayContaining(["No project", "Finance", "North", "South"]));
+  await chooseMenuItem("Finance");
+  expect(moved.mock.calls).toHaveLength(0);
+  expect(assigned("home")).toEqual({ Lunch: "finance" });
+});
+
+test("a Recent chat from a folder can move to another folder project", async () => {
+  useSessionManagementStore.setState({ groupsByWorkspace: {
+    ...initial, home: { groups: [], assignments: {} },
+  } });
+  const moved = mock(async (_session: unknown, _target: unknown) => {});
+  await openSidebar({ onMoveSessionToProject: moved });
+  await openRowMenu(recents(), "North renewal");
+  const trigger = manageItems().find((item) => item.textContent === "Move to project")!;
+  await act(async () => { trigger.focus(); trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })); });
+  expect(manageItems().map((item) => item.textContent)).not.toContain("North");
+  await chooseMenuItem("South");
+  expect(moved.mock.calls).toEqual([[{ workspaceId: "North", sessionId: "North renewal" },
+    { workspaceId: "South", groupId: null, label: "South" }]]);
+});
+
+test("moving a chat to another project keeps its personal section link", async () => {
+  localStorage.setItem(storageKey, JSON.stringify([{ id: "mine", label: "Travel", links: [ref("North", "North renewal")] }]));
+  const { relinkMovedSession } = await import("../src/react-app/domains/session/sidebar/chat-groups-section");
+  await act(async () => {
+    relinkMovedSession(scope, { workspaceId: "North", sessionId: "North renewal" }, { workspaceId: "home", sessionId: "North renewal" });
+  });
+  expect(links()).toEqual([ref("home", "North renewal")]);
 });

@@ -60,7 +60,7 @@ import ProviderAuthModal, { type ProviderAuthModalProps } from "../../connection
 import { RenameSessionModal } from "../modals/rename-session-modal";
 import { AppSidebar } from "../sidebar/app-sidebar";
 import type { ChatHistoryStatus } from "../sidebar/session-feed";
-import { projectArchive, projectForChat, projectGroup, projectHistory, projectLabel, type ChatProjects } from "../sidebar/chat-projects";
+import { projectArchive, projectForChat, projectGroup, projectHistory, projectLabel, type ChatProjects, type ProjectMoveTarget } from "../sidebar/chat-projects";
 import { WorkbenchPaneHeader } from "./workbench-pane-header";
 import { SessionHeaderOrigin } from "./session-header-origin";
 import { ComputerHeaderProvider, SessionHeaderComputerSlot } from "../surface/composer/session-computer-header";
@@ -210,6 +210,7 @@ export type SessionPageSidebarProps = {
   onOpenRenameWorkspace: (workspaceId: string) => void;
   onRevealWorkspace: (workspaceId: string) => void;
   onOpenProjectSettings?: (workspaceId: string, groupId?: string) => void;
+  onMoveSessionToProject?: (session: { workspaceId: string; sessionId: string }, target: ProjectMoveTarget) => void | Promise<void>;
   onRetryWorkspace: (workspaceId: string) => Promise<unknown> | void;
   onForgetWorkspace: (workspaceId: string) => void;
   onOpenCreateWorkspace: () => void;
@@ -2120,6 +2121,7 @@ export function SessionPage(pageProps: SessionPageProps) {
           onOpenRenameWorkspace={props.sidebar.onOpenRenameWorkspace}
           onRevealWorkspace={props.sidebar.onRevealWorkspace}
           onOpenProjectSettings={props.sidebar.onOpenProjectSettings}
+          onMoveSessionToProject={props.sidebar.onMoveSessionToProject}
           onForgetWorkspace={props.sidebar.onForgetWorkspace}
           onOpenCreateWorkspace={props.sidebar.onOpenCreateWorkspace}
           onOpenSessionSearch={props.sidebar.onOpenSessionSearch}

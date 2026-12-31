@@ -3,6 +3,7 @@ import { Archive, ArchiveRestore, Columns2, CornerLeftUp, FolderPlus, Maximize2,
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { t } from "@/i18n";
+import type { ProjectMoveTarget } from "./chat-projects";
 import type { ChatGroupControls } from "./chat-groups";
 import type { SessionSelectionRef } from "./session-selection-store";
 
@@ -70,7 +71,87 @@ export function buildMoveToSidebarAction(onSelect: () => void): MenuAction {
   return { type: "item", id: "move-to-sidebar", label: t("session_management.move_to_sidebar"), icon: <PanelLeft className="size-4" />, onSelect };
 }
 
-export function buildSessionMenuActions(options: (GroupActionsOptions | { groups: null }) & {
+export type ProjectMoveMenu = {
+  targets: readonly (ProjectMoveTarget & { disabled?: boolean })[];
+  showNone: boolean;
+  noneDisabled: boolean;
+  onMove: (target: ProjectMoveTarget | null) => void;
+  onCreate?: () => void;
+};
+
+export function createProjectMoveMenu(options: {
+  enabled: boolean;
+  allTargets: readonly ProjectMoveTarget[];
+  homeId?: string;
+  workspaceId: string;
+  assignedGroupId: string | null;
+  canMoveAcrossWorkspaces: boolean;
+  onAssignGroup: (groupId: string | null) => void;
+  onMoveSessionToProject?: (target: ProjectMoveTarget) => void | Promise<void>;
+  onError?: (error: unknown) => void;
+  onCreateProject?: () => void;
+}): ProjectMoveMenu | undefined {
+  if (!options.enabled || !options.homeId) return undefined;
+  const isHome = options.workspaceId === options.homeId;
+  const targets = options.allTargets.flatMap((target): (ProjectMoveTarget & { disabled?: boolean })[] => {
+    if (isHome) {
+      if (target.workspaceId === options.workspaceId) {
+        return [{ ...target, disabled: target.groupId === options.assignedGroupId }];
+      }
+      return options.canMoveAcrossWorkspaces ? [target] : [];
+    }
+    if (target.workspaceId === options.workspaceId || !options.canMoveAcrossWorkspaces) return [];
+    return [target];
+  });
+  if (!isHome && !targets.length) return undefined;
+  return {
+    targets,
+    showNone: isHome,
+    noneDisabled: !options.assignedGroupId,
+    onMove: (target) => {
+      if (!target) {
+        options.onAssignGroup(null);
+        return;
+      }
+      if (target.workspaceId === options.workspaceId) {
+        options.onAssignGroup(target.groupId);
+        return;
+      }
+      try {
+        const result = options.onMoveSessionToProject?.(target);
+        if (result instanceof Promise) void result.catch((error) => options.onError?.(error));
+      } catch (error) {
+        options.onError?.(error);
+      }
+    },
+    onCreate: isHome ? options.onCreateProject : undefined,
+  };
+}
+
+function buildProjectMoveActions(menu: ProjectMoveMenu): MenuAction[] {
+  return [
+    ...(menu.showNone ? [{
+      type: "item", id: "project:none", label: t("projects.none"), disabled: menu.noneDisabled,
+      onSelect: () => menu.onMove(null),
+    } satisfies MenuAction] : []),
+    ...menu.targets.map((target): MenuAction => ({
+      type: "item", id: `project:${target.workspaceId}:${target.groupId ?? ""}`, label: target.label,
+      disabled: target.disabled, onSelect: () => menu.onMove(target),
+    })),
+    ...(menu.onCreate ? [{ type: "separator" }, {
+      type: "item", id: "new-project", label: t("projects.new_project"), icon: <FolderPlus className="size-4" />,
+      onSelect: menu.onCreate,
+    }] satisfies MenuAction[] : []),
+  ];
+}
+
+export function buildSessionMenuActions(options: {
+  assignmentKind?: AssignmentKind;
+  groups?: readonly { id: string; label: string }[] | null;
+  assignedGroupId?: string | null;
+  onAssignGroup?: (groupId: string | null) => void;
+  onCreateGroup?: () => void;
+  projectMenu?: ProjectMoveMenu;
   isPinned: boolean;
   isArchived: boolean;
   onTogglePin: () => void;
@@ -112,10 +193,20 @@ export function buildSessionMenuActions(options: (GroupActionsOptions | { groups
   });
   if (options.onAddToGroup && !options.isArchived) actions.push(addToGroup(options.onAddToGroup));
   if (options.onRemoveFromSection) actions.push(removeFromSection(options.onRemoveFromSection));
-  if (options.groups !== null) actions.push({
+  if (options.projectMenu) actions.push({
+    type: "item", id: "move-to-project", label: t("chat_groups.move_project"), icon: <FolderPlus className="size-4" />,
+    submenu: buildProjectMoveActions(options.projectMenu), submenuClassName: { dropdown: "w-52" },
+  });
+  if (options.groups && options.onAssignGroup) actions.push({
     type: "item", id: "move-to-group", label: assignmentLabel(options.assignmentKind),
     icon: options.assignmentKind ? <FolderPlus className="size-4" /> : <Tag className="size-4" />,
-    submenu: buildSessionGroupActions(options), submenuClassName: { dropdown: "w-52" },
+    submenu: buildSessionGroupActions({
+      assignmentKind: options.assignmentKind,
+      groups: options.groups,
+      assignedGroupId: options.assignedGroupId ?? null,
+      onAssignGroup: options.onAssignGroup,
+      onCreateGroup: options.onCreateGroup,
+    }), submenuClassName: { dropdown: "w-52" },
   });
   if (options.onMoveToSidebar) actions.push(buildMoveToSidebarAction(options.onMoveToSidebar));
   if (options.onReturnToParent && options.returnToParentLabel) actions.push({

@@ -28,7 +28,7 @@ import type { ParentSideChatIndex } from "./parent-side-chats";
 import type { FeedEntry } from "./session-feed";
 import { SessionDropZone, SessionSectionContext, type DraggedSession } from "./session-reorder";
 import { OUTCOME_DOT_NEEDS_ACTION, OUTCOME_DOT_UNREAD } from "./session-row-controls";
-import { sessionSelectionKey, useSessionSelectionStore } from "./session-selection-store";
+import { sessionSelectionKey, useSessionSelectionStore, type SessionSelectionRef } from "./session-selection-store";
 import { SIDEBAR_HEADER_ICON_BUTTON, SIDEBAR_SECTION_LABEL, SidebarDisclosureChevron } from "./sidebar-lanes";
 import { isNeedsAttentionSessionStatus, MAX_SESSIONS_PREVIEW } from "./utils";
 
@@ -68,6 +68,22 @@ export function linkCreatedChat(scope: string, sectionId: string, workspaceId: s
     if (!group) return groups;
     return saveGroup(groups, { ...group, links: [...group.links, sessionSelectionKey({ workspaceId, sessionId })] });
   });
+}
+
+export function relinkMovedSession(
+  scope: string | undefined,
+  from: SessionSelectionRef,
+  to: SessionSelectionRef,
+) {
+  if (!scope) return;
+  const key = `openwork.chat-groups.v1:${scope}`;
+  const previous = sessionSelectionKey(from);
+  const next = sessionSelectionKey(to);
+  const saved = readChatGroups(snapshot(key) ?? null);
+  if (!saved?.some((group) => group.links.includes(previous))) return;
+  update(key, (groups) => groups.map((group) => group.links.includes(previous)
+    ? { ...group, links: [...group.links.filter((item) => item !== previous), next] }
+    : group));
 }
 
 export function newChatGroup(links: string[] = []): GroupEntry {

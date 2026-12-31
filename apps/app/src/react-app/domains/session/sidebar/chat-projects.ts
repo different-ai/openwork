@@ -33,6 +33,24 @@ export function projectList(
   return { home, rows };
 }
 
+export type ProjectMoveTarget = {
+  workspaceId: string;
+  groupId: string | null;
+  label: string;
+};
+
+export function projectMoveTargets(
+  inventory: readonly WorkspaceSessionGroup[],
+  states: Readonly<Record<string, WorkspaceGroupState>>,
+  homeId: string | undefined,
+): ProjectMoveTarget[] {
+  return projectList(inventory, states, homeId).rows.map(({ workspace, group, label }) => ({
+    workspaceId: workspace.id,
+    groupId: group?.id ?? null,
+    label,
+  }));
+}
+
 export type RecentChatOptions = {
   scheduled: "shown" | "grouped" | "hidden";
   sortBy: "name" | "created" | "activity";

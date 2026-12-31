@@ -296,8 +296,10 @@ import { CommandPalette, type PaletteItem, type SessionGroupOption } from "./com
 import { buildCommandPaletteSessions } from "./command-palette-sessions";
 import { commandPaletteModelOptions, commandPaletteModelTarget, createCommandPaletteModelControls } from "./command-palette-models";
 import { requestSessionDialog } from "./session-actions-bus";
-import { linkCreatedChat } from "@/react-app/domains/session/sidebar/chat-groups-section";
-import { buildSessionMenuActions, chatGroupMenu } from "@/react-app/domains/session/sidebar/session-menu-actions";
+import { linkCreatedChat, relinkMovedSession } from "@/react-app/domains/session/sidebar/chat-groups-section";
+import { buildSessionMenuActions, chatGroupMenu, createProjectMoveMenu } from "@/react-app/domains/session/sidebar/session-menu-actions";
+import { projectMoveTargets, type ProjectMoveTarget } from "@/react-app/domains/session/sidebar/chat-projects";
+import { moveSessionToProject, type MoveSessionProjectDependencies } from "@/react-app/domains/session/sidebar/move-session-project";
 import { sessionMenuActionsToPalette } from "./command-palette-session-actions";
 import type { ThinkingModeShortcutDirection } from "./thinking-mode-shortcut";
 import { SessionSearchDialog } from "./session-search-dialog";
@@ -1078,6 +1080,11 @@ export function SessionRoute() {
   const selectedWorkspaceGroupState = sessionManagementStore((state) => (
     selectedWorkspaceId ? state.groupsByWorkspace[selectedWorkspaceId] : undefined
   ));
+  const projectGroupStates = sessionManagementStore((state) => state.groupsByWorkspace);
+  const projectTargets = useMemo(
+    () => projects.active ? projectMoveTargets(workspaceSessionGroups, projectGroupStates, projects.homeId) : undefined,
+    [projectGroupStates, projects.active, projects.homeId, workspaceSessionGroups],
+  );
   const assignSessionToGroup = sessionManagementStore((state) => state.assignGroup);
   const currentSessionPinned = sessionManagementStore((state) => (
     selectedSessionId ? state.pinnedIds.includes(selectedSessionId) : false
@@ -1149,6 +1156,105 @@ export function SessionRoute() {
       await reloadWorkspaceSessions(workspaceId).catch(() => undefined);
     });
   }, [endpointForSessionWorkspace, reloadWorkspaceSessions, workspacesRef]);
+  const routeSelectionRef = useRef({ workspaceId: selectedWorkspaceId, sessionId: selectedSessionId });
+  routeSelectionRef.current = { workspaceId: selectedWorkspaceId, sessionId: selectedSessionId };
+  const handleMoveSessionToProject = useCallback(async (
+    session: { workspaceId: string; sessionId: string },
+    target: ProjectMoveTarget,
+  ) => {
+    const scope = projects.chatGroups?.scope;
+    const ownedSideChatIds = (workspaceId: string, sessionId: string) => parentSideChatsEnabled
+      ? (sessionsByWorkspaceIdRef.current[workspaceId] ?? []).filter((item) =>
+        item.id !== sessionId && item.openworkSessionLink?.kind === "side"
+        && item.openworkSessionLink.owned === true && item.openworkSessionLink.parentID === sessionId,
+      ).map((item) => item.id)
+      : [];
+    const dependencies: MoveSessionProjectDependencies = {
+      workspace: (workspaceId) => workspacesRef.current.find((workspace) => workspace.id === workspaceId) ?? null,
+      moveOnEngine: async ({ workspaceId, sessionId, directory }) => {
+        const workspace = workspacesRef.current.find((candidate) => candidate.id === workspaceId);
+        if (!workspace) throw new Error(t("projects.move_project_unavailable"));
+        const endpoint = endpointForSessionWorkspace(workspace);
+        if (!endpoint) throw new Error(t("projects.move_project_unavailable"));
+        if (!isOpencodeV2BaseUrl(endpoint.opencodeBaseUrl)) throw new Error(t("projects.move_update_required"));
+        const engine = createClientV2(endpoint.opencodeBaseUrl, workspace.path, { token: endpoint.token });
+        const result = await engine.moveSession({ sessionID: sessionId, directory });
+        if (!result.response.ok) {
+          const detail = result.error && typeof result.error === "object" && "message" in result.error
+            && typeof result.error.message === "string" ? result.error.message : "";
+          throw new Error(detail || t("projects.move_failed"));
+        }
+      },
+      ownedSideChatIds,
+      assignedGroupId: (workspaceId, sessionId) =>
+        sessionManagementStore.getState().groupsByWorkspace[workspaceId]?.assignments[sessionId] ?? null,
+      assignGroup: (workspaceId, sessionId, groupId) => {
+        assignSessionToGroup(workspaceId, sessionId, groupId);
+      },
+      reloadWorkspaces: async (workspaceIds) => {
+        await Promise.all(workspaceIds.map((workspaceId) => reloadWorkspaceSessions(workspaceId).catch(() => undefined)));
+      },
+      sessionListedIn: (workspaceId, sessionId) =>
+        Boolean(sessionsByWorkspaceIdRef.current[workspaceId]?.some((item) => item.id === sessionId)),
+    };
+    const move = async (from: { workspaceId: string; sessionId: string }, to: ProjectMoveTarget) => {
+      const movedIds = await moveSessionToProject({ session: from, destination: to }, dependencies);
+      if (to.workspaceId !== from.workspaceId) {
+        for (const movedId of movedIds) {
+          relinkMovedSession(scope,
+            { workspaceId: from.workspaceId, sessionId: movedId },
+            { workspaceId: to.workspaceId, sessionId: movedId });
+        }
+      }
+      return movedIds;
+    };
+    const previousGroups = new Map<string, string | null>();
+    for (const movedId of [session.sessionId, ...ownedSideChatIds(session.workspaceId, session.sessionId)]) {
+      previousGroups.set(movedId, sessionManagementStore.getState().groupsByWorkspace[session.workspaceId]?.assignments[movedId] ?? null);
+    }
+    const sourceWorkspace = workspacesRef.current.find((workspace) => workspace.id === session.workspaceId);
+    const previousGroupLabel = previousGroups.get(session.sessionId)
+      ? sessionManagementStore.getState().groupsByWorkspace[session.workspaceId]?.groups.find((group) => group.id === previousGroups.get(session.sessionId))?.label
+      : undefined;
+    const sourceLabel = previousGroupLabel
+      || sourceWorkspace?.displayName?.trim() || sourceWorkspace?.name?.trim() || sourceWorkspace?.path?.trim()
+      || t("session.workspace_fallback");
+    try {
+      const movedIds = await move(session, target);
+      const selected = routeSelectionRef.current;
+      if (selected.sessionId && selected.workspaceId === session.workspaceId && movedIds.includes(selected.sessionId)) {
+        navigateToWorkspaceSession(target.workspaceId, selected.sessionId);
+      }
+      toast.success(t("chat_groups.moved", { name: target.label }), {
+        action: {
+          label: t("common.undo"),
+          onClick: () => {
+            void (async () => {
+              try {
+                const restoredIds = await move(
+                  { workspaceId: target.workspaceId, sessionId: session.sessionId },
+                  { workspaceId: session.workspaceId, groupId: previousGroups.get(session.sessionId) ?? null, label: sourceLabel },
+                );
+                for (const restoredId of restoredIds) {
+                  const previousGroup = previousGroups.get(restoredId) ?? null;
+                  if (previousGroup) assignSessionToGroup(session.workspaceId, restoredId, previousGroup);
+                }
+                const current = routeSelectionRef.current;
+                if (current.sessionId && current.workspaceId === target.workspaceId && restoredIds.includes(current.sessionId)) {
+                  navigateToWorkspaceSession(session.workspaceId, current.sessionId);
+                }
+                toast.success(t("chat_groups.moved", { name: sourceLabel }));
+              } catch (error) {
+                toast.error(error instanceof Error && error.message ? error.message : t("projects.move_failed"));
+              }
+            })();
+          },
+        },
+      });
+    } catch (error) {
+      toast.error(error instanceof Error && error.message ? error.message : t("projects.move_failed"));
+    }
+  }, [assignSessionToGroup, endpointForSessionWorkspace, navigateToWorkspaceSession, parentSideChatsEnabled, projects.chatGroups?.scope, reloadWorkspaceSessions]);
   const applySideChatPromotion = useCallback((workspaceId: string, sessionId: string, parentId: string) => {
     sessionManagementStore.getState().promoteSideChat(workspaceId, sessionId);
     markFeatureUsed("parentSideChats");
@@ -4096,17 +4202,34 @@ export function SessionRoute() {
     const workspaceOwned = parentSideChatIndex?.byWorkspace.get(selectedWorkspaceId);
     const returnEligibility = !currentSessionArchived && workspaceOwned
       ? returnToParentEligibility(sessionsByWorkspaceId[selectedWorkspaceId] ?? [], selectedSessionId, workspaceOwned) : null;
+    const assignedGroupId = selectedWorkspaceGroupState?.assignments[selectedSessionId] ?? null;
+    const onAssignGroup = (groupId: string | null) => {
+      if (groupId) promoteSideChat(target.workspaceId, target.sessionId, { showUndo: false });
+      assignSessionToGroup(target.workspaceId, target.sessionId, groupId);
+    };
+    const projectMenu = createProjectMoveMenu({
+      enabled: Boolean(projects.active && projects.chatGroups && projectTargets),
+      allTargets: projectTargets ?? [],
+      homeId: projects.homeId,
+      workspaceId: selectedWorkspaceId,
+      assignedGroupId,
+      canMoveAcrossWorkspaces: true,
+      onAssignGroup,
+      onMoveSessionToProject: (destination) => handleMoveSessionToProject(target, destination),
+      onCreateProject: () => requestSessionDialog({ action: "create-group", workspaceId: target.workspaceId }),
+    });
+    const projectMenuReplacesGroups = projectMenu?.showNone === true;
     return buildSessionMenuActions({
       ...chatGroupMenu(projects.chatGroups, [target]),
+      projectMenu,
+      ...(projectMenuReplacesGroups ? { groups: null } : {
+        groups: paletteSessionGroups,
+        assignedGroupId,
+        onAssignGroup,
+        onCreateGroup: () => requestSessionDialog({ action: "create-group", workspaceId: target.workspaceId }),
+      }),
       isPinned: currentSessionPinned,
       isArchived: currentSessionArchived,
-      groups: paletteSessionGroups,
-      assignedGroupId: selectedWorkspaceGroupState?.assignments[selectedSessionId] ?? null,
-      onAssignGroup: (groupId) => {
-        if (groupId) promoteSideChat(target.workspaceId, target.sessionId, { showUndo: false });
-        assignSessionToGroup(target.workspaceId, target.sessionId, groupId);
-      },
-      onCreateGroup: () => requestSessionDialog({ action: "create-group", workspaceId: target.workspaceId }),
       onTogglePin: () => {
         const store = sessionManagementStore.getState();
         if (!store.pinnedIds.includes(target.sessionId)) promoteSideChat(target.workspaceId, target.sessionId, { showUndo: false });
@@ -4118,7 +4241,7 @@ export function SessionRoute() {
       ...returnToParentMenuProps(returnEligibility, () => restoreSideChatToParent(target.workspaceId, target.sessionId)),
       onDelete: client || cloudEngine ? () => requestSessionDialog({ action: "delete", target }) : undefined,
     });
-  }, [assignSessionToGroup, client, cloudEngine, currentSessionArchive, currentSessionArchived, currentSessionForGroupMove, currentSessionPinned, opencodeClient, ownedSideChatKeys, paletteSessionGroups, parentSideChatIndex, projects.chatGroups, promoteSideChat, restoreSideChatToParent, selectedReadOnlyChild, selectedSessionId, selectedWorkspaceGroupState?.assignments, selectedWorkspaceId, sessionsByWorkspaceId]);
+  }, [assignSessionToGroup, client, cloudEngine, currentSessionArchive, currentSessionArchived, currentSessionForGroupMove, currentSessionPinned, handleMoveSessionToProject, opencodeClient, ownedSideChatKeys, paletteSessionGroups, parentSideChatIndex, projectTargets, projects.active, projects.chatGroups, projects.homeId, promoteSideChat, restoreSideChatToParent, selectedReadOnlyChild, selectedSessionId, selectedWorkspaceGroupState?.assignments, selectedWorkspaceId, sessionsByWorkspaceId]);
 
   const sessionSearchPaletteItem = useMemo<PaletteItem>(() => ({
     id: "session-search.open",
@@ -4939,6 +5062,7 @@ export function SessionRoute() {
             draftGroup: new URLSearchParams(location.search).get("draftGroup"),
           } });
         } : undefined,
+        onMoveSessionToProject: projects.active ? handleMoveSessionToProject : undefined,
         onRetryWorkspace: (workspaceId) => reloadWorkspaceSessions(workspaceId),
         onForgetWorkspace: (id) => void handleForgetWorkspace(id),
         onOpenCreateWorkspace: handleOpenCreateWorkspace,

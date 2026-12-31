@@ -8,6 +8,11 @@ import type { SessionWaitingKind } from "../status/session-activity-store";
 export type SidebarContextValue = {
   projects?: boolean;
   chatGroups?: import("./chat-groups").ChatGroupControls;
+  projectMoveTargets?: readonly import("./chat-projects").ProjectMoveTarget[];
+  onMoveSessionToProject?: (
+    session: import("./session-selection-store").SessionSelectionRef,
+    target: import("./chat-projects").ProjectMoveTarget,
+  ) => void | Promise<void>;
   draftScope?: string | null;
   parentSideChats?: boolean;
   sideChatStatusById?: Record<string, string>;
