@@ -26,7 +26,7 @@ const SAFE_USERNAME_PATTERN = /^[A-Za-z0-9._-]+$/;
 const LINUX_POLICY_MAX_BYTES = 64 * 1024;
 const GROUP_OR_OTHER_WRITE_MASK = 0o022;
 
-/** @typedef {{ managed: boolean, mode: "managed" | "in_app" | "self", source: string | null }} ManagedUpdatePolicy */
+/** @typedef {{ managed: boolean, mode: "managed" | "in_app" | "self", source: string | null, unanswered?: boolean }} ManagedUpdatePolicy */
 /** @typedef {(file: string, args: string[], options: { timeout: number, windowsHide?: boolean }) => Promise<{ stdout: string }>} CommandExec */
 /** @typedef {{ isFile: () => boolean, isDirectory: () => boolean, uid: number, mode: number, size: number }} FileStatLike */
 
@@ -229,9 +229,11 @@ export async function readWindowsManagedUpdatePolicy({
         : policy.kind === "REG_SZ" && policy.mode === "in_app" ? "in_app" : "self";
       return { managed: mode === "managed", mode, source: registryPath };
     } catch (error) {
-      const reason = error?.killed || error?.message === "Windows registry read timed out" ? "Windows registry read timed out"
+      const timedOut = error?.killed || error?.message === "Windows registry read timed out";
+      const reason = timedOut ? "Windows registry read timed out"
         : "could not read or validate the Windows update registry listing";
-      return policyReadBlocked(registryPath, reason, warn);
+      const blocked = policyReadBlocked(registryPath, reason, warn);
+      return timedOut || String(error?.syscall ?? "").startsWith("spawn") ? { ...blocked, unanswered: true } : blocked;
     }
   }
   return absent;

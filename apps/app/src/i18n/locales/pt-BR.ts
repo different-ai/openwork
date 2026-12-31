@@ -651,6 +651,7 @@ export default {
   "settings.update_published": "Publicado em {date}",
   "settings.update_ready_version": "Pronto para instalar: v{version}",
   "settings.update_unsupported_os": "Esta versão do macOS não é mais suportada pelas novas atualizações do OpenWork.",
+  "settings.update_move_to_applications": "O OpenWork está sendo executado a partir de uma imagem de disco ou pasta somente leitura e, por isso, não consegue se atualizar. Saia do OpenWork, mova-o para a pasta Aplicativos e abra-o a partir dela.",
   "settings.update_uptodate": "Atualizado",
   "settings.updates_desktop_only": "Atualizações estão disponíveis apenas no app desktop.",
   "settings.updates_managed_by_it": "Sua equipe de TI gerencia as atualizações",

@@ -652,6 +652,7 @@ export default {
   "settings.update_published": "公開日 {date}",
   "settings.update_ready_version": "インストール準備完了: v{version}",
   "settings.update_unsupported_os": "このバージョンの macOS は、新しい OpenWork アップデートではサポートされなくなりました。",
+  "settings.update_move_to_applications": "OpenWork はディスクイメージまたは読み取り専用フォルダから実行されているため、アップデートできません。OpenWork を終了し、「アプリケーション」フォルダに移動してから、そこから開いてください。",
   "settings.update_uptodate": "最新です",
   "settings.updates_desktop_only": "アップデートはデスクトップアプリでのみ利用可能です。",
   "settings.updates_managed_by_it": "アップデートは IT チームが管理しています",

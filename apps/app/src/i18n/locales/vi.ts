@@ -652,6 +652,7 @@ export default {
   "settings.update_published": "Phát hành {date}",
   "settings.update_ready_version": "Sẵn sàng cài đặt: v{version}",
   "settings.update_unsupported_os": "Phiên bản macOS này không còn được hỗ trợ bởi các bản cập nhật OpenWork mới.",
+  "settings.update_move_to_applications": "OpenWork đang chạy từ ảnh đĩa hoặc thư mục chỉ đọc nên không thể tự cập nhật. Hãy thoát OpenWork, chuyển ứng dụng vào thư mục Ứng dụng rồi mở từ đó.",
   "settings.update_uptodate": "Đã cập nhật mới nhất",
   "settings.updates_desktop_only": "Cập nhật chỉ khả dụng trong ứng dụng desktop.",
   "settings.updates_managed_by_it": "Bộ phận CNTT của bạn quản lý các bản cập nhật",

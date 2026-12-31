@@ -652,6 +652,7 @@ export default {
   "settings.update_published": "发布时间{date}",
   "settings.update_ready_version": "准备安装：v{version}",
   "settings.update_unsupported_os": "此版本的 macOS 不再受新版 OpenWork 更新支持。",
+  "settings.update_move_to_applications": "OpenWork 正在从磁盘映像或只读文件夹中运行，因此无法自行更新。请退出 OpenWork，将其移到“应用程序”文件夹，然后从那里打开。",
   "settings.update_uptodate": "已是最新",
   "settings.updates_desktop_only": "更新仅在桌面应用中可用。",
   "settings.updates_managed_by_it": "更新由你的 IT 团队管理",

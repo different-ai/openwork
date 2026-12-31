@@ -13,13 +13,24 @@ export function resolveUpdatePolicy(device, denMode, distribution, grace = false
   return { managed: false, pending: distribution === "enterprise" && !grace, policySource: null };
 }
 
-/** @param {{ readDevice: () => { managed: boolean, mode?: string, source?: string | null } | null | Promise<{ managed: boolean, mode?: string, source?: string | null } | null>, readDen: (refresh: boolean) => string | null | Promise<string | null>, distribution: string, allowsGrace?: () => boolean }} options */
+const MAX_UNANSWERED_DEVICE_READS = 10;
+
+/**
+ * A device read that never answered (`unanswered`) says nothing about the policy, so the last
+ * answer from this run stands for a bounded number of reads. Unreadable or invalid policies,
+ * and a run without any answer yet, still block.
+ * @param {{ readDevice: () => { managed: boolean, mode?: string, source?: string | null, unanswered?: boolean } | null | Promise<{ managed: boolean, mode?: string, source?: string | null, unanswered?: boolean } | null>, readDen: (refresh: boolean) => string | null | Promise<string | null>, distribution: string, allowsGrace?: () => boolean }} options */
 export function createUpdatePolicyReader({ readDevice, readDen, distribution, allowsGrace = () => false }) {
+  let answered;
+  let unansweredReads = 0;
   return async (refresh = false) => {
-    const device = await Promise.resolve().then(readDevice).catch(() => {
+    const read = await Promise.resolve().then(readDevice).catch(() => {
       console.warn("[managed-updates] blocking updates: device policy could not be read");
-      return { managed: true, mode: "managed", source: null };
+      return { managed: true, mode: "managed", source: null, unanswered: false };
     });
+    unansweredReads = read?.unanswered ? unansweredReads + 1 : 0;
+    if (!read?.unanswered) answered = { device: read };
+    const device = read?.unanswered && answered && unansweredReads <= MAX_UNANSWERED_DEVICE_READS ? answered.device : read;
     if (device?.managed || (device?.mode === "in_app" && device.source)) return resolveUpdatePolicy(device, null, distribution);
     const mode = await Promise.resolve().then(() => readDen(refresh)).catch(() => null);
     return resolveUpdatePolicy(device, mode, distribution, mode == null && allowsGrace());

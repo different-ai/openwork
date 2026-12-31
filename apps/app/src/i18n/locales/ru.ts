@@ -761,6 +761,7 @@ export default {
   "settings.update_published": "Опубликовано {date}",
   "settings.update_ready_version": "Готово к установке: v{version}",
   "settings.update_unsupported_os": "Эта версия macOS больше не поддерживается новыми обновлениями OpenWork.",
+  "settings.update_move_to_applications": "OpenWork запущен с образа диска или из папки, доступной только для чтения, поэтому не может обновиться. Закройте OpenWork, переместите его в папку «Программы» и откройте оттуда.",
   "settings.update_uptodate": "Актуально",
   "settings.updates_desktop_only": "Обновления доступны только в настольном приложении.",
   "settings.updates_managed_by_it": "Обновлениями управляет ваша ИТ-служба",

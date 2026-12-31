@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createUpdateAnalytics } from "../../../packages/product-analytics/src/analytics-update.ts";
 import { classifyUpdateError } from "./updater-telemetry.mjs";
 import { createRequire } from "node:module";
-import { resolveUpdatePolicy } from "./update-policy.mjs";
+import { createUpdatePolicyReader, resolveUpdatePolicy } from "./update-policy.mjs";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
@@ -98,10 +98,10 @@ function fakeUpdaterHarness({ version, platform, manualNativeStaging }) {
 }
 
 /**
- * @param {{ version: string, platform?: string, manualNativeStaging?: boolean, nativeStagingTimeoutMs?: number, assertActivation?: () => void, osRelease?: string, systemVersion?: string | null, electronNet?: { fetch: Function } | null, initialDirectContentsWrite?: string, readManagedUpdatePolicy?: () => Promise<{ managed: boolean, mode: "managed" | "in_app" | "self", source: string | null }>, env?: Record<string, string | undefined> }} options
+ * @param {{ version: string, platform?: string, manualNativeStaging?: boolean, nativeStagingTimeoutMs?: number, assertActivation?: () => void, osRelease?: string, systemVersion?: string | null, electronNet?: { fetch: Function } | null, initialDirectContentsWrite?: string, readManagedUpdatePolicy?: () => Promise<{ managed: boolean, mode: "managed" | "in_app" | "self", source: string | null }>, readUpdatePolicy?: (refresh?: boolean) => Promise<{ managed: boolean, pending: boolean, policySource: "device" | "den" | null }>, env?: Record<string, string | undefined> }} options
  */
 async function registerFakeUpdaterIpc(
-  { version, platform = "linux", manualNativeStaging = false, nativeStagingTimeoutMs, assertActivation, osRelease, systemVersion, electronNet, initialDirectContentsWrite = "", readManagedUpdatePolicy = async () => ({ managed: false, mode: "self", source: null }), env },
+  { version, platform = "linux", manualNativeStaging = false, nativeStagingTimeoutMs, assertActivation, osRelease, systemVersion, electronNet, initialDirectContentsWrite = "", readManagedUpdatePolicy = async () => ({ managed: false, mode: "self", source: null }), readUpdatePolicy, env },
   {
     arch = process.arch,
     runningUnderARM64Translation = false,
@@ -156,6 +156,7 @@ async function registerFakeUpdaterIpc(
     loadAutoUpdater: async () => { loadCount += 1; return { autoUpdater: harness.updater }; },
     env: resolvedEnv,
     readManagedUpdatePolicy,
+    ...(readUpdatePolicy ? { readUpdatePolicy } : {}),
     platform,
     arch,
     ...(osRelease !== undefined ? { osRelease } : {}),
@@ -1941,9 +1942,66 @@ describe("update telemetry", () => {
       ["download", { message: "unrecognized failure" }, "download", "unknown", "unknown"],
     ];
     for (const [stage, error, expectedStage, failure_reason, responsible] of cases) {
-      assert.deepEqual(classifyUpdateError(stage, error, "0.17.1"), {
+      const { errorCode: _errorCode, ...failure } = classifyUpdateError(stage, error, "0.17.1");
+      assert.deepEqual(failure, {
         stage: expectedStage, failure_reason, responsible, targetVersion: "0.17.1", attemptId: null,
       });
+    }
+  });
+
+  it("names dropped connections and proxy failures, and keeps only a bounded error code", () => {
+    for (const code of ["ERR_CONNECTION_RESET", "ERR_CONNECTION_CLOSED", "ERR_NETWORK_IO_SUSPENDED", "ERR_HTTP2_PING_FAILED", "ERR_QUIC_PROTOCOL_ERROR"]) {
+      assert.partialDeepStrictEqual(classifyUpdateError("download", new Error(`net::${code}`), "0.17.1"), { failure_reason: "connection_lost", errorCode: code });
+    }
+    for (const code of ["ERR_PROXY_CONNECTION_FAILED", "ERR_TUNNEL_CONNECTION_FAILED"]) {
+      assert.partialDeepStrictEqual(classifyUpdateError("check", new Error(`net::${code}`), null), { failure_reason: "proxy", errorCode: code });
+    }
+    assert.partialDeepStrictEqual(classifyUpdateError("check", { code: "ECONNRESET" }, null), { failure_reason: "connection_lost", errorCode: "ECONNRESET" });
+    assert.partialDeepStrictEqual(classifyUpdateError("stage", { code: 9, domain: "SQRLUpdaterErrorDomain" }, "0.17.1"), { failure_reason: "unknown", errorCode: "SQRLUpdaterErrorDomain:9" });
+    assert.equal("errorCode" in classifyUpdateError("check", { code: "C:\\Users\\someone", message: "failed for someone@example.test" }, null), false);
+
+    const events = [];
+    const analytics = createUpdateAnalytics(() => undefined, (event, props) => events.push({ event, ...props }));
+    analytics.failed("0.17.0", "download", analytics.attempt("interval"), { telemetry: classifyUpdateError("download", new Error("net::ERR_CONNECTION_RESET"), "0.17.1") });
+    analytics.failed("0.17.0", "download", analytics.attempt("interval"), { telemetry: { failure_reason: "unknown", errorCode: "private text" } });
+    assert.partialDeepStrictEqual(events[0], { failure_reason: "connection_lost", error_code: "ERR_CONNECTION_RESET" });
+    assert.equal("error_code" in events[1], false);
+  });
+
+  it("keeps a downloaded Windows update when the registry does not answer, and drops it when IT manages updates", async () => {
+    const unmanaged = { managed: false, mode: "self", source: null };
+    const managed = { managed: true, mode: "managed", source: "HKLM\\SOFTWARE\\Policies\\OpenWork" };
+    let device = unmanaged;
+    const { handlers, controls, updater, tempDir } = await registerFakeUpdaterIpc({
+      version: "0.17.1", platform: "win32",
+      readUpdatePolicy: createUpdatePolicyReader({ distribution: "public", readDevice: () => device, readDen: () => null }),
+    });
+    try {
+      await handlers.get("openwork:updater:check")(null, "stable");
+      assert.equal((await handlers.get("openwork:updater:download")()).ok, true);
+      device = { ...managed, unanswered: true };
+      assert.equal((await handlers.get("openwork:updater:getChannel")()).managed, false);
+      assert.equal((await handlers.get("openwork:updater:check")(null, "stable", undefined, { preserveStaged: true })).stagedVersion, "0.17.1");
+      await controls.prepareForQuit();
+      assert.equal(updater.autoInstallOnAppQuit, true);
+      device = managed;
+      assert.equal((await handlers.get("openwork:updater:getChannel")()).managed, true);
+      assert.equal(updater.autoInstallOnAppQuit, false);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("tells the app when macOS cannot update OpenWork where it is running", async () => {
+    const { handlers, nativeUpdater, tempDir } = await registerFakeUpdaterIpc({ version: "0.17.1", platform: "darwin", manualNativeStaging: true });
+    try {
+      const started = once(nativeUpdater, "checking-for-update");
+      const pending = handlers.get("openwork:updater:download")();
+      await started;
+      nativeUpdater.emit("error", new Error("Cannot update while running on a read-only volume."));
+      assert.partialDeepStrictEqual(await pending, { ok: false, readOnlyLocation: true, telemetry: { stage: "stage", failure_reason: "read_only_location" } });
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
     }
   });
 
@@ -2022,6 +2080,7 @@ describe("update telemetry", () => {
           assert.equal(events[0].reason, "install_failed");
           assert.equal(events[0].stage, "apply");
           assert.equal(events[0].failure_reason, "apply_version_mismatch");
+          assert.ok(events[0].seconds_since_quit >= 0 && events[0].seconds_since_quit < 60);
         }
         const fresh = await registerFakeUpdaterIpc({ version: "0.17.1" }, { tempDir, currentVersion: runningVersion });
         assert.equal((await fresh.handlers.get("openwork:updater:getChannel")()).pendingInstall, null);
