@@ -21,7 +21,7 @@ export type Parts = {
   /** @preserve */
   "library.toolbar.back": { label: string; Icon: Glyph }
   /** @preserve */
-  "library.toolbar.add": { label: string; Icon: Glyph; kind: "connection" | "skill" | "plugin" | "mcp"; disabled: boolean; browseOnly: boolean }
+  "library.toolbar.add": { label: string; Icon: Glyph; kind: "connection" | "skill" | "plugin" | "mcp" | "model"; disabled: boolean; browseOnly: boolean }
   /** @preserve */
   "library.toolbar.more": { label: string; Icon: Glyph; restricted: boolean }
   /** @preserve */

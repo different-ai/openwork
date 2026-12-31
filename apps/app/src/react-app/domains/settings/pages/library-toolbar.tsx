@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { useRef, type ReactNode } from "react";
-import { ArrowLeft, ChevronDown, Compass, FileText, Link2, Package, Plug, Plus, RefreshCw } from "lucide-react";
+import { ArrowLeft, ChevronDown, Compass, FileText, Link2, Package, Plug, Plus, RefreshCw, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
@@ -41,6 +41,7 @@ export function LibraryToolbar(props: {
   onSearch: (query: string) => void;
   onAdd: (kind: LibraryAddKind) => void;
   onBrowse: () => void;
+  onManageModels?: () => void;
   onBack: () => void;
   onRefresh?: () => void;
   busy: boolean;
@@ -59,7 +60,8 @@ export function LibraryToolbar(props: {
     }
   };
   const label = props.browsing ? t("extensions.connector_catalog_filter") : t("extensions.search_library");
-  const action = props.filter === "skill" ? "skill" : props.filter === "plugin" ? "plugin" : "connection";
+  const action = props.filter === "model" && props.onManageModels ? "model"
+    : props.filter === "skill" ? "skill" : props.filter === "plugin" ? "plugin" : "connection";
   const options = [
     { kind: "connection", label: t(props.restricted ? "extensions.discover_more" : "extensions.add_connector_short"), icon: Plug },
     { kind: "skill", label: t("extensions.add_skill_short"), icon: FileText },
@@ -68,7 +70,8 @@ export function LibraryToolbar(props: {
   ] as const;
   const choose = (kind: LibraryAddKind) => kind === "connection" ? props.onBrowse() : props.onAdd(kind);
   const browseOnly = props.restricted && action === "connection";
-  const primaryAction = options.find(item => item.kind === action) ?? options[0];
+  const primaryAction = action === "model" ? { label: t("extensions.manage_providers") } : options.find(item => item.kind === action) ?? options[0];
+  const needsCreate = action === "skill" || action === "plugin";
   const disabled = Boolean(props.disabledReason);
   return (
     <PublicPart path="library.toolbar" value={{ category: props.filter, browsing: props.browsing, guided: true }}>
@@ -121,10 +124,10 @@ export function LibraryToolbar(props: {
             </PublicPart>
           ) : (
             <div className="ml-auto inline-flex shrink-0 items-stretch" role="group" aria-label={t("extensions.library_actions")}>
-              <PublicPart path="library.toolbar.add" value={{ kind: action, label: primaryAction.label, Icon: browseOnly ? Compass : Plus, disabled: action !== "connection" && disabled, browseOnly }}>
+              <PublicPart path="library.toolbar.add" value={{ kind: action, label: primaryAction.label, Icon: action === "model" ? Settings2 : browseOnly ? Compass : Plus, disabled: needsCreate && disabled, browseOnly }}>
                 {({ label, Icon, disabled }) => (
                   <Button ref={focusTrigger} size="sm" className="rounded-l-lg rounded-r-none border-0 pr-2.5 text-[13px]" disabled={disabled}
-                    title={action === "connection" ? undefined : props.disabledReason} onClick={() => choose(action)}>
+                    title={needsCreate ? props.disabledReason : undefined} onClick={() => action === "model" ? props.onManageModels?.() : choose(action)}>
                     <Icon strokeWidth={1.5} />{label}
                   </Button>
                 )}

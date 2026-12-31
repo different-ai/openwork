@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext } from "react"
 import { denOriginComparisonKey, readDenSettings } from "@/app/lib/den"
-import { denDashboardUrl, denProviderAccessUrl } from "@/app/lib/den-dashboard-links"
+import { denConnectorSetupUrl, denDashboardUrl, denProviderAccessUrl } from "@/app/lib/den-dashboard-links"
 
 export const organizationRoot = "/settings/organization"
 
@@ -22,6 +22,24 @@ export function useOrganizationNavigation() {
 }
 
 type ManagementAction = "members" | "gatewayLimits" | "gatewayProviders" | "billing" | { providerId: string }
+
+export function connectorSetupDestination(
+  navigation: Pick<OrganizationNavigation, "allowed" | "open"> | null,
+  activeBaseUrl: string,
+  baseUrl: string,
+  presetId: string,
+  openLink: (url: string) => void,
+) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(presetId)) return null
+  const href = denConnectorSetupUrl(baseUrl, presetId)
+  if (!href) return null
+  const destination = new URL(href).pathname.slice("/dashboard/".length)
+  if (navigation && denOriginComparisonKey(activeBaseUrl) === denOriginComparisonKey(baseUrl)
+    && navigation.allowed(destination)) {
+    return { internal: true, open: () => navigation.open(destination) }
+  }
+  return { internal: false, open: () => openLink(href) }
+}
 
 export function openOrganizationPage(
   navigation: Pick<OrganizationNavigation, "allowed" | "open"> | null,

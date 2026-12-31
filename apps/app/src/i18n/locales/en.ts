@@ -1032,6 +1032,8 @@ export default {
   "extensions.add_plugin_remove_component": "Remove {kind}",
   "extensions.create_mcp_submit_sign_in": "Add and sign in",
   "extensions.add_connector_short": "Add connector",
+  "extensions.manage_providers": "Manage AI providers",
+  "extensions.connector_set_up_admin": "Set up in Admin",
   "extensions.add_custom_connector": "Add custom connector",
   "extensions.add_connector_title": "Add a connector",
   "extensions.custom_connector": "Custom connector",
