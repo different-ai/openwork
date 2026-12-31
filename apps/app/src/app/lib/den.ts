@@ -490,6 +490,7 @@ export type DenExternalMcpConnection = {
   grantedScopes?: string[];
   tenantId?: string | null;
   nativeProviderKey?: string | null;
+  createdByName?: string;
   createdByYou?: boolean;
   access?: DenConnectionAccess;
   requiredByCount?: number;
@@ -2214,7 +2215,8 @@ function parseDenExternalMcpConnection(value: unknown): DenExternalMcpConnection
     ...(Array.isArray(value.grantedScopes) ? { grantedScopes: readStringArray(value.grantedScopes) } : {}),
     ...(typeof value.tenantId === "string" || value.tenantId === null ? { tenantId: value.tenantId } : {}),
     ...(typeof value.nativeProviderKey === "string" || value.nativeProviderKey === null ? { nativeProviderKey: value.nativeProviderKey } : {}),
-    ...(value.createdByYou === true ? { createdByYou: true } : {}),
+    ...(typeof value.createdByName === "string" ? { createdByName: value.createdByName.trim() } : {}),
+    ...(typeof value.createdByYou === "boolean" ? { createdByYou: value.createdByYou } : {}),
     ...(isRecord(value.access) ? {
       access: { orgWide: value.access.orgWide === true, memberIds: readStringArray(value.access.memberIds), teamIds: readStringArray(value.access.teamIds) },
     } : {}),

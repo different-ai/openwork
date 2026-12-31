@@ -1,5 +1,7 @@
 /** @jsxImportSource react */
 import { ConnectionDeviceSettings } from "@/react-app/design-system/mcp-app-devices";
+import { useOrganizationNavigation } from "@/react-app/infra/organization-navigation";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -169,8 +171,7 @@ import { ConnectorAccessBar, ConnectorAccessLabel, ConnectorAccessMenu, Connecto
 import { LibraryRowMenu, type LibraryRowMenuAction } from "./library-row-menu";
 import { kindLabel, LibrarySharePage, targetsFor } from "./library-share-page";
 import {
-  openInDenLibraryUrl,
-  shouldShowOpenInDenAction,
+  denLibraryDestination,
   type DenLibraryTarget,
 } from "../open-in-den";
 
@@ -458,6 +459,7 @@ export function McpView(props: McpViewProps) {
   const cloudSession = useCloudSession();
   const denAuth = useDenAuth();
   const denBaseUrl = readDenSettings().baseUrl;
+  const organization = useOrganizationNavigation();
   const useRoutedDetail = typeof props.onDetailIdChange === "function";
   const [detailParent, setDetailParent] = useState<{ childId: string; plugin: CloudImportedPlugin } | null>(null);
   const [detailTarget, setDetailTarget] = useState<ExtensionDetailTarget | null>(null);
@@ -551,17 +553,23 @@ export function McpView(props: McpViewProps) {
   const detailOrgMcpItem = activeTarget?.kind === "org-mcp" ? activeTarget.item : null;
   const detailPresentation = useRoutedDetail ? "page" : "dialog";
   const openInDenAction = (target: DenLibraryTarget): ReactNode => {
-    if (!shouldShowOpenInDenAction(denBaseUrl, cloudSession.isSignedIn, target)) return null;
-    const url = openInDenLibraryUrl(denBaseUrl, target);
-    if (!url) return null;
+    if (!cloudSession.isSignedIn || !denBaseUrl.trim()) return null;
+    const destination = denLibraryDestination(target);
+    if (!destination) return null;
+    const admin = organization?.allowed(destination.admin) ? organization : null;
+    const navigate = () => admin
+      ? admin.open(destination.admin)
+      : void openDesktopUrl(new URL(destination.library, denBaseUrl).toString());
     return (
-      <PublicPart path="library.detail.openInDen" value={{ label: t("extensions.open_in_den"), Icon: ArrowUpRight }}>
-        {({ label, Icon }) => (
+      <PublicPart path="library.detail.openInDen" value={{ label: admin ? t("extensions.open_in_admin") : t("extensions.open_in_den"), Icon: admin ? Settings2 : ArrowUpRight }}>
+        {({ label, Icon }) => detailPresentation === "page" ? (
+          <DropdownMenuItem onClick={navigate}><Icon />{label}</DropdownMenuItem>
+        ) : (
           <Button
             variant="outline"
             size="sm"
             className="w-fit"
-            onClick={() => void openDesktopUrl(url)}
+            onClick={navigate}
           >
             {label}
             <Icon size={13} />
@@ -1447,7 +1455,8 @@ export function McpView(props: McpViewProps) {
     return () => pickAccess([{ key: item.id, name: item.name, local: false, connection, audience }], "shared");
   };
   const copyLibraryLink = (target: DenLibraryTarget) => {
-    const url = cloudSession.isSignedIn && openInDenLibraryUrl(denBaseUrl, target);
+    const destination = cloudSession.isSignedIn && denBaseUrl.trim() && denLibraryDestination(target);
+    const url = destination && new URL(destination.library, denBaseUrl).toString();
     return url ? async () => {
       try {
         await navigator.clipboard.writeText(url);
@@ -1588,7 +1597,7 @@ export function McpView(props: McpViewProps) {
             triggerHint={t("extensions.detail_triggers_skill_hint")}
             openFileLabel={t("extensions.detail_open_skill")}
             contentPreview={detailSkillContent ?? undefined}
-            configSlot={openInDenAction({ id: detailSkill.path })}
+            managementAction={openInDenAction({ id: detailSkill.path })}
             onReveal={detailSkill.path && detailSkill.origin !== "openwork-connect" ? () => {
               void revealDesktopItemInDir(detailSkill.path);
             } : undefined}
@@ -1684,7 +1693,7 @@ export function McpView(props: McpViewProps) {
           ]}
           showEnablementCard
           onChat={chatWith({ connectors: [detailConnectMcp.name] })}
-          configSlot={openInDenAction({ id: detailConnectMcp.id ?? detailConnectMcp.name })}
+          managementAction={openInDenAction({ id: detailConnectMcp.id ?? detailConnectMcp.name })}
         />
       ) : null}
 
@@ -1773,7 +1782,8 @@ export function McpView(props: McpViewProps) {
                 onOpen: () => openPluginFile(detailPlugin, file),
               };
             })}
-            configSlot={openInDenAction({ id: `marketplace:installed:${detailPlugin.pluginId}`, pluginId: detailPlugin.pluginId })}
+            managementAction={openInDenAction({ id: `marketplace:installed:${detailPlugin.pluginId}`, pluginId: detailPlugin.pluginId })}
+            showEnablementCard={detailPresentation !== "page"}
             onChat={chatWith(chat)}
             onShare={shareOwned(detailPlugin.pluginId)}
             onUninstall={props.removeCloudPlugin && props.hasLocalPluginCopy?.(detailPlugin.pluginId) ? () => {
@@ -1817,7 +1827,7 @@ export function McpView(props: McpViewProps) {
                 ? [{ label: t("extensions.detail_fact_collection"), value: file.marketplaceName }]
                 : []),
             ]}
-            configSlot={openInDenAction({ id: `marketplace:installed:${plugin.pluginId}`, pluginId: plugin.pluginId })}
+            managementAction={openInDenAction({ id: `marketplace:installed:${plugin.pluginId}`, pluginId: plugin.pluginId })}
             onChat={chatWith(chat)}
           />
         );
@@ -1834,13 +1844,11 @@ export function McpView(props: McpViewProps) {
         const connectingBusy = props.orgMcpConnectingId === connection.id;
         const disconnectingBusy = props.orgMcpDisconnectingId === connection.id;
         const cloudConnection = libraryCloud.items.find((item) => item.type === "connection" && item.id === connection.id);
-        const addedBy = cloudConnection?.edges.find((edge) => edge.kind === "person");
-        const currentMember = libraryDirectory?.currentMemberId ?? null;
-        const addedByMe = Boolean(cloudConnection?.edges.some((edge) => edge.kind === "mine" || (edge.kind === "person" && edge.sharedById === currentMember)));
+        const addedByMe = connection.createdByYou ?? Boolean(cloudConnection?.edges.some((edge) => edge.kind === "mine"));
         const ownPlugin = [...libraryCloud.pluginById.values()].find((plugin) =>
           libraryCloud.ownedPluginIds.has(plugin.id) && plugin.name.toLowerCase() === connectionPluginName(detailOrgMcpItem.name));
         const canCheck = Boolean(guided && canConfigureConnectors && recordedState === "Ready");
-        const denUrl = cloudSession.isSignedIn && openInDenLibraryUrl(denBaseUrl, { id: detailOrgMcpItem.id });
+        const copyLink = copyLibraryLink({ id: detailOrgMcpItem.id });
         const displayName = ownPlugin?.name ?? detailOrgMcpItem.name;
         return (
           <ExtensionDetailModal
@@ -1873,8 +1881,8 @@ export function McpView(props: McpViewProps) {
                 value: connection.credentialMode === "shared" ? t("extensions.detail_account_org") : connection.authType === "apikey" ? t("extensions.detail_account_your_key") : t("extensions.detail_account_yours"),
               },
               ...(recordedState === "Ready" && connection.readiness ? [{ label: "Last checked", value: new Date(connection.readiness.checkedAt).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" }) }] : []),
-              ...(addedBy?.kind === "person" && addedBy.sharedByName
-                ? [{ label: t("extensions.detail_fact_added_by"), value: addedBy.sharedByName }]
+              ...(connection.createdByName
+                ? [{ label: t("extensions.detail_fact_added_by"), value: connection.createdByName }]
                 : []),
             ]}
             connectLabel={orgMcpConnectionActionLabel(connection)}
@@ -1885,12 +1893,18 @@ export function McpView(props: McpViewProps) {
             uninstallLabel={t("mcp.org_connection_disconnect_action")}
             onChat={chatWith({ connectors: [displayName] })}
             onShare={accessRows.has(detailOrgMcpItem.id) ? shareAccess(detailOrgMcpItem.id) : shareConnection(detailOrgMcpItem)}
-            moreActions={denUrl || canCheck ? (
+            managementAction={openInDenAction({ id: detailOrgMcpItem.id })}
+            moreActions={copyLink || canCheck ? (
               <PublicPart path="library.detail.options" value={{ canCheck }}>
-                <LibraryRowMenu name={displayName} detail readOnly canEdit={false} canDuplicate={false} shared={false}
-                  onCopyLink={copyLibraryLink({ id: detailOrgMcpItem.id })}
-                  onCheck={canCheck ? () => void checkAgain(connection.id) : undefined}
-                  onOpenInDen={denUrl ? () => void openDesktopUrl(denUrl) : undefined} />
+                {detailPresentation === "page" ? <>
+                  {copyLink && <PublicPart path="library.inventory.entry.menu.copyLink" value={{ label: t("file_actions.copy_link") }}>
+                    {({ label }) => <DropdownMenuItem onClick={copyLink}>{label}</DropdownMenuItem>}
+                  </PublicPart>}
+                  {canCheck && <PublicPart path="library.setup.verify" value={{ location: "detail", busy: false, disabled: false }}>
+                    <DropdownMenuItem onClick={() => void checkAgain(connection.id)}>Check again</DropdownMenuItem>
+                  </PublicPart>}
+                </> : <LibraryRowMenu name={displayName} detail readOnly canEdit={false} canDuplicate={false} shared={false}
+                  onCopyLink={copyLink} onCheck={canCheck ? () => void checkAgain(connection.id) : undefined} />}
               </PublicPart>
             ) : null}
             closeOnUninstall={false}
