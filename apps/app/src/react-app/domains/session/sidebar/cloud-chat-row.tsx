@@ -41,15 +41,18 @@ export function CloudChatRow({ chat, org, scope, selected, pinned, standalone, a
       if (unread) store.clearUnread(key)
       else store.markUnread(key)
     } })
-  if (standalone && chat.hasOpenWebCodingTask) {
-    actions.push({ type: "item", id: "original", label: "Continue coding in original Web chat", icon: <ExternalLink />,
-      onSelect: () => { window.open(`/session/${encodeURIComponent(sessionId)}?originalWebChat=1`, "_blank", "noopener,noreferrer") } })
-  }
   if (standalone) {
     const href = new URL(`/cloud-chats?chat=${encodeURIComponent(sessionId)}`, window.location.origin).href
-    actions.push({ type: "separator" }, { type: "item", id: "open", label: "Open in new tab", icon: <ExternalLink />,
-      onSelect: () => { window.open(href, "_blank", "noopener,noreferrer") } },
-    { type: "item", id: "copy", label: "Copy link", icon: <Copy />, onSelect: async () => {
+    const openTab = (id: string, label: string, url: string) => {
+      actions.push({ type: "item", id, label, icon: <ExternalLink />,
+        onSelect: () => { window.open(url, "_blank", "noopener,noreferrer") } })
+    }
+    actions.push({ type: "separator" })
+    if (chat.hasOpenWebCodingTask) {
+      openTab("original", "Continue coding in original Web chat", `/session/${encodeURIComponent(sessionId)}?originalWebChat=1`)
+    }
+    openTab("open", "Open in new tab", href)
+    actions.push({ type: "item", id: "copy", label: "Copy link", icon: <Copy />, onSelect: async () => {
       try { await navigator.clipboard.writeText(href); toast.success("Link copied") }
       catch { toast.error("Couldn’t copy the link.") }
     } })
