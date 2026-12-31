@@ -26,6 +26,8 @@ export type Parts = {
   "library.connector.mark": { custom: boolean }
   /** @preserve */
   "library.connector.destination": { place: "account" | "computer"; Icon: Glyph; disabled: boolean }
+  "library.connector.scope": { scope: "computer" | "cloud"; label: string }
+  "library.connector.tabs": { label: string; cloud: boolean }
   /** @preserve */
   "library.connector.access": { place: Place; label: string; Icon: Glyph }
   /** @preserve */

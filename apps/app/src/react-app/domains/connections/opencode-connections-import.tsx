@@ -67,12 +67,18 @@ function Rows(props: { rows: OpencodeImportRow[] }) {
 }
 
 export function OpencodeConnectionsImport(props: {
+  suggestion?: boolean;
   source: OpencodeConnectionsImportSource;
   stateOf: (name: string) => { label: string; ready: boolean } | null;
 }) {
   const queryClient = useQueryClient();
+  const dismissalKey = `openwork.opencodeImport.dismissed:${props.source.workspaceId}`;
+  const [dismissed, setDismissed] = useState(() => {
+    try { return props.suggestion && localStorage.getItem(dismissalKey) === "1"; }
+    catch { return false; }
+  });
   const queryKey = ["opencode-import", "connections", props.source.workspaceId];
-  const preview = useQuery({ queryKey, queryFn: props.source.preview, enabled: Boolean(props.source.workspaceId), retry: false });
+  const preview = useQuery({ queryKey, queryFn: props.source.preview, enabled: !dismissed && Boolean(props.source.workspaceId), retry: false });
   const [results, setResults] = useState<OpencodeConnectionImportResult[] | null>(null);
   const importing = useMutation({
     mutationFn: props.source.importConnections,
@@ -83,6 +89,7 @@ export function OpencodeConnectionsImport(props: {
     },
   });
 
+  if (dismissed) return null;
   if (results) {
     const imported = results.filter((result) => result.status === "imported").length;
     return (
@@ -116,6 +123,16 @@ export function OpencodeConnectionsImport(props: {
           </PublicPart>
           {fresh.length > 0 ? <p className="truncate text-xs leading-5 text-dls-secondary">{fresh.map((item) => item.name).join(", ")}</p> : null}
         </div>
+        {props.suggestion && (
+          <PublicPart path="connections.import.dismiss" value={{ label: t("question_modal.dismiss"), disabled: importing.isPending }}>
+            {({ label, disabled }) => (
+              <Button variant="ghost" size="sm" className="ms-auto" disabled={disabled} onClick={() => {
+                setDismissed(true);
+                try { localStorage.setItem(dismissalKey, "1"); } catch {}
+              }}>{label}</Button>
+            )}
+          </PublicPart>
+        )}
         {fresh.length > 0 ? (
           <Button
             size="sm"

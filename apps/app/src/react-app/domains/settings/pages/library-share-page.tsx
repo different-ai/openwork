@@ -68,6 +68,7 @@ export function kindLabel(taxonomy: ExtensionTaxonomy) {
 }
 
 export function LibrarySharePage(props: {
+  dialog?: boolean;
   name: string;
   description: string | null;
   instructions?: string;
@@ -110,6 +111,7 @@ export function LibrarySharePage(props: {
 
   return (
     <LibraryPage
+      dialog={props.dialog}
       title={props.name}
       subtitle={[kindLabel(props.taxonomy), props.description?.trim()].filter(Boolean).join(" · ")}
       icon={props.icon}
@@ -194,7 +196,7 @@ export function LibrarySharePage(props: {
           <Info size={15} className="mt-0.5 shrink-0" />
           <span>
             {whatTheyGet(props.taxonomy)}
-            {shared && directory ? ` ${t("extensions.share_people_count", { count: String(libraryAudiencePeopleCount(audience, directory)) })}` : ""}
+            {shared && directory && libraryAudiencePeopleCount(audience, directory) > 1 ? ` ${t("extensions.share_people_count", { count: String(libraryAudiencePeopleCount(audience, directory)) })}` : ""}
           </span>
         </p>
       </PublicPart>

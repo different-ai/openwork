@@ -55,12 +55,14 @@ export type Parts = {
   "connections.signIn.mcp.guidance": { label: string }
   /** @preserve */
   "connections.add.heading": { title: string }
+  "connections.add.back": { label: string; disabled: boolean }
   /** @preserve */
   "connections.add.name": { placeholder: string }
   /** @preserve */
   "connections.add.oauth": {}
   /** @preserve */
   "connections.import.preview": { available: number; problems: number; busy: boolean }
+  "connections.import.dismiss": { label: string; disabled: boolean }
   /** @preserve */
   "connections.import.receipt": { imported: number }
   /** @preserve */

@@ -155,10 +155,11 @@ test("the ejected Library row keeps host actions, eligibility and protected stat
     connecting={connecting} onClick={details} nextActionLabel="Continue" onNextAction={connect}
     statusChip={{ label: "Needs setup", tone: "setup" }} />);
   await row();
-  const native = container.innerHTML;
+  const markup = () => container.innerHTML.replace(/id="base-ui-_r_[a-z0-9]+_"/g, 'id="base-ui-generated"');
+  const native = markup();
   const report = await apply(copies);
   expect(host.read("library.inventory.entry")?.render?.owner).toBe("my-library-entry/layout");
-  expect(container.innerHTML).toBe(native);
+  expect(markup()).toBe(native);
   expect(JSON.stringify(report)).not.toContain("Private");
   await click(get("[data-library-row]"));
   await click(get("[aria-label=Continue]"));
@@ -170,13 +171,13 @@ test("the ejected Library row keeps host actions, eligibility and protected stat
   await row();
   await apply([], { library: { inventory: { entry: { render: ({ slots }) => <aside>{slots.details}{slots.badge}</aside> } } } });
   expect(host.errors("library.inventory.entry")).toBe(1);
-  expect(container.innerHTML).toBe(native);
+  expect(markup()).toBe(native);
   await apply([], { library: { inventory: { entry: { render: ({ slots }) => (
     <aside>{slots.details}{slots.badge}<div>{slots.badge}</div>{slots.actions}</aside>
   ) } } } });
   expect(host.errors("library.inventory.entry")).toBe(1);
   expect(container.querySelectorAll("[data-library-status]")).toHaveLength(1);
-  expect(container.innerHTML).toBe(native);
+  expect(markup()).toBe(native);
   await apply([]);
   expect(host.errors("library.inventory.entry")).toBe(0);
   await click(get("[aria-label=Continue]"));

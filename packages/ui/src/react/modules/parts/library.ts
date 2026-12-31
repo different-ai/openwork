@@ -7,6 +7,8 @@ type Section = "mac" | "mine" | "openwork"
 type Status = "hidden" | "blocked" | "attention" | "setup" | "ready"
 
 export type Parts = {
+  /** @preserve */
+  "library.accountView": {}
   "library.view": {}
   "library.heading": { label: string }
   /** @preserve */
@@ -29,6 +31,9 @@ export type Parts = {
   /** @preserve */
   "library.catalog": { guided: boolean; preview: boolean; state: "ready" | "error" | "loading" }
   "library.inventory": { category: Category; searching: boolean; onlyNeedsSignIn: boolean; count: number; loading: boolean; signedOut: boolean }
+  "library.inventory.preview": { disabled: boolean }
+  "library.dialog": { busy: boolean }
+  "library.dialog.back": { label: string; disabled: boolean }
   "library.inventory.section": { section: Section; count: number; slots: { heading: ReactNode; rows: ReactNode } }
   "library.inventory.section.heading": { section: Section; label: string; locked: boolean }
   "library.inventory.entry": {
