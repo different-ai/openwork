@@ -11,6 +11,8 @@ import type { PersistentModel } from "@openwork/types/den/remote-sessions";
 import type { DenClient } from "@/app/lib/den";
 import { createExtensionHolds } from "./extension-holds";
 import { servicePeers } from "./extension-services";
+import type { LocalPreview } from "./local-preview";
+import type { LocalBackend } from "./local-backend";
 import { workspaceHooks } from "./workspace-hooks";
 import { mediaAccess } from "./media-access";
 import { savedConsent } from "./media-memory";
@@ -61,7 +63,10 @@ async function activateBundle(code: string, call: Call, current: Check, signal: 
   }
 }
 
-export function extensionSession(client: Client, organizationId: string, userId: string, holds = createExtensionHolds()) {
+type PreviewFor = (scope: Member & { consumer: Pick<ExtensionPin, "id" | "revision" | "digest">; signal: AbortSignal }) => LocalPreview | undefined;
+type BackendFor = (scope: Member & { consumer: Pick<ExtensionPin, "id" | "revision" | "digest">; signal: AbortSignal }) => readonly LocalBackend[];
+
+export function extensionSession(client: Client, organizationId: string, userId: string, holds = createExtensionHolds(), previewFor?: PreviewFor, backendFor?: BackendFor) {
   const pins = new Map<string, ExtensionPin[]>();
   const providers = new Map<string, ExtensionPin[]>();
   const revisions = new Map<string, Map<string, number>>();
@@ -150,6 +155,12 @@ export function extensionSession(client: Client, organizationId: string, userId:
           check(current, signal);
           return response;
         };
+        const localPreview = release.servicePermissions?.some(key => key.endsWith(".preview.watch"))
+          ? previewFor?.({ organizationId, userId, memberId, consumer: { id: pin.id, revision: pin.revision, digest: pin.digest }, signal })
+          : undefined;
+        const localBackends = release.servicePermissions?.length
+          ? backendFor?.({ organizationId, userId, memberId, consumer: { id: pin.id, revision: pin.revision, digest: pin.digest }, signal })
+          : undefined;
         const host = Object.freeze({
           ...peers,
           ...(release.media && { "openwork:media": mediaAccess(pin.name, release.media, current, signal, undefined, savedConsent(organizationId, memberId, pin.id, pin.digest)) }),
@@ -159,6 +170,8 @@ export function extensionSession(client: Client, organizationId: string, userId:
           }) }),
           ...(release.servicePermissions && servicePeers({
             memberId, permissions: release.servicePermissions, signal, send,
+            ...(localPreview && { localPreview }),
+            ...(localBackends && { localBackends }),
             frames: async (query, request) => {
               check(current, signal);
               const response = await client.requestOrganization(organizationId, location(pin) + "/frames?" + query, {

@@ -468,6 +468,7 @@ test("first install requires one explicit audience, resolves active members and 
   const preview = JSON.parse(cli.out.join(""))
   const audience = { mode: "members", members: [ownerId, memberId] }
   assert.equal(preview.dryRun, true)
+  assert.match(preview.backendValidation, /approved operator binding.*dry run does not verify/)
   assert.deepEqual(preview.audience, audience)
   assert.equal(preview.count, 2)
   assert.deepEqual(preview.permissions, release.permissions)
@@ -485,6 +486,9 @@ test("first install requires one explicit audience, resolves active members and 
   assert.equal(await everyone.run(...command, "--everyone", "--dry-run"), 0)
   assert.match(everyone.out.join(""), /including future members \(2 current\)/)
   assert.match(everyone.out.join(""), /full page privileges/)
+  const unavailable = pilots({ installations: [], write: { status: 400, body: { error: "invalid_backend" } } })
+  assert.equal(await unavailable.run(...command, "--none"), 1)
+  assert.match(unavailable.err.join(""), /approved operator binding.*dry run does not verify/)
 })
 
 test("upgrade, rollback and repeat installations preserve assignment and require an exact release acknowledgement", async () => {

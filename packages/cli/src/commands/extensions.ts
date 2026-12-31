@@ -265,6 +265,9 @@ async function put(context: Context, session: Session, target: string, body: unk
     if (error instanceof ApiError && error.code === "invalid_model_route") {
       throw new CliError("invalid_model_route", "Check the active model grant, official Responses endpoint and organization-funded credential. Review the connection again with --provider.")
     }
+    if (error instanceof ApiError && error.code === "invalid_backend") {
+      throw new CliError("invalid_backend", "The server could not validate this backend. Check the approved operator binding, descriptor and service availability. A local dry run does not verify them.")
+    }
     if (error instanceof ApiError && error.status === 409) {
       if (error.code === "custom_model_behavior_limit") throw new CliError(error.code, error.message)
       throw new CliError("conflict", "The release or audience may have changed. Review the latest selection with --dry-run before retrying.")
@@ -377,6 +380,7 @@ async function change(context: ChangeContext, mode: "install" | "remove") {
     organizationId, id, expectedRevision, expectedAudienceRevision, approvedDigest, mode, revision, dryRun: flags.dryRun, unchanged,
     modelRoute: release?.modelRoute, behaviors: release?.behaviors, behaviorPermissions: release?.behaviorPermissions,
     computerService: computer,
+    ...(release?.backend && !computer && { backendValidation: "The server requires an approved operator binding and a reachable matching service. A dry run does not verify either." }),
     previousVersion: current?.version, previousDigest: current?.digest, version: target.version, ...preview.details, ...access.details,
   }
   const title = unchanged ? "Already installed" : flags.dryRun ? "Would " + mode : release ? "Installed" : "Removed"
@@ -385,6 +389,7 @@ async function change(context: ChangeContext, mode: "install" | "remove") {
     ...(current ? ["Previous release  " + current.version + "  revision " + expectedRevision + "  " + current.digest] : []),
     ...(expectedAudienceRevision ? ["Audience revision  " + expectedAudienceRevision] : []),
     ...(release ? behaviorDetails(release) : []),
+    ...(release?.backend && !computer ? ["Backend  Requires an approved operator binding and reachable matching service; dry run does not verify either."] : []),
     "Approved digest  " + approvedDigest, ...(revision ? ["Release revision  " + revision] : []),
     (release ? "Audience  " : "Revoked audience  ") + preview.lines, ...access.lines, ...computerDetails(computer), activation,
   ].join("\n"))
