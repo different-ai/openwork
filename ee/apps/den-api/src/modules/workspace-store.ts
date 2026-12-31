@@ -166,7 +166,7 @@ export async function change(tx: Tx, room: Resource, input: WorkspaceOperation):
   switch (input.op) {
     case "put": case "remove":
       changeRecord(state, room.rules, room.memberId, room.space.revision, input)
-      break
+      return save(tx, room, state)
     case "share": case "grant":
       await share(tx, room, input)
       break

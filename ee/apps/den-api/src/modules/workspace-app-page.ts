@@ -40,7 +40,6 @@ export async function writeGuestRecord(tx: Tx, room: Pick<Resource, "space" | "s
     ? { ...item, op: "remove" } : { ...item, op: "put", data: input.data })
   if (!op.success || (op.data.op !== "put" && op.data.op !== "remove")) denied()
   changeRecord(state, link.resources, "guest_" + link.actor, room.space.revision, op.data)
-  state.pending = null
   await save(tx, room, state)
   return { saved: true as const }
 }
