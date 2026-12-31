@@ -317,8 +317,6 @@ async function startManagedOpencodeServer(
     });
   } catch (error) {
     await processLifecycle.close();
-    // A cold executable can stall before its first log. Reuse only the time
-    // left in the late-output window, including the cost of stopping it.
     if (retrySilentStart && performance.now() - startedAt < MAX_STARTUP_MS) {
       return startManagedOpencodeServer(options, hostname, port, startedAt);
     }
