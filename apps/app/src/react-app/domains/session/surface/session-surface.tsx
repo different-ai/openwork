@@ -2721,7 +2721,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (mcpConnectPushRef.current !== pushId) return;
       const freshServers = [...localServers, ...connect.mcpServers];
       const freshStatuses = { ...connect.mcpStatuses, ...localStatuses };
-      const freshStatus = freshServers.length ? null : "No MCP servers loaded.";
+      const freshStatus = freshServers.length ? null : "No connectors loaded.";
       setToolMcpServers(freshServers);
       setToolMcpStatuses(freshStatuses);
       setToolMcpStatus(freshStatus);
@@ -2746,7 +2746,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
     const servers = [...localServers, ...cachedConnect.mcpServers];
     const statuses = { ...cachedConnect.mcpStatuses, ...localStatuses };
-    const status = servers.length ? null : "No MCP servers loaded.";
+    const status = servers.length ? null : "No connectors loaded.";
     setToolMcpServers(servers);
     setToolMcpStatuses(statuses);
     setToolMcpStatus(status);

@@ -1,14 +1,6 @@
 # Choose who can use an AI provider
 
-`providerAudience` · included on Cloud · opt-in on self-hosted · @benjaminshafii
-
-On self-hosted deployments with the flag off, the picker adds connections only on this device.
-
-![Original device-only picker](before.png)
-
-On Cloud or after enabling the feature on a self-hosted installation, open Settings → AI Providers or choose Connect more providers from chat. Both start on Just for me. Personal connections do not require an OpenWork account. Organization overrides apply only after sign-in; the deployment rollout controls the signed-out flow.
-
-[Open the Settings picker](personal.png)
+On Cloud and self-hosted deployments, open Settings → AI Providers or choose Add a provider from the model picker in chat. Both open the same searchable list. Signed in, Personal and Organization are tabs, and settings opens the picker on the tab you were viewing. Signed out, only personal providers are listed, with a link to sign in and add one for your organization. Personal connections do not require an OpenWork account. Organization overrides apply only after sign-in.
 
 ![Add provider from chat](chat.png)
 
@@ -34,6 +26,6 @@ Only the tested model is selected initially. Search **Models they can use** to c
 
 ![Select specific models](models.png)
 
-The settings list separates personal connections from organization providers. A provider's menu includes Manage models and access for managers. Existing personal credentials do not change. Turning off the flag restores the previous interface without changing stored keys or grants. Revoke grants in AI Gateway.
+The settings list separates personal connections from organization providers. A provider's menu includes Manage models and access for managers. Existing personal credentials do not change. Revoke grants in AI Gateway.
 
 ![Personal and organization providers](settings.png)

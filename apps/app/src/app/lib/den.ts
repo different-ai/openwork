@@ -490,7 +490,12 @@ export type DenExternalMcpConnection = {
   grantedScopes?: string[];
   tenantId?: string | null;
   nativeProviderKey?: string | null;
+  createdByYou?: boolean;
+  access?: DenConnectionAccess;
+  requiredByCount?: number;
 };
+
+export type DenConnectionAccess = { orgWide: boolean; memberIds: string[]; teamIds: string[] };
 
 export type DenExternalMcpPreset = {
   registrationStatus?: McpRegistrationStatus;
@@ -2209,6 +2214,11 @@ function parseDenExternalMcpConnection(value: unknown): DenExternalMcpConnection
     ...(Array.isArray(value.grantedScopes) ? { grantedScopes: readStringArray(value.grantedScopes) } : {}),
     ...(typeof value.tenantId === "string" || value.tenantId === null ? { tenantId: value.tenantId } : {}),
     ...(typeof value.nativeProviderKey === "string" || value.nativeProviderKey === null ? { nativeProviderKey: value.nativeProviderKey } : {}),
+    ...(value.createdByYou === true ? { createdByYou: true } : {}),
+    ...(isRecord(value.access) ? {
+      access: { orgWide: value.access.orgWide === true, memberIds: readStringArray(value.access.memberIds), teamIds: readStringArray(value.access.teamIds) },
+    } : {}),
+    ...(Array.isArray(value.requiredBy) ? { requiredByCount: value.requiredBy.length } : {}),
   };
 }
 
@@ -4740,6 +4750,18 @@ export function createDenClient(options: {
       const id = isRecord(payload) && typeof payload.id === "string" ? payload.id : "";
       if (!id) throw new DenApiError(500, "invalid_mcp_connection_payload", "MCP connection create response was invalid.");
       return id;
+    },
+
+    async setMcpConnectionAccess(orgId: string, connectionId: string, access: DenConnectionAccess): Promise<void> {
+      await requestJson<unknown>(baseUrls, `/v1/mcp-connections/${encodeURIComponent(connectionId)}/access`, {
+        method: "PUT", token, organizationId: orgId, body: { access },
+      });
+    },
+
+    async deleteMcpConnection(orgId: string, connectionId: string): Promise<void> {
+      await requestJson<unknown>(baseUrls, `/v1/mcp-connections/${encodeURIComponent(connectionId)}`, {
+        method: "DELETE", token, organizationId: orgId,
+      });
     },
 
     async checkMcpConnection(orgId: string, connectionId: string): Promise<void> {

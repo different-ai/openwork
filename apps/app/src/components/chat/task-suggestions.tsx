@@ -147,7 +147,7 @@ export function TaskSuggestions({ className }: TaskSuggestionsProps) {
                     </DescriptiveButtonIcon>
                     <DescriptiveButtonContent>
                       <DescriptiveButtonTitle>{label}</DescriptiveButtonTitle>
-                      <DescriptiveButtonDescription>Add MCPs and integrations</DescriptiveButtonDescription>
+                      <DescriptiveButtonDescription>Add connectors and skills</DescriptiveButtonDescription>
                     </DescriptiveButtonContent>
                   </DescriptiveButton>
                 )}

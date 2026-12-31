@@ -43,7 +43,7 @@ export type Parts = {
   "models.picker.footer.effort": { label: string; Icon: Glyph; disabled: boolean }
   /** @preserve */
   "models.picker.footer.fast": { enabled: boolean; disabled: boolean }
-  "models.picker.footer.connect": { label: string; invoke: () => void }
+  "models.picker.footer.connect": { label: string; Icon: Glyph; invoke: () => void }
   /** @preserve */
   "models.picker.effort.back": { label: string; Icon: Glyph }
   /** @preserve */

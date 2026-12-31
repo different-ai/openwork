@@ -1116,7 +1116,6 @@ export function SessionRoute() {
   });
   const identifyRuns = projects.recent ? projects.recent.scheduled !== "shown" : onboardingImprovement;
   const desktopRuns = useDesktopRunSessions(workspaceSessionGroups, automationsEnabled && identifyRuns);
-  const providerAudience = useDesktopFeature("providerAudience") || onboardingImprovement;
   const remoteSessionLiveSyncEnabled = useDesktopFeature("remoteSessionLiveSync");
   setRemoteSessionLiveSync(remoteSessionLiveSyncEnabled);
   const remoteAttentionKey = useRemoteThreadAttentionKey();
@@ -1823,7 +1822,7 @@ export function SessionRoute() {
     const targetSessionId = selectedSessionId;
     const openPicker = () => {
       const editor = document.activeElement;
-      if (isElectronRuntime() && !targetSessionId
+      if (!targetSessionId
         && editor?.matches("[data-composer-editor]") && editor.textContent?.trim()) return;
       window.dispatchEvent(new CustomEvent(openComposerModelPickerEvent, { detail: { sessionId: targetSessionId ?? undefined, focusAlternative: true } }));
     };
@@ -2149,7 +2148,7 @@ export function SessionRoute() {
         modelPicker.setCompactOpen(false);
       },
       providerConnectedCount: hasUsableModel ? 1 : providerConnectedIds.length,
-      onTestProvider: providerAudience && !cloudEngine && sessionProviderAuthStore.personalTestClient() ? sessionProviderAuthStore.testPersonalProvider : undefined,
+      onTestProvider: !cloudEngine && sessionProviderAuthStore.personalTestClient() ? sessionProviderAuthStore.testPersonalProvider : undefined,
       onConnectFailedModel: handleConnectGatewayProvider,
       onOpenSettingsSection: (section: ComposerSettingsSection) => {
         openComposerConfigure(section, {
@@ -2478,7 +2477,6 @@ export function SessionRoute() {
     handleOpenExtensions,
     handleOpenSettings,
     handleConnectGatewayProvider,
-    providerAudience,
     sessionProviderAuthStore,
     hasUsableModel,
     handleApplyEnvironmentChanges,
@@ -3913,7 +3911,7 @@ export function SessionRoute() {
 
   const [providerOrigin, setProviderOrigin] = useState<{ sessionId?: string; resumeTeam?: boolean } | null>(null);
   const providerReturnQuery = new URLSearchParams(location.search);
-  const returningToTeam = providerAudience && agentsDen.ready && providerReturnQuery.get("addProvider") === "team";
+  const returningToTeam = agentsDen.ready && providerReturnQuery.get("addProvider") === "team";
   providerReturnQuery.set("addProvider", "team");
   const teamReturnPath = `${location.pathname}?${providerReturnQuery}${location.hash}`;
   const handleOpenProviderAuth = useCallback(() => {
@@ -3925,12 +3923,11 @@ export function SessionRoute() {
       return;
     }
 
-    if (providerAudience) markFeatureUsed("providerAudience");
     void sessionProviderAuthStore.openProviderAuthModal({ returnFocusTarget: "composer" }).catch(() => {
       setProviderOrigin(null);
       handleOpenSettings("/settings/ai");
     });
-  }, [handleOpenSettings, providerAudience, restrictionNotice, sessionProviderAuthStore]);
+  }, [handleOpenSettings, restrictionNotice, sessionProviderAuthStore]);
 
   useEffect(() => {
     if (returningToTeam && providerAuthClient) {
@@ -3942,16 +3939,16 @@ export function SessionRoute() {
     }
     const handler = (event: Event) => {
       const sessionId = event instanceof CustomEvent ? event.detail?.sessionId : null;
-      setProviderOrigin(providerAudience && !sessionProviderAuthStore.isProviderAddRestricted()
+      setProviderOrigin(!sessionProviderAuthStore.isProviderAddRestricted()
         ? { sessionId: typeof sessionId === "string" ? sessionId : undefined } : null);
       handleOpenProviderAuth();
     };
     window.addEventListener(openProviderAuthEvent, handler);
     return () => window.removeEventListener(openProviderAuthEvent, handler);
-  }, [handleOpenProviderAuth, providerAudience, returningToTeam, location, navigate, providerAuthClient, selectedSessionId, sessionProviderAuthStore]);
+  }, [handleOpenProviderAuth, returningToTeam, location, navigate, providerAuthClient, selectedSessionId, sessionProviderAuthStore]);
 
   const showProviderModels = (providerId: string) => {
-    if (providerAudience && providerOrigin) {
+    if (providerOrigin) {
       window.dispatchEvent(new CustomEvent(openComposerModelPickerEvent, {
         detail: { sessionId: providerOrigin.sessionId, focusAlternative: false },
       }));
@@ -4658,15 +4655,20 @@ export function SessionRoute() {
       onOpenCloudChat={cloudChatAccess.enabled && !cloudEngine && !pendingConversation ? openStartedCloudChat : undefined}
       providerAuthModal={sessionProviderAuthSnapshot.providerAuthModalOpen ? {
         open: true,
-        renderPicker: providerAudience ? picker => <ProviderAudiencePicker {...picker}
+        renderPicker: picker => <ProviderAudiencePicker {...picker}
           key={JSON.stringify([denSettings.baseUrl, denSettings.apiBaseUrl, denAuth.user?.id, denSettings.activeOrgId, selectedWorkspaceId, providerOrigin?.resumeTeam])}
           startOnTeam={!!providerOrigin?.resumeTeam}
           teamReturnPath={teamReturnPath}
           onAccount={() => handleOpenSettings("/settings/cloud-account")}
           allowed={providerId => !isDesktopProviderBlocked({ providerId, checkRestriction: checkDesktopRestriction })}
+          onLocalModels={checkDesktopRestriction({ restriction: "allowLocalModels" }) ? undefined : () => {
+            setProviderOrigin(null);
+            sessionProviderAuthStore.closeProviderAuthModal();
+            handleOpenSettings("/settings/ollama");
+          }}
           onAdded={sessionProviderAuthStore.syncSharedDeviceProvider}
-        /> : undefined,
-        onConnected: providerAudience ? showProviderModels : undefined,
+        />,
+        onConnected: showProviderModels,
         loading: false,
         submitting: sessionProviderAuthSnapshot.providerAuthBusy,
         error: sessionProviderAuthSnapshot.providerAuthError,
@@ -4688,10 +4690,9 @@ export function SessionRoute() {
         onCancelClaudeAgentSignIn: sessionProviderAuthStore.cancelClaudeAgentSignIn,
         onCheckClaudeAgentInstalled: sessionProviderAuthStore.checkClaudeAgentInstalled,
         onSelect: sessionProviderAuthStore.startProviderAuth,
-        onTestProvider: providerAudience && sessionProviderAuthStore.personalTestClient() ? sessionProviderAuthStore.testPersonalProvider : undefined,
+        onTestProvider: sessionProviderAuthStore.personalTestClient() ? sessionProviderAuthStore.testPersonalProvider : undefined,
         onSubmitApiKey: async (providerId, apiKey, answer, testedModel, saveRefusedKey) => {
           const result = await sessionProviderAuthStore.submitProviderApiKey(providerId, apiKey, answer, undefined, testedModel, saveRefusedKey);
-          if (!providerAudience) showProviderModels(providerId);
           return result;
         },
         onSubmitOAuth: sessionProviderAuthStore.completeProviderAuthOAuth,
@@ -5211,8 +5212,7 @@ export function SessionRoute() {
       }}
       onOpenSettings={() => {
         modelPicker.setOpen(false);
-        if (providerAudience) handleOpenProviderAuth();
-        else handleOpenSettings("/settings/general");
+        handleOpenProviderAuth();
       }}
       onClose={() => { modelPicker.setOpen(false); modelPicker.setRecentProviderIds(new Set()); setModelPickerSessionId(null); }}
       openWorkModelsEntitled={openWorkModelsEntitled}

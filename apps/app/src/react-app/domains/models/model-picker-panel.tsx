@@ -1,6 +1,6 @@
 import * as React from "react";
 import { FAST_DEFAULT_VARIANT } from "@openwork/types/cloud-model-fast";
-import { Check, ChevronLeft, ChevronRight } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import type { ModelOption, ModelRef, PersistentTurn } from "@/app/types";
 import { FAST_PRICING_WARNING, currentPersistentTurn, getModelBehaviorControls, getModelBehaviorSelection, persistentMatches, persistentOption, persistentUnavailable } from "@/app/lib/model-behavior";
 import { InstalledBehavior, InstalledBehaviors } from "@/react-app/kernel/modules/installed-behavior";
@@ -9,9 +9,8 @@ import { Switch } from "@/components/ui/switch";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { fastModeShortcutLabel } from "@/react-app/shell/fast-mode-shortcut";
 import { resolveThinkingModeShortcutOs, thinkingModeShortcutLabel } from "@/react-app/shell/thinking-mode-shortcut";
-import { AutoAccessFooter } from "@/react-app/domains/cloud/auto-access-ui";
 import { ModelPickerList } from "./model-picker-list";
-import { isAutoRouterModel, managesOwnBehavior, type ModelPickerCatalogState, type RetainedModelSelection } from "./model-catalog";
+import { managesOwnBehavior, type ModelPickerCatalogState, type RetainedModelSelection } from "./model-catalog";
 
 const chordClass = "hidden shrink-0 rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 font-sans text-xs leading-none text-muted-foreground sm:inline-flex";
 
@@ -24,9 +23,10 @@ export function ModelPickerFooter({ effortButtonRef, effortLabel, effortShortcut
   fast?: { on: boolean; shortcut: string; disabled: boolean; onToggle: () => void };
   onConnectProvider?: () => void;
 }) {
+  if (!canChangeEffort && !fast && !onConnectProvider) return null;
   return <PublicPart path="models.picker.footer" value={{ canConnect: Boolean(onConnectProvider), canChangeEffort, hasFast: Boolean(fast) }}>
     <div className="border-t border-border p-1.5" data-testid="model-behavior-rows">
-      <PublicPart path="models.picker.footer.effort" value={{ label: "Effort", Icon: ChevronRight, disabled: !canChangeEffort }}>
+      {canChangeEffort ? <PublicPart path="models.picker.footer.effort" value={{ label: "Effort", Icon: ChevronRight, disabled: false }}>
         {({ label, Icon, disabled }) => <button ref={effortButtonRef} type="button" data-testid="model-effort" disabled={disabled} onClick={onOpenEffort}
           className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 text-left text-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:hover:bg-transparent">
           <span className="min-w-0 flex-1">{label}</span>
@@ -34,7 +34,7 @@ export function ModelPickerFooter({ effortButtonRef, effortLabel, effortShortcut
           {effortShortcut && <kbd className={chordClass}>{effortShortcut}</kbd>}
           <Icon className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
         </button>}
-      </PublicPart>
+      </PublicPart> : null}
       {fast ? <PublicPart path="models.picker.footer.fast" value={{ enabled: fast.on, disabled: fast.disabled }}>
         <div className="flex h-9 items-center gap-2.5 px-2 text-sm" title={FAST_PRICING_WARNING}>
           <span className="min-w-0 flex-1">Fast mode</span>
@@ -42,11 +42,11 @@ export function ModelPickerFooter({ effortButtonRef, effortLabel, effortShortcut
           <Switch aria-label="Fast mode" size="sm" checked={fast.on} disabled={fast.disabled} onCheckedChange={fast.onToggle} />
         </div>
       </PublicPart> : null}
-      {onConnectProvider ? <div className="flex items-center pt-0.5">
-        <PublicPart path="models.picker.footer.connect" value={{ label: "Connect more providers", invoke: onConnectProvider }}>
-          {({ label, invoke }) => <Button variant="ghost" size="sm" className="h-8 px-2 font-normal text-muted-foreground" onClick={invoke}>{label}</Button>}
-        </PublicPart>
-      </div> : null}
+      {onConnectProvider ? <PublicPart path="models.picker.footer.connect" value={{ label: "Add a provider", Icon: Plus, invoke: onConnectProvider }}>
+        {({ label, Icon, invoke }) => <Button variant="ghost" className="h-9 w-full justify-start gap-2.5 rounded-lg px-2 text-sm font-normal" onClick={invoke}>
+          <Icon aria-hidden="true" className="size-4 text-muted-foreground" strokeWidth={1.5} />{label}
+        </Button>}
+      </PublicPart> : null}
     </div>
   </PublicPart>;
 }
@@ -102,8 +102,7 @@ export function ModelPickerPanel(props: ModelPickerPanelProps) {
   const autoSelected = managesOwnBehavior(current);
   const canChangeEffort = Boolean(selected && (onBehaviorChange || available.length || props.persistent) && !autoSelected && hasEffort);
   const effortValueLabel = props.persistent ? (chosen ? chosen.label ?? "Persistent" : "Unavailable")
-    : autoSelected ? (isAutoRouterModel(current) ? "Managed by Smart Router" : "Managed by OpenWork")
-      : hasEffort ? controls.options.find((option) => option.value === behaviorValue)?.label ?? selectedBehavior.label : "Unavailable";
+    : hasEffort ? controls.options.find((option) => option.value === behaviorValue)?.label ?? selectedBehavior.label : "";
 
   if (effort && selected) {
     return <div data-slot="model-thinking-submenu" className="overflow-y-auto p-2">
@@ -153,6 +152,5 @@ export function ModelPickerPanel(props: ModelPickerPanelProps) {
           onToggle: () => { if (controls.toggleValue !== undefined) onBehaviorChange(controls.toggleValue); } } : undefined}
         onConnectProvider={props.onConnectProvider} />
       {props.footerExtra}
-      <AutoAccessFooter available={props.autoVisible} syncing={props.autoVisible && Boolean(props.openWorkModelsSyncing)} />
     </>} />;
 }

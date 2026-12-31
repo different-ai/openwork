@@ -30,6 +30,7 @@ export type ExtensionCardProps = {
   onClick?: () => void;
   statusChip?: { label: string; tone: "attention" | "setup" };
   trailing?: ReactNode;
+  quietWhenReady?: boolean;
 };
 
 type ReadinessState = "ready" | "partial" | "none";
@@ -97,7 +98,7 @@ export function ExtensionCard(props: ExtensionCardProps) {
     ),
     badge: (
       <PublicPart path="library.inventory.entry.badge" value={{ kind: taxonomy, status }}>
-        <span data-library-status className="w-14 shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground">{hidden ? "Hidden" : disabledReason ? "Blocked" : props.statusChip?.label ?? (readiness === "ready" ? "Ready" : "Set up")}</span>
+        <span data-library-status className={props.quietWhenReady && status === "ready" ? "sr-only" : "w-14 shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground"}>{hidden ? "Hidden" : disabledReason ? "Blocked" : props.statusChip?.label ?? (readiness === "ready" ? "Ready" : "Set up")}</span>
       </PublicPart>
     ),
     actions: (

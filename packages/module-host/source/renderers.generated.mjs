@@ -77,7 +77,7 @@ export const renderers = {
   "computers.setup.instructions.heading": "({ label }) => <h3 className=\"text-sm font-medium\">{label}</h3>",
   "computers.terminals.list.empty": "({ label }) => <p className=\"text-sm text-muted-foreground\">{label}</p>",
   "computers.terminals.list.heading": "({ label }) => <h4 className=\"text-sm font-medium\">{label}</h4>",
-  "connections.provider.detail.methods": "({ label }) => <div className=\"text-xs text-gray-10 mt-1\">{label}</div>",
+  "connections.provider.detail.methods": "({ label }) => <h3 id=\"provider-connect-methods\" className=\"sr-only\">{label}</h3>",
   "connections.provider.picker.empty": "({ label }) => <div className=\"px-2 py-6 text-center text-sm text-muted-foreground\">{label}</div>",
   "connections.provider.picker.loading": "({ label }) => <div className=\"rounded-xl border border-gray-6 bg-gray-1/60 px-4 py-3 text-sm text-gray-10 animate-pulse\">\n                {label}\n              </div>",
   "connections.signIn.mcp.guidance": "({ label }) => <p className=\"text-xs text-gray-10\">{label}</p>",

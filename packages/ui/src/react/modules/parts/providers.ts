@@ -7,6 +7,10 @@ export type Parts = {
   /** @preserve */
   "settings.providers.connect": { label: string; disabled: boolean; locked: boolean }
   /** @preserve */
+  "settings.providers.scope": { scope: Scope }
+  /** @preserve */
+  "settings.providers.scope.choice": { scope: Scope; label: string }
+  /** @preserve */
   "settings.providers.section": { scope: Scope; audience: boolean }
   "settings.providers.section.heading": { scope: Scope; audience: boolean }
   /** @preserve */

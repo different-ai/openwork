@@ -55,14 +55,13 @@ const step = () => document.querySelector('[data-testid="claude-code-setup"]');
 test("Claude Code is one of the ways to connect Anthropic, not its own entry in the list", async () => {
   await mount();
   expect(row("claude-agent")).toBeNull();
-  expect(row("anthropic")?.textContent).toContain("Sign in with Claude Code or paste an API key");
-  expect(row("openai")?.textContent).toContain("Paste an API key");
+  expect(row("anthropic")?.textContent).toContain("Claude or API key");
+  expect(row("openai")?.textContent).toContain("API key");
   await act(async () => (row("anthropic") as HTMLButtonElement).click());
   // The same "choose how to connect" step every provider with two ways uses.
-  expect(document.body.textContent).toContain("Choose how you'd like to connect.");
-  expect(document.body.textContent).toContain("Use your Claude plan through Claude Code on this computer.");
+  expect(document.body.textContent).toContain("Choose how to connect");
   expect(step()).toBeNull();
-  await act(async () => button("Claude CodeUse your Claude plan through Claude Code on this computer.").click());
+  await act(async () => button("Use Claude Code").click());
   expect(step()).not.toBeNull();
 });
 
@@ -216,7 +215,7 @@ test("without Claude Code sign-in, Anthropic opens straight on the API-key form 
 
 test("choosing API key under Anthropic still opens the manual key form", async () => {
   await mount({ preferredProviderId: "anthropic" });
-  await act(async () => button("API keyPaste a secret key that OpenWork stores locally on this device.").click());
+  await act(async () => button("Use an API key").click());
   expect(document.querySelector('input[type="password"]')).not.toBeNull();
   expect(step()).toBeNull();
 });

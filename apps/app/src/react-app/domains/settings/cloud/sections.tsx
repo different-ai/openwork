@@ -384,10 +384,9 @@ export function CloudProvidersSection({ audience, renderProviderQuota, actionErr
   if (audience) {
     const visible = [...rows, ...waitingRows].filter(row => row.provider?.source !== "openwork" && row.imported?.source !== "openwork" && row.metaId !== "openwork");
     const count = visible.length + additionalProviderIds.length;
-    const entireTeam = visible.length > 0 && !additionalProviderIds.length && visible.every(row => row.provider?.access?.allMembers);
     return <ProviderSection scope="organization" audience className="space-y-3" labelledBy="ai-providers-organization">
       <div className="flex items-center justify-between">
-        <ProviderHeading scope="organization" audience id="ai-providers-organization" className="text-base font-medium">{entireTeam ? "My entire organization" : "My organization"}</ProviderHeading>
+        <ProviderHeading scope="organization" audience id="ai-providers-organization" className="text-base font-medium">{organizationName}</ProviderHeading>
         <PublicPart path="settings.providers.section.actions" value={{ scope: "organization", audience }}>
           <ProviderActions label="organization providers">
             <PublicPart path="settings.providers.cloud.sync" value={{ busy, disabled: syncDisabled, menu: true }}>

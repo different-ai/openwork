@@ -885,7 +885,7 @@ export function SidePanel({
           }}
         >
           {titlebar || !(tabs.length === 1 && (activeTab?.type === "mcp-app" || activeTab?.type === "remote-thread")) ? (
-            <SidePaneTitlebar titlebar={Boolean(titlebar)} onClose={onClose}>
+            <SidePaneTitlebar titlebar={Boolean(titlebar)} divided={tabs.length > 0} onClose={onClose}>
               <PublicPart path="session.panel.tabs" value={{ count: tabs.length, detached: false }}>
                 <SidePaneTabs titlebar={Boolean(titlebar)}>
                   <PanelTabList

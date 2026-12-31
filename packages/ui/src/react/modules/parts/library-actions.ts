@@ -3,12 +3,47 @@ import type { Glyph } from "../contract"
 type AddKind = "connection" | "skill" | "command" | "agent" | "plugin" | "mcp" | "workspace-mcp"
 type Recipient = "person" | "team"
 type Scope = "project" | "global"
+type Place = "computer" | "me" | "shared" | "everyone"
 
 export type Parts = {
   /** @preserve */
   "library.add.direct": { label: string; Icon: Glyph; kind: AddKind; disabled: boolean; pending: boolean }
   /** @preserve */
   "library.add.picker.trigger": { Icon: Glyph; disabled: boolean; pending: boolean }
+  /** @preserve */
+  "library.connector.add": { label: string; Icon: Glyph }
+  /** @preserve */
+  "library.connector.dialog": { step: "connector" | "destination"; busy: boolean }
+  /** @preserve */
+  "library.connector.back": { label: string; Icon: Glyph; disabled: boolean }
+  /** @preserve */
+  "library.connector.heading": { title: string; step: "connector" | "destination" }
+  /** @preserve */
+  "library.connector.search": { placeholder: string }
+  /** @preserve */
+  "library.connector.choice": { custom: boolean }
+  /** @preserve */
+  "library.connector.mark": { custom: boolean }
+  /** @preserve */
+  "library.connector.destination": { place: "account" | "computer"; Icon: Glyph; disabled: boolean }
+  /** @preserve */
+  "library.connector.access": { place: Place; label: string; Icon: Glyph }
+  /** @preserve */
+  "library.connector.access.trigger": { label: string; Icon: Glyph; disabled: boolean }
+  /** @preserve */
+  "library.connector.access.option": { place: Place; label: string; Icon: Glyph; selected: boolean }
+  /** @preserve */
+  "library.connector.access.select": { selected: boolean; disabled: boolean }
+  /** @preserve */
+  "library.connector.access.bar": { count: number; busy: boolean }
+  /** @preserve */
+  "library.connector.access.clear": { label: string; Icon: Glyph; disabled: boolean }
+  /** @preserve */
+  "library.connector.access.confirm": { shared: boolean }
+  /** @preserve */
+  "library.connector.access.confirm.cancel": { label: string }
+  /** @preserve */
+  "library.connector.access.confirm.submit": { label: string }
 
   /** @preserve */
   "library.inventory.entry.menu.trigger": { Icon: Glyph }

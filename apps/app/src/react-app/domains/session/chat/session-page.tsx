@@ -700,6 +700,7 @@ export function SessionPage(pageProps: SessionPageProps) {
   const compactChrome = !isMobile && !props.mainContentHeaderActionsRef && (nativeShell || props.serverlessWorkspace === true);
   const nativeSignIn = compactChrome && nativeShell;
   const flatPanes = compactChrome && !props.developerMode && props.primarySurface !== "flat";
+  const showRail = props.developerMode || (!compactChrome && (nativeShell || hasArtifactTargets));
   const [primaryChatElement, setPrimaryChatElement] = useState<HTMLElement | null>(null);
   const computerUse = isElectronRuntime();
   useComputerEndTurn(props.runtimeSessionStatusById, computerUse);
@@ -1717,8 +1718,8 @@ export function SessionPage(pageProps: SessionPageProps) {
             className={cn(
               "window-titlebar relative flex shrink-0 items-center justify-between gap-3 border-b border-border bg-dls-surface px-3 electron:titlebar-drag @container/titlebar lg:px-4 mac:bg-transparent",
               "[&_[data-session-centered-title]]:absolute [&_[data-session-centered-title]]:left-1/2 [&_[data-session-centered-title]]:max-w-[32%] [&_[data-session-centered-title]]:-translate-x-1/2 lg:[&_[data-session-title-panel-open=true]]:left-[calc(50%-9.375rem)]",
-              props.mainContentHeaderActionsRef ? "min-h-13" : flatPanes ? "lg:px-3" : compactChrome && !props.developerMode ? "lg:pr-2" : "lg:pr-1",
-              props.primarySurface !== "flat" && "lg:border-b-0",
+              props.mainContentHeaderActionsRef ? "min-h-13" : flatPanes ? "lg:px-3" : !showRail ? "lg:pr-2" : "lg:pr-1",
+              props.primarySurface !== "flat" && "lg:border-b-0 lg:bg-transparent",
               (!shellConfig.sidebar || !sidebarOpen || isMobile) && "mac:mac-window-controls-inset",
             )}
           >
@@ -1827,7 +1828,7 @@ export function SessionPage(pageProps: SessionPageProps) {
             {props.mainContentHeaderActionsRef ? (
               <div ref={props.mainContentHeaderActionsRef} className="shrink-0 titlebar-no-drag" />
             ) : <div className="flex shrink-0 items-center gap-1.5 text-gray-10 titlebar-no-drag">
-              {parentSideChatsEnabled && canRenderSplitSurface && !props.primarySlot && !hasMainContentTakeover ? (
+              {parentSideChatsEnabled && canRenderSplitSurface && sidePanes.length > 1 && !props.primarySlot && !hasMainContentTakeover ? (
                 <PublicPart path="session.header.maximize" active={layoutActive} value={{ label: t("session_management.maximize_main_chat"), Icon: PanelRightClose, disabled: sidePanes.some(pane => !canCloseSideChatPane(pane, true)) }}>
                   {({ label, Icon, disabled }) => <Button variant="ghost" size="icon-sm" aria-label={label} title={label} disabled={disabled} onClick={maximizeMain}>
                     <Icon size={16} strokeWidth={1.5} />
@@ -2002,7 +2003,7 @@ export function SessionPage(pageProps: SessionPageProps) {
     />
   );
 
-  const rail = !compactChrome || props.developerMode ? (
+  const rail = showRail ? (
     <aside className={cn("w-10 shrink-0 flex-col items-center gap-1 px-1 py-2 text-muted-foreground mac:titlebar-no-drag", props.developerMode ? "flex" : "hidden", props.primarySurface !== "flat" && "lg:flex")}>
       {!compactChrome ? <>
         {isElectronRuntime() && browserPresentation.enabled ? <BrowserRailButton controller={browserPresentation} /> : isElectronRuntime() ? (
@@ -2023,7 +2024,7 @@ export function SessionPage(pageProps: SessionPageProps) {
             </Button>}
           </PublicPart>
         ) : null}
-        <PublicPart path="session.frame.rail.files" active={layoutActive} value={{ label: "Files", Icon: FileText, pressed: filesRailActive, count: artifactTargetCount }}>
+        {hasArtifactTargets ? <PublicPart path="session.frame.rail.files" active={layoutActive} value={{ label: "Files", Icon: FileText, pressed: filesRailActive, count: artifactTargetCount }}>
           {({ label, Icon }) => <Button
             variant="ghost"
             size="icon-sm"
@@ -2037,13 +2038,11 @@ export function SessionPage(pageProps: SessionPageProps) {
             aria-pressed={filesRailActive}
           >
             <Icon size={15} />
-            {artifactTargetCount > 0 ? (
-              <span className="absolute right-0 top-0 flex min-w-3.5 translate-x-1 -translate-y-1 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold leading-3 text-primary-foreground">
-                {artifactTargetCount > 9 ? "9+" : artifactTargetCount}
-              </span>
-            ) : null}
+            <span className="absolute right-0 top-0 flex min-w-3.5 translate-x-1 -translate-y-1 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold leading-3 text-primary-foreground">
+              {artifactTargetCount > 9 ? "9+" : artifactTargetCount}
+            </span>
           </Button>}
-        </PublicPart>
+        </PublicPart> : null}
       </> : null}
       <DebugRailSlot />
     </aside>
@@ -2155,7 +2154,7 @@ export function SessionPage(pageProps: SessionPageProps) {
           <FloatingSlotProvider>
           {flatPanes ? null : sessionHeader}
 
-          <div className={cn("flex min-h-0 flex-1 max-lg:p-0", props.primarySurface !== "flat" && "lg:pb-2 lg:pl-2", props.primarySurface !== "flat" && compactChrome && !props.developerMode && "lg:pr-2")}>
+          <div className={cn("flex min-h-0 flex-1 max-lg:p-0", props.primarySurface !== "flat" && "lg:pb-2 lg:pl-2", props.primarySurface !== "flat" && !showRail && "lg:pr-2")}>
           <SessionFrame
             active={layoutActive}
             narrow={isMobile}
@@ -2406,7 +2405,7 @@ export function SessionPage(pageProps: SessionPageProps) {
                       </div>}
                     </PublicPart>
                   ) : (
-                    <div ref={props.startupComposerRef} className={cn("flex flex-1 items-center justify-center max-lg:h-full max-lg:min-h-0", projectPage ? "lg:pt-2 lg:pb-8" : "lg:py-16")}>
+                    <div ref={props.startupComposerRef} className={cn("flex flex-1 items-center justify-center max-lg:h-full max-lg:min-h-0", projectPage ? "lg:pt-2 lg:pb-8" : "lg:pt-[max(2rem,16dvh)] lg:pb-16")}>
                       <SessionEmptyHero
                         busy={Boolean(props.startupComposerRef)}
                         onLibraryStart={props.onLibraryStart}

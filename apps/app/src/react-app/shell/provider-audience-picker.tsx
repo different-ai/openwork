@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ChevronRight, CircleCheck, Lock, UserRound, Users } from "lucide-react";
+import { ArrowLeft, CircleCheck, Lock } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { AudienceRecipients } from "../domains/settings/pages/library-share-page";
@@ -18,7 +18,9 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/sonner";
 import type { SecretFieldHandle } from "@/components/secret-field";
 import { SecretTextInput } from "@/react-app/design-system/secret-text-input";
+import { PublicPart } from "@openwork/ui/modules";
 import { ProviderIcon } from "@/react-app/design-system/provider-icon";
+import { ProviderChoice as ProviderChoiceRow, providerChoiceClass } from "@/react-app/design-system/provider-choice";
 import { DenReauthNotice } from "../domains/cloud/den-reauth-notice";
 import { CloudSessionProvider } from "../domains/settings/cloud/cloud-session-provider";
 import { useDenSession } from "../domains/settings/cloud/use-den-session";
@@ -31,6 +33,7 @@ export type ProviderAudienceActions = {
   signIn?: ReactNode;
   teamReturnPath: string;
   onAccount: () => void;
+  onLocalModels?: () => void;
   allowed: (id: string) => boolean;
   onAdded: (id: string, created: { inferenceProviderId: string; name: string }) => Promise<SharedProviderArrival>;
 };
@@ -55,12 +58,15 @@ export function ProviderAudiencePicker(props: Props) {
   const { activeOrgId: orgId, activeOrgName, baseUrl, apiBaseUrl, authToken } = readDenSettings();
   const org = activeOrgName?.trim() ?? "";
   const client = useMemo(() => createDenClient({ baseUrl, apiBaseUrl, token: authToken }), [baseUrl, apiBaseUrl, authToken]);
-  const [team, setTeam] = useState(props.startOnTeam);
   const [selected, select] = useState<ProviderChoice | null>(null);
   const [query, search] = useState("");
   const [all, expand] = useState(false);
   const [busy, setBusy] = useState(false);
   const canCheck = auth.isSignedIn && !!orgId && !!org && !!auth.user && !!authToken;
+  const hasPersonal = props.personal.length > 0 || Boolean(props.onLocalModels);
+  const [wantsTeam, setTeam] = useState(props.startOnTeam);
+  const bothScopes = canCheck && hasPersonal;
+  const team = wantsTeam || (canCheck && !hasPersonal);
   const catalog = useQuery({
     queryKey: ["den", "team-provider-catalog", baseUrl, apiBaseUrl, orgId, auth.user?.id],
     queryFn: () => {
@@ -75,7 +81,7 @@ export function ProviderAudiencePicker(props: Props) {
   const choices = availableProviders(
     team
       ? (options?.providers ?? []).flatMap((p) =>
-          p.status === "shareable" && props.allowed(p.providerId) ? [{ id: p.providerId, name: p.name }] : [],
+          p.status === "shareable" && props.allowed(p.providerId) ? [{ id: p.providerId, name: p.name, detail: "API key" }] : [],
         )
       : props.personal,
     query,
@@ -112,30 +118,31 @@ export function ProviderAudiencePicker(props: Props) {
           />
         ) : (
           <>
-            <DialogTitle className="mb-5 leading-snug">Add provider</DialogTitle>
-            <Tabs
-              value={team ? "team" : "personal"}
-              onValueChange={(value) => {
-                setTeam(value === "team");
-                select(null);
-                search("");
-                expand(false);
-              }}
-            >
-              <TabsList
-                aria-label="Who can use this provider?"
-                className="grid h-auto! w-full grid-cols-1 rounded-xl bg-secondary p-0.5 min-[380px]:grid-cols-[2fr_3fr]"
+            <DialogTitle className="mb-4 flex items-center gap-1 pr-8 leading-snug">
+              {team && !auth.isSignedIn ? (
+                <PublicPart path="connections.provider.back" value={{ label: "Back to providers", Icon: ArrowLeft, disabled: false }}>
+                  {({ label, Icon }) => <Button variant="ghost" size="icon-sm" className="-ms-2" aria-label={label} onClick={() => setTeam(false)}><Icon /></Button>}
+                </PublicPart>
+              ) : null}
+              Add a provider
+            </DialogTitle>
+            {bothScopes ? (
+              <Tabs
+                className="mb-4"
+                value={team ? "team" : "personal"}
+                onValueChange={(value) => {
+                  setTeam(value === "team");
+                  select(null);
+                  search("");
+                  expand(false);
+                }}
               >
-                <TabsTrigger value="personal" className="h-8 gap-1.5 px-1.5 data-active:shadow-sm">
-                  <UserRound />
-                  Just for me
-                </TabsTrigger>
-                <TabsTrigger value="team" className="h-8 gap-1.5 px-1.5 data-active:shadow-sm">
-                  <Users />
-                  My entire organization
-                </TabsTrigger>
-              </TabsList>
-            </Tabs>
+                <TabsList aria-label="Who can use this provider?" className="h-9! w-full max-w-72 rounded-lg bg-secondary p-0.5">
+                  <PublicPart path="connections.provider.scope" value={{ scope: "personal", label: "Personal" }}>{({ label }) => <TabsTrigger value="personal" className="data-active:shadow-sm">{label}</TabsTrigger>}</PublicPart>
+                  <PublicPart path="connections.provider.scope" value={{ scope: "organization", label: "Organization" }}>{({ label }) => <TabsTrigger value="team" className="data-active:shadow-sm">{label}</TabsTrigger>}</PublicPart>
+                </TabsList>
+              </Tabs>
+            ) : null}
             {!team && props.error ? (
               <p role="alert" className="mt-3 text-destructive">
                 {props.error}
@@ -143,13 +150,8 @@ export function ProviderAudiencePicker(props: Props) {
             ) : null}
             {ready ? (
               <>
-                <p className="mb-4 mt-2 text-muted-foreground">
-                  {team
-                    ? `Test a connection for ${org}, then choose who can use it.`
-                    : "Only you can use this connection on this device."}
-                </p>
                 <Command items={choices.items} value={query} onValueChange={search} filter={null}>
-                  <div className="rounded-xl border border-border focus-within:border-ring">
+                  <div className="rounded-lg border border-border focus-within:border-ring">
                     <CommandInput type="search" aria-label="Search providers" placeholder="Search providers" />
                   </div>
                   <CommandList className="mt-2 min-h-0 overflow-y-auto not-empty:p-0">
@@ -158,35 +160,38 @@ export function ProviderAudiencePicker(props: Props) {
                         key={provider.id}
                         value={provider.id}
                         aria-label={provider.name}
-                        className="min-h-11 gap-3 rounded-lg px-2 font-medium sm:min-h-11"
+                        aria-description={provider.detail}
+                        className={`${providerChoiceClass} min-h-11 sm:min-h-11`}
                         onClick={() => (team ? select(provider) : props.onPersonal(provider.id))}
                       >
-                        <ProviderIcon providerId={provider.id} providerName={provider.name} size={20} />
-                        <span className="min-w-0 flex-1 truncate">{provider.name}</span>
-                        <ChevronRight className="size-4 text-muted-foreground" />
+                        <ProviderChoiceRow providerId={provider.id} name={provider.name} detail={provider.detail} />
                       </CommandItem>
                     )}
                   </CommandList>
                 </Command>
-                {!choices.items.length ? (
+                {!team && props.onLocalModels && "ollama local model".includes(query.trim().toLowerCase()) ? (
+                  <PublicPart path="connections.provider.picker.local" value={{}}><button type="button" className={`${providerChoiceClass} hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`} onClick={props.onLocalModels}>
+                    <ProviderChoiceRow providerId="ollama" name="Ollama" detail="This computer" />
+                  </button></PublicPart>
+                ) : !choices.items.length ? (
                   <p className="py-4 text-muted-foreground" role="status">
                     {query.trim() ? "No matching providers." : "No more providers available to add."}
                   </p>
                 ) : null}
                 {choices.more ? (
-                  <Button
-                    variant="ghost"
-                    className="mt-2 h-10 justify-between rounded-none border-x-0 border-b-0 border-t border-border px-2 pt-2 text-muted-foreground"
-                    onClick={() => expand(true)}
-                  >
-                    All providers
-                    <ChevronRight />
-                  </Button>
+                  <PublicPart path="connections.provider.picker.all" value={{ label: "Show all providers" }}>
+                    {({ label }) => <Button variant="ghost" className="mt-1 h-9 justify-start rounded-lg px-2 font-normal text-muted-foreground" onClick={() => expand(true)}>{label}</Button>}
+                  </PublicPart>
                 ) : null}
                 {team && (all || !choices.items.length) ? (
                   <Button variant="link" onClick={() => manage(baseUrl, "gatewayProviders", close)}>
                     Advanced setup in AI Gateway
                   </Button>
+                ) : null}
+                {!team && !auth.isSignedIn && auth.status === "signed_out" ? (
+                  <PublicPart path="connections.provider.picker.organization" value={{ label: "Sign in to add one for your organization" }}>
+                    {({ label }) => <Button variant="link" className="mt-3 h-auto justify-start p-0 px-2 font-normal text-muted-foreground" onClick={() => setTeam(true)}>{label}</Button>}
+                  </PublicPart>
                 ) : null}
               </>
             ) : !auth.isSignedIn ? (

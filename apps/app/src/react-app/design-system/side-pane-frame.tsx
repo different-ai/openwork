@@ -4,8 +4,9 @@ import type { ComponentProps, ReactNode, Ref } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-export function SidePaneTitlebar({ titlebar, children, onClose }: {
+export function SidePaneTitlebar({ titlebar, divided = true, children, onClose }: {
   titlebar: boolean;
+  divided?: boolean;
   children: ReactNode;
   onClose?: () => void;
 }) {
@@ -23,7 +24,7 @@ export function SidePaneTitlebar({ titlebar, children, onClose }: {
             : "h-10 border-b border-border/60 px-2",
         )}
       >
-        {titlebar ? <span data-panel-titlebar-separator aria-hidden="true" className="me-1 h-4 w-px shrink-0 bg-foreground/20" /> : null}
+        {titlebar && divided ? <span data-panel-titlebar-separator aria-hidden="true" className="me-1 h-4 w-px shrink-0 bg-foreground/20" /> : null}
         {children}
         {titlebar && onClose ? (
           <Button

@@ -1947,7 +1947,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       }}
     >
       <div className={props.flush ? "" : "max-w-[800px] mx-auto"}>
-        <ComposerFrame panelRef={panelRef} topAccessory={props.topAccessory}>
+        <ComposerFrame lifted={props.flush} panelRef={panelRef} topAccessory={props.topAccessory}>
           {renderMentionMenu()}
           {renderSlashMenu()}
           {renderSessionMenu()}
