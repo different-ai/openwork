@@ -69,7 +69,8 @@ test("a signed-out person chooses where a connector works and reviews local ones
     evidence.recordAssertionEvidence("One sign-in page opened", String(opened.length), opened.length === 1);
     expect(opened).toHaveLength(1);
     expect(await world.accountConnectors()).toEqual([]);
-  });  await step("signing in returns to setting up Linear, with no second choice", async () => {
+  });
+  await step("signing in returns to setting up Linear, with no second choice", async () => {
     await user.click({ role: "button", label: "Account menu" });
     await user.click({ text: "Paste sign-in code" });
     await user.type({ label: "Sign-in link or one-time code" }, await world.signInCode());
@@ -80,7 +81,7 @@ test("a signed-out person chooses where a connector works and reviews local ones
     await user.screenshot();
   });
   await step("leaving setup offers an optional review of local connectors", async () => {
-    await user.click({ role: "button", label: /^New session/ });
+    await user.press(process.platform === "darwin" ? "Meta+N" : "Control+N");
     await user.see({ testId: "connector-account-review" }, wait);
     await user.see({ text: "Use your connectors everywhere?" });
     await user.see({ role: "button", label: "Not now" });

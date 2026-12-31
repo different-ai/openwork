@@ -2,7 +2,7 @@ import { spec } from "@openwork/testkit";
 import { expect } from "vitest";
 import { providerAudience } from "../worlds/provider-audience.ts";
 
-const test = spec.world(async seed => providerAudience(seed, "onboardingImprovement"), {
+const test = spec.world(async seed => providerAudience(seed, "signed-in"), {
   timeout: 480_000,
   resources: { surfaces: ["appWeb"], services: ["den"] },
 });
@@ -44,6 +44,7 @@ test("an owner keeps a draft when saving or canceling provider setup", async ({ 
   await step("before: the owner has an unsent message and no shared provider", async () => {
     await user.navigate(world.chat);
     await user.see(change, wait);
+    if ((await probe.dom('[data-testid="composer-model-picker"]')).elements.length) await user.press("Escape");
     await user.type("composer", draft);
     await checkDraft("chat", 0);
   });

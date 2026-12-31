@@ -353,7 +353,7 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
         {retained?.reason === "disabled" && onOpenProviderSettings ? <Button size="sm" variant="outline" onClick={onOpenProviderSettings}>AI providers</Button> : null}
       </>}>{retainedCopy.detail}</PickerNotice> : null}
       {openWorkModelsSyncing ? <AutoPickerRecovery state="sync" onReload={onReloadWorkspace} /> : null}
-      {empty ? <PickerNotice action={onConnectProvider ? <ConnectModels connect={onConnectProvider} /> : null}>Nothing is connected in this workspace.</PickerNotice> : null}
+      {empty && !footer ? <PickerNotice action={onConnectProvider ? <ConnectModels connect={onConnectProvider} /> : null}>Nothing is connected in this workspace.</PickerNotice> : null}
       {focusAlternative && !alternativeKey && hasOptions && onConnectProvider ? <PickerNotice action={<ConnectModels alternative connect={onConnectProvider} />}>Nothing else is connected in this workspace.</PickerNotice> : null}
       {footer}
     </Command>

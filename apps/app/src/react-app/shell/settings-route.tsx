@@ -227,7 +227,7 @@ import { applyDefaultModelPreference } from "./command-palette-models";
 import { buildCommandPaletteSessions } from "./command-palette-sessions";
 import { useCommandPaletteShortcut, useNewSessionShortcut } from "./use-shell-shortcuts";
 import { buildFeedbackUrl } from "@/app/lib/feedback";
-import { getDenInferenceUrl, markFeatureUsed, isDenOrgAdminRole, readDenSettings, type DenSettings } from "@/app/lib/den";
+import { getDenInferenceUrl, isDenOrgAdminRole, readDenSettings, type DenSettings } from "@/app/lib/den";
 import { denDashboardUrl } from "@/app/lib/den-dashboard-links";
 import { useOpenOrganizationPage } from "@/react-app/infra/organization-navigation";
 import { readActiveWorkspaceId, writeActiveWorkspaceId } from "./session-memory";
@@ -569,7 +569,6 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const [workspaceConnectionOverrides, setWorkspaceConnectionOverrides] = useState<Record<string, WorkspaceConnectionState>>({});
   const [legacySelectedWorkspaceId, setLegacySelectedWorkspaceId] = useState(() => navigationWorkspaceId ?? readActiveWorkspaceId() ?? "");
   const selectedWorkspaceId = routeWorkspaceId || legacySelectedWorkspaceId;
-  const providerAudience = useDesktopFeature("providerAudience") || onboardingImprovement;
   const [returnToModels, setReturnToModels] = useState(false);
   const settingsTabBlocked = !props.standaloneExtensions
     && !isSettingsTabAllowed({ tab: route.tab, checkRestriction: checkDesktopRestriction });
@@ -917,10 +916,10 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const openworkServerSnapshot = useOpenworkServerStoreSnapshot(openworkServerStore);
   const connectionsSnapshot = useConnectionsStoreSnapshot(connectionsStore);
   const providerAuthSnapshot = useProviderAuthStoreSnapshot(providerAuthStore);
-  const personalTest = providerAudience && providerAuthStore.personalTestClient() ? providerAuthStore.testPersonalProvider : undefined;
+  const personalTest = providerAuthStore.personalTestClient() ? providerAuthStore.testPersonalProvider : undefined;
   const cloudSession = useCloudSession();
-  const libraryAdd = onboardingImprovement && cloudSession.isSignedIn && cloudSession.hasActiveOrg
-    && (requestedAdd === "connection" || requestedAdd === "skill") ? requestedAdd : undefined;
+  const libraryAdd = cloudSession.isSignedIn && cloudSession.hasActiveOrg
+    && (requestedAdd === "connection" || (onboardingImprovement && requestedAdd === "skill")) ? requestedAdd : undefined;
   const liveGatewayProviders = cloudSession.isSignedIn ? providerAuthSnapshot.liveGatewayProviders : null;
   const settingsImportedCloudProviders = useMemo(
     () => liveGatewayProviders === null
@@ -2133,7 +2132,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const [startOnTeam, setStartOnTeam] = useState(false);
   const [providerScope, setProviderScope] = useState<ProviderSettingsScope>("device");
   const teamReturnPath = `${selectedWorkspaceId ? workspaceSettingsRoute(selectedWorkspaceId, "ai") : "/settings/ai"}?add=team`;
-  const returningToTeam = route.tab === "ai" && providerAudience && cloudSession.isSignedIn && cloudSession.hasActiveOrg && new URLSearchParams(location.search).get("add") === "team";
+  const returningToTeam = route.tab === "ai" && cloudSession.isSignedIn && cloudSession.hasActiveOrg && new URLSearchParams(location.search).get("add") === "team";
   const shareRequested = route.tab === "ai" && new URLSearchParams(location.search).get("share") === "1";
   useEffect(() => {
     if (returningToTeam && !loading && activeClient && providerAuthSnapshot.providerLoadState.status === "ready") {
@@ -2575,7 +2574,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           {deviceShare.dialog}
           <AiSettingsView
             key={JSON.stringify([chatEngine.baseUrl, runtimeWorkspaceId])}
-            audience={providerAudience}
+            audience
             testProvider={personalTest}
             testCatalog={providerAuthSnapshot.providerAuthProviders}
             onLocalModels={() => navigateSettingsPath("ollama")}
@@ -2586,8 +2585,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             claudeAgent={providerAuthSnapshot.claudeAgent}
             onOpenClaudeAgent={() => handleOpenProviderAuth("claude-agent")}
             runtimeWorkspaceId={runtimeWorkspaceId}
-            onAddAccount={providerAudience ? handleOpenProviderAuth : undefined}
-            onChangeAccount={providerAudience ? providerAuthStore.changeProviderAccount : undefined}
+            onAddAccount={handleOpenProviderAuth}
+            onChangeAccount={providerAuthStore.changeProviderAccount}
             onReplaceProviderKey={(provider, account) => {
               if (!account && chatEngine.client && isOpencodeV2Client(chatEngine.client)) {
                 void getReactQueryClient().invalidateQueries({ queryKey: ["provider-accounts"] });
@@ -2609,18 +2608,16 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             connectedProviders={connectedProviders}
             disconnectingProviderId={null}
             providerConnectError={providerAuthSnapshot.providerAuthError}
-            providerDisconnectStatus={providerAudience ? null : configActionStatus}
+            providerDisconnectStatus={null}
             providerDisconnectError={null}
             onOpenProviderAuth={() => {
               setStartOnTeam(cloudSession.isSignedIn && providerScope === "organization");
-              if (providerAudience) markFeatureUsed("providerAudience");
               handleOpenProviderAuth();
             }}
             onDisconnectProvider={async (providerId, credentialID) => {
               const message = await providerAuthStore.disconnectProvider(providerId, credentialID);
               if (typeof message === "string" && message.trim()) {
-                if (providerAudience) toast.info(message);
-                else setConfigActionStatus(message);
+                toast.info(message);
               }
             }}
             canDisconnectProvider={(provider) =>
@@ -2634,8 +2631,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
               try {
                 const message = await providerAuthStore.enableProvider(providerId);
                 if (message.trim()) {
-                  if (providerAudience) toast.info(message);
-                  else setConfigActionStatus(message);
+                  toast.info(message);
                 }
               } catch {
               } finally {
@@ -2667,7 +2663,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
                 runtimeWorkspaceId={runtimeWorkspaceId}
                 key={`${cloudSession.baseUrl}:${cloudSession.activeOrganization?.id ?? "signed-out"}`}
                 embedded
-                audience={providerAudience}
+                audience
                 onOpenDen={openProviderCloudPage}
                 onManageGateway={openProviderCloudPage ? openGateway : undefined}
                 onManageProvider={deviceShare.canShare ? id => manage(cloudSession.baseUrl, { providerId: id }, props.embedded ? props.onClose : undefined) : undefined}
@@ -2683,9 +2679,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
                 }
                 lastSyncError={providerAuthSnapshot.lastSyncError}
                 openworkServerAvailable={Boolean(openworkServerSnapshot.openworkServerClient)}
-                onOpenAccount={providerAudience && !providerAuthStore.isProviderAddRestricted() ? () => {
+                onOpenAccount={!providerAuthStore.isProviderAddRestricted() ? () => {
                   setStartOnTeam(true);
-                  markFeatureUsed("providerAudience");
                   handleOpenProviderAuth();
                 } : openCloudAccountSettings}
                 refreshCloudOrgProviders={providerAuthStore.refreshCloudOrgProviders}
@@ -2842,7 +2837,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
                 initialAdd={libraryAdd}
                 initialConnector={libraryAdd === "connection" ? new URLSearchParams(location.search).get("connector") ?? undefined : undefined}
                 extensionsPath={selectedWorkspaceId ? workspaceExtensionsRoute(selectedWorkspaceId) : globalExtensionsRoute()}
-                guidedConnectors={onboardingImprovement}
+                guidedConnectors
                 initialFilter={initialFilter}
                 onFilterChange={onFilterChange}
                 initialState={initialState}
@@ -3148,8 +3143,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       />
 
       <ProviderAuthModal
-        key={providerAudience ? JSON.stringify([cloudSession.baseUrl, cloudSession.user?.id, cloudSession.activeOrganization?.id, runtimeWorkspaceId]) : "default"}
-        renderPicker={providerAudience ? picker => <ProviderAudiencePicker {...picker}
+        key={JSON.stringify([cloudSession.baseUrl, cloudSession.user?.id, cloudSession.activeOrganization?.id, runtimeWorkspaceId])}
+        renderPicker={picker => <ProviderAudiencePicker {...picker}
           key={startOnTeam ? "team" : "personal"}
           startOnTeam={startOnTeam}
           signIn={<DenSignedOutPanel {...denSession} teamReturnPath={teamReturnPath} />}
@@ -3164,8 +3159,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             setProviderScope("organization");
             return providerAuthStore.syncSharedDeviceProvider(id, created);
           }}
-        /> : undefined}
-        onConnected={providerAudience && returnToModels ? () => modelPicker.setOpen(true) : undefined}
+        />}
+        onConnected={returnToModels ? () => modelPicker.setOpen(true) : undefined}
         open={providerAuthSnapshot.providerAuthModalOpen}
         loading={false}
         submitting={providerAuthSnapshot.providerAuthBusy}
@@ -3280,9 +3275,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           onRefreshOrganizationModels={async () => { await providerAuthStore.refreshCloudOrgProviders({ force: true }); }}
           onOpenSettings={() => {
             modelPicker.setOpen(false);
-            if (!providerAudience) return navigateSettingsPath("ai");
             setReturnToModels(true);
-            markFeatureUsed("providerAudience");
             handleOpenProviderAuth();
           }}
           onOpenProviderSettings={() => navigateSettingsPath("ai")}

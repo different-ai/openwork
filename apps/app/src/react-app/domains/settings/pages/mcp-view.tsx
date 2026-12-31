@@ -625,7 +625,7 @@ export function McpView(props: McpViewProps) {
   const [addingConnector, setAddingConnector] = useState(false);
   const signInForConnector = (connector?: string) =>
     props.onSignInForConnector?.(connectorReturnPath(props.extensionsPath ?? "/extensions", connector));
-  const offersConnectors = signedOut && props.onSignInForConnector && props.guidedConnectors && props.allowManageExtensions;
+  const offersConnectors = signedOut && props.onSignInForConnector && props.allowManageExtensions;
   const startAddingConnector = () => {
     if (readConnectorSetupMode(signedOut) === "choose") setAddingConnector(true);
     else signInForConnector();
