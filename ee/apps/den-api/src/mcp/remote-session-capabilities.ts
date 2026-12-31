@@ -1259,6 +1259,9 @@ async function linkToOriginatingRun(
 
 function remoteSessionStatusSources(input: RemoteSessionExecuteInput, deps: RemoteSessionExecuteDeps): RemoteSessionStatusSources {
   const scope = callerScope(input)
+  let lookupAccess: Promise<boolean> | undefined
+  const canLookup = async () => Boolean(await deps.cloudChatsEnabled?.(scope))
+    && (await deps.getOpenWorkWebAccess(scope.organizationId, { userId: scope.userId })).hasAccess
   const resolveCloud = async (runtimeDeps: RemoteSessionExecuteDeps, emptyChatIsIdle = false) => {
     if (!(runtimeDeps.cloudAvailable ?? cloudRemoteSessionsAvailable)()) return { error: { code: "cloud_not_available", message: CLOUD_NOT_AVAILABLE_MESSAGE } }
     if (!(await runtimeDeps.getOpenWorkWebAccess(input.organizationId, { userId: input.userId })).hasAccess) {
@@ -1271,9 +1274,9 @@ function remoteSessionStatusSources(input: RemoteSessionExecuteInput, deps: Remo
   return {
     cloud: () => resolveCloud(deps, input.cloudOnly),
     copiedCloud: input.cloudOnly ? undefined : async id => {
-      if (!cloudChatSessionIdSchema.safeParse(id).success || !await deps.cloudChatsEnabled?.(scope)) return false
-      if (!(await deps.getOpenWorkWebAccess(scope.organizationId, { userId: scope.userId })).hasAccess) return false
-      return hasWebHistoryCopy(scope, id)
+      if (!cloudChatSessionIdSchema.safeParse(id).success) return false
+      lookupAccess ??= canLookup()
+      return await lookupAccess && hasWebHistoryCopy(scope, id, input.signal)
     },
     delegatedCloud: input.cloudOnly ? undefined : async () => {
       if (!await deps.cloudChatsEnabled?.(scope)) return { error: { code: "feature_disabled", message: "Cloud chats are disabled." } }
@@ -1763,7 +1766,7 @@ async function executeRemoteSession(
     const location = bodySessionLocation(parsedBody.data)
     const scope = callerScope(input)
     if (location && cloudChatSessionIdSchema.safeParse(location.sessionId).success && await deps.cloudChatsEnabled?.(scope)) {
-      const copied = await hasWebHistoryCopy(scope, location.sessionId).catch(() => null)
+      const copied = await hasWebHistoryCopy(scope, location.sessionId, input.signal).catch(() => null)
       if (copied === null) return errorResult({ error: "cloud_chat_unavailable", message: "Couldn’t check where this chat lives. Try again.", retryable: true })
       if (copied) return executeCloudChatAction(input, parsedBody.data, location.sessionId, deps)
     }

@@ -134,17 +134,17 @@ async function requestCell(
   return Response.json(RUNTIME_FAILED, { status: 503 })
 }
 
-export async function chatCellHistoryRequest(scope: Scope, payload: WebHistoryRequest): Promise<Response> {
+export async function chatCellHistoryRequest(scope: Scope, payload: WebHistoryRequest, signal?: AbortSignal): Promise<Response> {
   const config = cellConfig()
   const owner = ownerKey(scope)
   if (!config || !owner) return Response.json(NOT_CONFIGURED, { status: 503 })
   return requestCell(config, owner, "/internal/history", {
-    method: "POST", body: JSON.stringify(payload),
-  }, { lifetimeMs: TRANSFER_TIMEOUT_MS })
+    method: "POST", body: JSON.stringify(payload), signal,
+  }, { lifetimeMs: payload.mode === "lookup" ? REQUEST_TIMEOUT_MS : TRANSFER_TIMEOUT_MS })
 }
 
-export async function hasWebHistoryCopy(scope: Scope, sessionId: string) {
-  const response = await chatCellHistoryRequest(scope, { mode: "lookup", sessionId })
+export async function hasWebHistoryCopy(scope: Scope, sessionId: string, signal?: AbortSignal) {
+  const response = await chatCellHistoryRequest(scope, { mode: "lookup", sessionId }, signal)
   if (!response.ok) throw new Error("history_lookup_failed")
   return z.object({ copied: z.boolean() }).parse(await response.json()).copied
 }
