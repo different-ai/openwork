@@ -849,6 +849,10 @@ For [Persistent reasoning](../docs/extensions/persistent.mdx) with the organizat
 
 From a workspace checkout, run `node packages/cli/bin/openwork.mjs dev ./my-app --account current --once` for an offline review of a typed deployment. Omit `--once` to approve the digest and start the local app. Extension inference and the native chat picker use the current CLI member's granted Gateway models. Real requests can incur charges. Use `--grant-tools notes.search,notes.get` to give native chat read-only access through specifically approved `@tool` exports. The default grants none. Read the [account preview guide](../../docs/features/openwork-modules/DEV.md) for storage, model selection, permissions, optional dictation and reload behavior.
 
+Add `--json` to read `installation.reason`, `installation.modules` and `installation.message` alongside the preview digest. The reason `preview_client_server` identifies modules with a client and local server in the same `openwork.json`. To install one, remove the server entry and adapt the client. Use [shared workspaces](../docs/extensions/workspaces.mdx) for records or declare a service in [backend.json](../docs/extensions/services.mdx) and arrange an operator binding. Review permissions and decide which data to share. No records move automatically.
+
+The reason `review_required` means the preview found no such pair. Run `openwork extensions review <directory>` on each extension source to check its release. A preview digest only approves local use. Both `extensions build` and `extensions review` reject a paired source with `invalid_extension` and the same reason in `details.reason` in JSON output.
+
 For the separate declarative format, start with an `openwork.json` module directory. `dev` watches for changes. `--once` validates a single revision. A client-only preview asks for review in the local OpenWork window. A sync writes to the selected organization. Choose one of `--preview` and `--sync`.
 
 ```sh

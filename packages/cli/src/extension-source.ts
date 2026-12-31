@@ -8,6 +8,7 @@ import { downloadRelease } from "./extension-https.ts"
 import { CliError } from "./io.ts"
 import { isRecord } from "./json.ts"
 import { moduleReader } from "./module-source.ts"
+import { previewPair } from "./extension-installation.ts"
 
 type Runtime = {
   parseJSON(text: string): unknown
@@ -73,6 +74,9 @@ async function build(read: ReturnType<typeof moduleReader>, text: string, typesO
   }
   const backend = read("backend.json", true)
   if (server !== undefined) {
+    if (typeof client === "string" && client && typeof server === "string" && server) {
+      throw new CliError("invalid_extension", previewPair.message, { reason: previewPair.reason })
+    }
     if (typeof server !== "string" || !server.endsWith(".ts") || client !== undefined || backend !== undefined || typesOnly) {
       invalid("Use a standalone TypeScript server entry for model behaviors.")
     }
