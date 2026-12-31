@@ -1,3 +1,4 @@
+import { openWebCodingSessions } from "../../cloud-coding/tasks.js"
 import type { Hono } from "hono"
 import { bodyLimit } from "hono/body-limit"
 import { streamSSE } from "hono/streaming"
@@ -154,6 +155,14 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
       const result = await cloudChatOperation({
         organizationId: context.organization.id, userId: context.currentMember.userId, signal: c.req.raw.signal,
       }, { kind: "list", cursor: c.req.valid("query").cursor }, cloudDeps)
+      if (result.status === 200 && "chats" in result.payload && result.payload.chats.length) {
+        const sessions = await openWebCodingSessions({
+          organizationId: context.organization.id, memberId: context.currentMember.id,
+        }, result.payload.chats.map(chat => chat.sessionId)).catch(() => new Set<string>())
+        for (const chat of result.payload.chats) {
+          if (sessions.has(chat.sessionId)) chat.hasOpenWebCodingTask = true
+        }
+      }
       return c.json(result.payload, result.status)
     },
   )

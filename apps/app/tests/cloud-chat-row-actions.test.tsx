@@ -64,7 +64,7 @@ async function sidebar(connected = true) {
   const client = {
     async listCloudChats() {
       directoryReads++
-      return { chats: session.time.archived ? [] : [{ title: session.title, sessionId: session.id }, { title: "Den only", sessionId: "ses_den" }], nextCursor: null }
+      return { chats: session.time.archived ? [] : [{ title: session.title, sessionId: session.id, hasOpenWebCodingTask: connected }, { title: "Den only", sessionId: "ses_den" }], nextCursor: null }
     },
     async createCloudChat() { throw new Error("Unexpected create") },
   }
@@ -134,6 +134,7 @@ test("Cloud row menu and right-click offer Desktop actions without grouping; eng
   const gate = Promise.withResolvers<boolean>()
   ui.deferWrites(gate.promise)
   await ui.context("Summer trip", "rename")
+  expect(ui.menus[0]?.items).toContainEqual(expect.objectContaining({ id: "original", label: "Continue coding in original Web chat" }))
   expect(ui.menus[0]?.items).toContainEqual(expect.objectContaining({ id: "archive", label: "Archive session" }))
   await ui.rename("Not saved")
   expect(ui.row("Not saved")).toBeDefined()
@@ -210,6 +211,7 @@ test("Cloud rows retain pin and unread actions with no engine and offer no nativ
   await ui.context("Travel")
   expect(ui.menus[0]?.items).toContainEqual(expect.objectContaining({ id: "pin" }))
   expect(ui.menus[0]?.items).toContainEqual(expect.objectContaining({ id: "read" }))
+  expect(ui.menus[0]?.items).not.toContainEqual(expect.objectContaining({ id: "original" }))
   expect(ui.menus[0]?.items).not.toContainEqual(expect.objectContaining({ id: "rename" }))
   expect(ui.menus[0]?.items).not.toContainEqual(expect.objectContaining({ id: "archive" }))
   expect(find("button", "Archived")).toBeUndefined()

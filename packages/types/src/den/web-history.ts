@@ -53,6 +53,7 @@ export type WebHistoryChat = z.infer<typeof webHistoryChatSchema>
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 const receipt = { sessionId: cloudChatSessionIdSchema, digest }
 export const webHistoryRequestSchema = z.discriminatedUnion("mode", [
+  z.strictObject({ mode: z.literal("lookup"), sessionId: cloudChatSessionIdSchema }),
   z.strictObject({ mode: z.literal("copy"), ...receipt, chat: webHistoryChatSchema }),
   z.strictObject({ mode: z.literal("verify"), ...receipt }),
 ])

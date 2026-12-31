@@ -159,7 +159,15 @@ export const hostedWebRuntimeMemory: HostedWebRuntimeMemory = {
   },
 };
 
+export function isOriginalWebChat(url: URL) {
+  return /^\/session\/ses_[a-zA-Z0-9]{1,236}$/.test(url.pathname) && url.searchParams.get("originalWebChat") === "1";
+}
+
 export function installHostedWebRuntimeSource() {
+  if (isOriginalWebChat(new URL(window.location.href))) {
+    setHostedWebRuntimeSource(null);
+    return;
+  }
   setHostedWebRuntimeSource(createHostedWebRuntimeSource({
     member: readHostedWebMember,
     watch: watchHostedWebMember,

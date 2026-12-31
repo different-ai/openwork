@@ -277,3 +277,12 @@ test("the Cloud workspace keeps the engine scope as its id and resolves an endpo
   expect(engineChatRouting({ [JSON.stringify([server.baseUrl, server.token])]: false }, server)).toBe(false);
   expect(engineChatRouting({}, null)).toBeUndefined();
 });
+
+test("only an explicit original Web session link opens the coding checkout", async () => {
+  const { isOriginalWebChat } = await import("../src/react-app/shell/hosted-web-runtime-source");
+  const original = (path: string) => isOriginalWebChat(new URL(path, "https://web.example.test"));
+  expect(original("/session/ses_abc123?originalWebChat=1")).toBe(true);
+  expect(original("/session/ses_abc123")).toBe(false);
+  expect(original("/cloud-chats?originalWebChat=1")).toBe(false);
+  expect(original("/session/other?originalWebChat=1")).toBe(false);
+});

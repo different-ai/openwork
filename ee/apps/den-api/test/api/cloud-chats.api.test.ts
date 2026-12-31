@@ -48,6 +48,10 @@ const cell = await startFakeHttpServer(async (request, raw, response) => {
   const body: unknown = raw ? JSON.parse(raw) : null
   calls.push({ method, url, owner: scope, body })
   if (unavailable) return json({ error: "private provider failure" }, 503)
+  if (url.pathname === "/internal/history" && method === "POST") {
+    assert.deepEqual(body, { mode: "lookup", sessionId: "ses_legacy" })
+    return json({ copied: false })
+  }
   const rows = sessions.get(scope) ?? new Map<string, Chat>()
   sessions.set(scope, rows)
   const nativeSession = ({ id, title, model }: Chat) => ({ id, title, model })

@@ -62,7 +62,13 @@ function v2(db: DatabaseSync) {
 }
 
 function configure(t: TestContext) {
-  const env = { OPENWORK_CHAT_CELL_URL: "http://127.0.0.1:17777", OPENWORK_CHAT_CELL_TOKEN: "example-only", OPENWORK_CHAT_MODEL_ID: "local-test" }
+  const env = {
+    OPENWORK_CHAT_CELL_URL: "http://127.0.0.1:17777", OPENWORK_CHAT_CELL_TOKEN: "example-only", OPENWORK_CHAT_MODEL_ID: "local-test",
+    DATABASE_URL: "mysql://test:test@127.0.0.1:3306/history_unit_test", DB_MODE: "mysql", DATABASE_REDIS_URL: "",
+    BETTER_AUTH_URL: "http://unit.test", OPENWORK_DEV_MODE: "1", OTEL_SDK_DISABLED: "true",
+    BETTER_AUTH_SECRET: "synthetic-history-test-auth-secret",
+    DEN_DB_ENCRYPTION_KEY: "synthetic-history-test-encryption-key",
+  }
   for (const [key, value] of Object.entries(env)) {
     const prior = process.env[key]
     process.env[key] = value
@@ -319,6 +325,58 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
   assert.equal((await fetch(host.url + path, { headers: member, method: "DELETE" })).status, 204)
   await assert.rejects(transferWebHistory({ ...request, mode: "copy" }), { code: "web_history_destination_conflict" })
   assert.equal((await fetch(host.url + path, { headers: member })).status, 404)
+  const { copyAutomationChat } = await import("../src/automations/cloud-chat-history.js")
+  const { hasWebHistoryCopy } = await import("../src/remote-sessions/chat-cell.js")
+  const { normalizeDenTypeId } = await import("@openwork-ee/utils/typeid")
+  const actor = { organizationId: normalizeDenTypeId("organization", "org_00000000000000000000000001"), userId: "usr_calendar" }
+  const run = {
+    id: "run_calendar", providerId: "local", modelId: "local-test", status: "succeeded" as const,
+    startedAt: 1000, createdAt: 1000, finishedAt: 2000, updatedAt: 2000,
+    usage: { inputTokens: 4, outputTokens: 2, costMicros: 0 }, resultSummary: "Meeting notes",
+  }
+  const sessionId = "ses_calendar"
+  assert.equal(await hasWebHistoryCopy(actor, sessionId), false)
+  const copy = () => copyAutomationChat(actor, { sessionId, run, name: "Meeting prep", instructions: "Prepare for the meeting" })
+  await copy()
+  await copy()
+  assert.equal(await hasWebHistoryCopy(actor, sessionId), true)
+  assert.equal(await hasWebHistoryCopy(owner, sessionId), false)
+  const calendar = await get("/api/session/ses_calendar/message?order=asc", { ...member, "x-openwork-chat-owner": `${actor.organizationId}:${actor.userId}` })
+  assert.equal(calendar.data.length, 2)
+  assert.equal(calendar.data[0].text, "Prepare for the meeting")
+  assert.equal(calendar.data[1].content[0].text, "Meeting notes")
+  const { DEFAULT_REMOTE_SESSION_DEPS, executeRemoteSessionCapability } = await import("../src/mcp/remote-session-capabilities.js")
+  const { client, readClient } = await import("../src/db.js")
+  t.after(async () => {
+    if (readClient && "getConnection" in readClient) await readClient.end()
+    if ("getConnection" in client) await client.end()
+  })
+  const deps = {
+    ...DEFAULT_REMOTE_SESSION_DEPS,
+    commandStore: { ...DEFAULT_REMOTE_SESSION_DEPS.commandStore, findDesktopSession: async () => null },
+    getOpenWorkWebAccess: async () => ({ hasAccess: true }),
+    cloudChatsEnabled: async () => true,
+    resolveRuntime: async () => assert.fail("must not send the reply to the Web computer"),
+  }
+  const reply = await executeRemoteSessionCapability({
+    ...actor, action: "send", hasWriteScope: true, chatAndProjects: false,
+    body: { sessionId, prompt: "Summarize these notes", messageId: "msg_calendarFollowup" },
+  }, deps)
+  assert.ok(!reply.isError, JSON.stringify(reply.structuredContent))
+  const calendarHeaders = { ...headers, "x-openwork-chat-owner": `${actor.organizationId}:${actor.userId}` }
+  const until = Date.now() + 15_000
+  while (!(await get(`/runs/${sessionId}`, calendarHeaders)).runs.some(run => run.messageId === "msg_calendarFollowup" && run.status === "completed")) {
+    if (Date.now() >= until) assert.fail("Calendar follow-up did not settle.")
+    await delay(75, undefined, { signal: t.signal })
+  }
+  const status = await executeRemoteSessionCapability({
+    ...actor, action: "status", hasWriteScope: false, body: { threads: [{ sessionId }] },
+  }, deps)
+  const threads = status.structuredContent?.threads
+  assert.ok(Array.isArray(threads))
+  assert.equal(threads[0].state, "idle")
+  await assert.rejects(copy(), /automation_chat_copy_failed/)
+  assert.equal(await hasWebHistoryCopy(actor, sessionId), true)
 })
 
 test("inspect binds archived, viewed, outcome and staged revert boundaries, without carrying the computer's settings", async t => {
