@@ -111,7 +111,7 @@ export const renderers = {
   "library.create.plugin.heading": "({ label }) => (<h2 className=\"text-[15px] font-semibold\">{label}</h2>)",
   "library.detail.unavailable": "({ label }) => <p className=\"text-sm text-dls-secondary\">{label}</p>",
   "library.heading": "({ label }) => <h1 className=\"text-base leading-6 font-medium\">{label}</h1>",
-  "library.inventory.section": "({ slots }) => <div>{slots.heading}{slots.rows}</div>",
+  "library.inventory.section": "({ slots }) => <>{slots.heading}{slots.rows}</>",
   "library.mcp.advanced.docs": "({ label, Icon }) => (<a href=\"https://opencode.ai/docs/mcp-servers/\" target=\"_blank\" rel=\"noopener noreferrer\" className=\"inline-flex items-center gap-1 text-xs text-dls-secondary transition-colors hover:text-dls-text\">\n                    {label}\n                    <Icon size={11}/>\n                  </a>)",
   "library.mcp.advanced.guidance": "({ label }) => <div className=\"text-xs text-dls-secondary\">{label}</div>",
   "library.mcp.capability": "({ label }) => <span className=\"rounded-md border border-dls-border bg-dls-surface px-2 py-0.5 text-[10px] font-medium text-dls-text\">{label}</span>",

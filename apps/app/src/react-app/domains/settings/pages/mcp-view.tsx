@@ -2967,7 +2967,7 @@ function librarySectionLabel(section: LibrarySection) {
   }
 }
 
-function LibrarySectionHeader(props: { section: "inventory" | "openwork"; label: string; locked?: boolean }) {
+function LibrarySectionHeader(props: { section: LibrarySection; label: string; locked?: boolean }) {
   return (
     <PublicPart path="library.inventory.section.heading" value={{ section: props.section, label: props.label, locked: Boolean(props.locked) }}>
       {({ label }) => (
@@ -3021,6 +3021,12 @@ export function LibraryInventory(props: {
     && (!props.onlyNeedsSignIn || row.needsSignIn === true)
     && (!needle || row.searchText.toLowerCase().includes(needle)));
   visible.sort((a, b) => librarySort.compare(a.sortName ?? a.searchText, b.sortName ?? b.searchText));
+  const sourceRuns: { section: LibrarySection; rows: LibraryRow[] }[] = [];
+  for (const row of visible) {
+    const last = sourceRuns.at(-1);
+    if (last?.section === row.section) last.rows.push(row);
+    else sourceRuns.push({ section: row.section, rows: [row] });
+  }
   const containerClassName = category === "skill" ? "flex flex-col gap-0.5" : "grid grid-cols-[repeat(auto-fill,minmax(min(100%,21rem),1fr))] gap-x-8 [&>div]:min-w-0 [&>div]:border-b [&>div]:border-dls-border/60";
   const showLocked = props.signedOut === true && category === "connection" && !needle && !props.onlyNeedsSignIn;
 
@@ -3040,24 +3046,23 @@ export function LibraryInventory(props: {
           <div>
             <div className="space-y-5">
               {visible.length > 0 && (
-                <PublicPart path="library.inventory.section" value={{
-                  section: "inventory",
-                  count: visible.length,
-                  slots: {
-                    heading: <LibrarySectionHeader section="inventory" label={extensionFilterLabel(category)} />,
-                    rows: (
-                      <div className={containerClassName}>
-                        {visible.map((row) => (
-                          <div key={row.key} data-library-row-key={row.key} data-library-section={row.section}>
-                            <LibraryRowSource.Provider value={librarySectionLabel(row.section)}>{row.node}</LibraryRowSource.Provider>
+                <div className={containerClassName}>
+                  {sourceRuns.map(({ section, rows }) => (
+                    <PublicPart key={rows[0]?.key} path="library.inventory.section" value={{
+                      section, count: rows.length,
+                      slots: {
+                        heading: <LibrarySectionHeader section={section} label={librarySectionLabel(section)} />,
+                        rows: rows.map(row => (
+                          <div key={row.key} data-library-row-key={row.key} data-library-section={section}>
+                            <LibraryRowSource.Provider value={librarySectionLabel(section)}>{row.node}</LibraryRowSource.Provider>
                           </div>
-                        ))}
-                      </div>
-                    ),
-                  },
-                }}>
-                  {({ slots }) => <div>{slots.heading}{slots.rows}</div>}
-                </PublicPart>
+                        )),
+                      },
+                    }}>
+                      {({ slots }) => <>{slots.heading}{slots.rows}</>}
+                    </PublicPart>
+                  ))}
+                </div>
               )}
               {props.suggestions}
               {showLocked ? (

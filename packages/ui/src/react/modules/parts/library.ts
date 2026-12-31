@@ -3,7 +3,7 @@ import type { Glyph } from "../contract"
 
 type Kind = "app" | "connection" | "mcp" | "skill" | "command" | "agent" | "plugin" | "model"
 type Category = "all" | Kind
-type Section = "mac" | "mine" | "openwork" | "inventory"
+type Section = "mac" | "mine" | "openwork"
 type Status = "hidden" | "blocked" | "attention" | "setup" | "ready"
 
 export type Parts = {

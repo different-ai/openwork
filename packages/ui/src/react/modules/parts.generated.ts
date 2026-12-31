@@ -2729,6 +2729,9 @@ export type UI = {
           quota?: PartChange<Parts["settings.providers.row.usage.quota"], true>
         }
       }
+      scope?: PartChange<Parts["settings.providers.scope"], true> & {
+        choice?: PartChange<Parts["settings.providers.scope.choice"], true>
+      }
       section?: PartChange<Parts["settings.providers.section"], true> & {
         actions?: PartChange<Parts["settings.providers.section.actions"], true>
         heading?: PartChange<Parts["settings.providers.section.heading"], false>
@@ -4800,6 +4803,8 @@ export const partDefinitions = {
   "settings.providers.heading": { fields: ["label","visible"], data: ["label"], preserve: false },
   "settings.providers.cloud.disclosure": { fields: [], data: ["modelCount"], preserve: true },
   "settings.providers.connect": { fields: ["label"], data: ["disabled","label","locked"], preserve: true },
+  "settings.providers.scope": { fields: [], data: ["scope"], preserve: true },
+  "settings.providers.scope.choice": { fields: ["label"], data: ["label","scope"], preserve: true },
   "settings.providers.section": { fields: [], data: ["audience","scope"], preserve: true },
   "settings.providers.section.heading": { fields: ["visible"], data: ["audience","scope"], preserve: false },
   "settings.providers.section.actions": { fields: [], data: ["audience","scope"], preserve: true },

@@ -94,7 +94,9 @@ export function ProviderSection({ scope, audience = false, className, labelledBy
   children: ReactNode;
 }) {
   return <PublicPart path="settings.providers.section" value={{ scope, audience }}>
-    <section className={className} aria-labelledby={labelledBy}>{children}</section>
+    <PublicPart path="settings.providers.scope" active={audience} value={{ scope }}>
+      <section className={className} aria-labelledby={labelledBy}>{children}</section>
+    </PublicPart>
   </PublicPart>;
 }
 
@@ -106,7 +108,13 @@ export function ProviderHeading({ scope, audience = false, className, id, childr
   children: ReactNode;
 }) {
   return <h2 id={id} className={className}>
-    <PublicPart path="settings.providers.section.heading" value={{ scope, audience }}>{children}</PublicPart>
+    <PublicPart path="settings.providers.section.heading" value={{ scope, audience }}>
+      {audience && typeof children === "string" ? (
+        <PublicPart path="settings.providers.scope.choice" value={{ scope, label: children }}>
+          {({ label }) => label}
+        </PublicPart>
+      ) : children}
+    </PublicPart>
   </h2>;
 }
 
