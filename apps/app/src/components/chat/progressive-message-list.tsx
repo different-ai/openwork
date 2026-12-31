@@ -356,12 +356,13 @@ class MeasuredGroups<T> extends React.Component<MeasuredGroupsProps<T>> {
 
   retainedKeys() {
     const retained: string[] = []
-    const focused = document.activeElement
-    const selection = document.getSelection()
+    const doc = this.list.current?.ownerDocument
+    const focused = doc?.activeElement
+    const selection = doc?.getSelection()
+    const bounds = this.container?.getBoundingClientRect()
     for (const [key, node] of this.nodes) {
       if (!node.hasAttribute("data-thread-group")) continue
       const rect = node.getBoundingClientRect()
-      const bounds = this.container?.getBoundingClientRect()
       let keep = this.pendingInteraction.has(node) || Boolean(focused && node.contains(focused))
         || Boolean(bounds && rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom)
       const initial = this.interacted.get(node)
@@ -372,7 +373,7 @@ class MeasuredGroups<T> extends React.Component<MeasuredGroupsProps<T>> {
         }
       }
       if (focused && [...node.querySelectorAll("[aria-controls]")].some((trigger) =>
-        trigger.getAttribute("aria-controls")?.split(/\s+/).some((id) => document.getElementById(id)?.contains(focused)))) keep = true
+        trigger.getAttribute("aria-controls")?.split(/\s+/).some((id) => focused.ownerDocument.getElementById(id)?.contains(focused)))) keep = true
       if (selection && !selection.isCollapsed) {
         for (let index = 0; index < selection.rangeCount; index++) {
           if (selection.getRangeAt(index).intersectsNode(node)) keep = true
@@ -391,6 +392,36 @@ class MeasuredGroups<T> extends React.Component<MeasuredGroupsProps<T>> {
         .map((control) => [control, this.disclosureState(control)])))
     }
     this.schedule()
+  }
+
+  private selectionInList = false
+
+  private handleSelection = () => {
+    const list = this.list.current
+    if (!list) return
+    const selection = list.ownerDocument.getSelection()
+    const previous = this.selectionInList
+    this.selectionInList = false
+    if (selection && !selection.isCollapsed) {
+      for (let i = 0; i < selection.rangeCount; i++) {
+        if (selection.getRangeAt(i).intersectsNode(list)) {
+          this.selectionInList = true
+          break
+        }
+      }
+    }
+    if (previous || this.selectionInList) this.schedule()
+  }
+
+  private handleFocus = (event: FocusEvent) => {
+    const list = this.list.current
+    const target = event.target
+    if (!list || !(target instanceof Element)) return
+    if (list.contains(target)) return this.schedule()
+    for (const trigger of list.querySelectorAll("[aria-controls]")) {
+      if (trigger.getAttribute("aria-controls")?.split(/\s+/).some(id =>
+        list.ownerDocument.getElementById(id)?.contains(target))) return this.schedule()
+    }
   }
 
   private schedule = () => {
@@ -430,9 +461,9 @@ class MeasuredGroups<T> extends React.Component<MeasuredGroupsProps<T>> {
     this.active = true
     this.committed = this.props.segments
     this.connectViewport()
-    document.addEventListener("selectionchange", this.schedule)
-    document.addEventListener("focusin", this.schedule)
-    document.addEventListener("focusout", this.schedule)
+    this.list.current?.ownerDocument.addEventListener("selectionchange", this.handleSelection)
+    this.list.current?.ownerDocument.addEventListener("focusin", this.handleFocus)
+    this.list.current?.ownerDocument.addEventListener("focusout", this.handleFocus)
     this.measurable = this.isMeasurable()
     this.layoutObserver = new ResizeObserver(() => {
       if (!this.active) return
@@ -501,9 +532,9 @@ class MeasuredGroups<T> extends React.Component<MeasuredGroupsProps<T>> {
     this.frame = null
     this.container?.removeEventListener("click", this.handleInteraction, true)
     this.container?.removeEventListener("keydown", this.handleInteraction, true)
-    document.removeEventListener("selectionchange", this.schedule)
-    document.removeEventListener("focusin", this.schedule)
-    document.removeEventListener("focusout", this.schedule)
+    this.list.current?.ownerDocument.removeEventListener("selectionchange", this.handleSelection)
+    this.list.current?.ownerDocument.removeEventListener("focusin", this.handleFocus)
+    this.list.current?.ownerDocument.removeEventListener("focusout", this.handleFocus)
     this.container = null
     this.interactions?.disconnect()
     this.layoutObserver?.disconnect()
