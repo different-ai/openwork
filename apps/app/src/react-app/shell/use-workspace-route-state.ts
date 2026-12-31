@@ -40,6 +40,8 @@ import {
 } from "@/react-app/infra/workspace-server-client";
 import { useLocal } from "@/react-app/kernel/local-provider";
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider";
+import { proxyFailure } from "@/react-app/kernel/sandbox-transition";
+import { createDesktopChatPreview } from "./desktop-chat-preview";
 import { useBootState } from "./boot-state";
 import { useChatProjects } from "./use-chat-projects";
 import {
@@ -94,6 +96,7 @@ import {
 } from "./workspace-routes";
 
 export type UseWorkspaceRouteStateInput = {
+  chatHistoryScope?: string | null;
   preservePendingConversationRoute?: boolean;
   developerMode: boolean;
   workspaceRoute?: "session" | "automations" | "dashboard" | "apps" | "activity";
@@ -221,6 +224,11 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       return () => window.clearTimeout(timer);
     },
   }));
+  const [desktopHistory, setDesktopHistory] = useState(isDesktopRuntime);
+  const previewScope = desktopHistory ? input.chatHistoryScope : null;
+  const preview = useMemo(() => previewScope ? createDesktopChatPreview(previewScope) : null, [previewScope]);
+  const previewRef = useRef(preview);
+  previewRef.current = preview;
   const [workspaces, setWorkspaces] = useState<RouteWorkspace[]>([]);
   const [workspaceOrderIds, setWorkspaceOrderIds] = useState<string[]>(() => readWorkspaceOrderIds());
   const [sessionInventory, setSessionsByWorkspaceId] = useState<Record<string, RouteSession[]>>({});
@@ -450,6 +458,14 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         : [],
     };
   }), [workspaces, sessionsByWorkspaceId, sessionReferenceRevision, loading, connectionPending, routeError, client, errorsByWorkspaceId, workspaceConnectionOverrides, baseUrl, token, engineRoutingByServer, isSessionReferenceWorkspaceCurrent]);
+  const chatHistoryPreview = useMemo(() => {
+    if (!preview) return [];
+    return workspaces.flatMap(workspace => {
+      if (!retryingWorkspaceIds.includes(workspace.id) && !failedWorkspaceIds.includes(workspace.id)) return [];
+      if (sessionInventory[workspace.id]?.length) return [];
+      return preview.forWorkspace(workspace);
+    }).sort((a, b) => b.activity - a.activity);
+  }, [preview, workspaces, retryingWorkspaceIds, failedWorkspaceIds, sessionInventory]);
   const loadWorkspaceSessionsInBackground = useCallback(
     async (workspaces: RouteWorkspace[]) => {
       const MAX_ATTEMPTS = 6;
@@ -500,6 +516,16 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
               }
               const current = sessionsByWorkspaceIdRef.current;
               const nextItems = mergeFetchedSessionsWithPending(workspace.id, items, current[workspace.id] ?? []);
+              const confirmEmpty = initialAttempt === 0 && !items.length && !nextItems.length && !current[workspace.id]?.length
+                && !loadedWorkspaceIdsRef.current.has(workspace.id) && previewRef.current?.forWorkspace(workspace).length;
+              if ((!items.length && attempt === 0) || confirmEmpty) {
+                window.setTimeout(() => {
+                  if (!isCurrent()) return;
+                  if (backgroundSessionLoadCoalescerRef.current.isInFlight(workspace.id)) return;
+                  void loadWorkspace(workspace, 1);
+                }, 3_000);
+                if (confirmEmpty) return;
+              }
               const next = { ...current, [workspace.id]: nextItems };
               sessionsByWorkspaceIdRef.current = next;
               setSessionsByWorkspaceId(next);
@@ -521,13 +547,6 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
               setRetryingWorkspaceIds((current) =>
                 current.includes(workspace.id) ? current.filter((id) => id !== workspace.id) : current,
               );
-              if (items.length === 0 && attempt === 0) {
-                window.setTimeout(() => {
-                  if (!isCurrent()) return;
-                  if (backgroundSessionLoadCoalescerRef.current.isInFlight(workspace.id)) return;
-                  void loadWorkspace(workspace, 1);
-                }, 3_000);
-              }
             } catch (error) {
               if (!isCurrent()) return;
               if (attempt + 1 < MAX_ATTEMPTS && classifyRouteSessionReadError(error) === "retryable") {
@@ -535,6 +554,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
                 await fetchWithRetries(attempt + 1);
                 return;
               }
+              const { status } = proxyFailure(error);
+              if (status === 401 || status === 403 || status === 404) previewRef.current?.forget(workspace);
               invalidateSessionInventory(workspace.id);
               setFailedWorkspaceIds((current) => current.includes(workspace.id) ? current : [...current, workspace.id]);
               if (error instanceof Error && "code" in error && error.code === "opencode_config_invalid") {
@@ -636,6 +657,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         "OpenWork server connection",
       );
       if (!attempt.isCurrent()) return;
+      setDesktopHistory(isDesktopRuntime() && (connection.source === "desktop-runtime" || connection.source === "empty"));
       const cloud = connection.source === "cloud-engine" ? cloudWorkspaceConnection(readDenSettings()) : null;
       const { resolvedHostToken, hostInfo } = connection;
       const normalizedBaseUrl = cloud?.server.baseUrl ?? connection.normalizedBaseUrl;
@@ -694,6 +716,11 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       });
       if (!attempt.isCurrent()) return;
       if (!workspaceListState.usable || workspaceListState.error) {
+        const { status } = proxyFailure(workspaceListState.error);
+        if (status === 401 || status === 403) {
+          previewRef.current?.clear();
+          setDesktopHistory(false);
+        }
         invalidateSessionInventories();
         const message = workspaceListState.error
           ? describeRouteError(workspaceListState.error)
@@ -980,7 +1007,10 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
 
   useEffect(() => {
     sessionsByWorkspaceIdRef.current = sessionInventory;
-  }, [sessionInventory]);
+    if (preview && workspaceListAuthorizedRef.current && !loading && !routeError && !connectionPending) {
+      preview.update(workspaces, sessionInventory, isSessionReferenceWorkspaceCurrent);
+    }
+  }, [preview, workspaces, sessionInventory, sessionReferenceRevision, loading, routeError, connectionPending, isSessionReferenceWorkspaceCurrent]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1418,6 +1448,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     workspaceOrderIdsRef,
     sessionsByWorkspaceId,
     sessionReferenceInventories,
+    chatHistoryPreview,
     isSessionReferenceCurrent,
     setSessionsByWorkspaceId,
     previewSessionArchive,

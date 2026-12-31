@@ -3005,6 +3005,9 @@ export type UI = {
         when?: PartCondition
         failed?: PartChange<Parts["sidebar.feed.history.failed"], true>
         loading?: PartChange<Parts["sidebar.feed.history.loading"], true>
+        preview?: PartChange<Parts["sidebar.feed.history.preview"], true> & {
+          row?: PartChange<Parts["sidebar.feed.history.preview.row"], true>
+        }
         retry?: PartChange<Parts["sidebar.feed.history.retry"], true>
       }
       newTask?: PartChange<Parts["sidebar.feed.newTask"], false>
@@ -5225,6 +5228,8 @@ export const partDefinitions = {
   "sidebar.projects.archived.empty": { fields: ["label","visible"], data: ["filtered","label"], preserve: false },
   "sidebar.feed.rows": { fields: [], data: ["count","recent"], preserve: true },
   "sidebar.feed.history.loading": { fields: ["label"], data: ["label"], preserve: true },
+  "sidebar.feed.history.preview": { fields: ["label"], data: ["count","failed","label"], preserve: true },
+  "sidebar.feed.history.preview.row": { fields: [], data: [], preserve: true },
   "sidebar.feed.history.failed": { fields: ["label"], data: ["label"], preserve: true },
   "sidebar.feed.history.retry": { fields: ["label"], data: ["label"], preserve: true },
   "sidebar.viewSwitch": { fields: ["label"], data: ["label","slots","view"], preserve: false },

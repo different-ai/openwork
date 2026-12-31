@@ -667,6 +667,7 @@ export function SessionRoute() {
     workspaceOrderIdsRef,
     sessionsByWorkspaceId,
     sessionReferenceInventories,
+    chatHistoryPreview,
     isSessionReferenceCurrent,
     setSessionsByWorkspaceId,
     sessionsByWorkspaceIdRef,
@@ -705,6 +706,10 @@ export function SessionRoute() {
     handleRuntimeSessionUpdated,
     handleRuntimeSessionDeleted,
   } = useWorkspaceRouteState({
+    chatHistoryScope: sessionDraftScope && (denSettings.authToken?.trim()
+      ? denAuth.isSignedIn && denAuth.verifiedIdentity?.organizationId === denSettings.activeOrgId
+      : denAuth.status === "signed_out" && !readDenBootstrapConfig().requireSignin)
+      ? JSON.stringify([denSettings.baseUrl, denSettings.apiBaseUrl, sessionDraftScope]) : null,
     preservePendingConversationRoute: cloudChatRoute || Boolean(requestedPendingId && pendingConversations[requestedPendingId]?.scope === sessionDraftScope),
     developerMode,
     workspaceRoute: activityRouteActive ? "activity" : appsRouteActive ? "apps" : automationsRouteActive ? "automations" : dashboardWorkspaceRoute ? "dashboard" : "session",
@@ -4535,7 +4540,7 @@ export function SessionRoute() {
   const workspaceTakeover = cloudChatRoute ? null : cloudWorkspaceMainContentTakeover;
   const startupComposerRef = useStartupComposer(
     isElectronRuntime() &&
-    !startupSessionPending && !selectedSessionId && !routeSessionId &&
+    (!startupSessionPending || chatHistoryPreview.length > 0) && !selectedSessionId && !routeSessionId &&
     !cloudEngine && !cloudChatRoute && !workspaceTakeover &&
     Boolean(selectedWorkspaceId && selectedWorkspaceRoot && sessionDraftScope) &&
     selectedWorkspace?.workspaceType === "local" &&
@@ -4818,7 +4823,10 @@ export function SessionRoute() {
           }
         } : undefined,
         workspaceSessionGroups,
-        chatHistoryStatus: chatHistoryStatus(workspaceSessionGroups, { selectedWorkspaceId, workspacesLoading: loading }),
+        chatHistoryPreview,
+        chatHistoryStatus: chatHistoryStatus(workspaceSessionGroups, {
+          selectedWorkspaceId, workspacesLoading: loading || connectionPending, workspacesFailed: Boolean(routeError),
+        }),
         onRetryChatHistory: () => void retryWorkspaceHistory(workspaceSessionGroups
           .filter((group) => group.status === "error").map((group) => group.workspace.id)),
         desktopRuns,
