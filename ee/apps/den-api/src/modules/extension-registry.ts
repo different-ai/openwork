@@ -8,7 +8,7 @@ import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
 import {
   extensionAssigned, extensionAudience, extensionCatalog, extensionManifest, extensionPin, extensionSourceCatalog, extensionStatus,
-  isLocalBackend, MAX_EXTENSIONS, modelBehaviorCatalog, sha256, verifyExtensionRelease, type ExtensionAudience, type ExtensionAudienceChange,
+  MAX_EXTENSIONS, modelBehaviorCatalog, sha256, verifyExtensionRelease, type ExtensionAudience, type ExtensionAudienceChange,
   type ExtensionChange, type ExtensionInvocation, type ExtensionManifest, type ExtensionPin, type ExtensionSnapshot,
 } from "@openwork/types/extensions"
 import { db } from "../db.js"
@@ -74,10 +74,7 @@ function pinFor(organizationId: string, reference: Reference, manifest: Extensio
   } catch {
     if (!source) throw new InstallationError(403, "forbidden")
   }
-  const pin = extensionPin.safeParse({
-    ...reference, name: manifest.name, version: manifest.version, client, actions,
-    ...(isLocalBackend(manifest.backend) && { localBackend: true as const }),
-  })
+  const pin = extensionPin.safeParse({ ...reference, name: manifest.name, version: manifest.version, client, actions })
   if (!pin.success) throw new InstallationError(503, "invalid_installation")
   return pin.data
 }

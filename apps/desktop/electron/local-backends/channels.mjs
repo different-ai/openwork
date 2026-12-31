@@ -1,6 +1,0 @@
-export const LOCAL_BACKEND_STATUS_CHANNEL = "openwork:local-backend:status"
-export const LOCAL_BACKEND_SYNC_CHANNEL = "openwork:local-backend:sync-session"
-export const LOCAL_BACKEND_REGISTER_CHANNEL = "openwork:local-backend:register"
-export const LOCAL_BACKEND_ENABLE_CHANNEL = "openwork:local-backend:enable"
-export const LOCAL_BACKEND_DISABLE_CHANNEL = "openwork:local-backend:disable"
-export const LOCAL_BACKEND_CONNECT_CHANNEL = "openwork:local-backend:connect"

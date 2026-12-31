@@ -468,7 +468,6 @@ test("first install requires one explicit audience, resolves active members and 
   const preview = JSON.parse(cli.out.join(""))
   const audience = { mode: "members", members: [ownerId, memberId] }
   assert.equal(preview.dryRun, true)
-  assert.match(preview.backendValidation, /approved operator binding.*dry run does not verify/)
   assert.deepEqual(preview.audience, audience)
   assert.equal(preview.count, 2)
   assert.deepEqual(preview.permissions, release.permissions)
@@ -486,9 +485,6 @@ test("first install requires one explicit audience, resolves active members and 
   assert.equal(await everyone.run(...command, "--everyone", "--dry-run"), 0)
   assert.match(everyone.out.join(""), /including future members \(2 current\)/)
   assert.match(everyone.out.join(""), /full page privileges/)
-  const unavailable = pilots({ installations: [], write: { status: 400, body: { error: "invalid_backend" } } })
-  assert.equal(await unavailable.run(...command, "--none"), 1)
-  assert.match(unavailable.err.join(""), /approved operator binding.*dry run does not verify/)
 })
 
 test("upgrade, rollback and repeat installations preserve assignment and require an exact release acknowledgement", async () => {
@@ -624,100 +620,4 @@ test("why checks the current account only, validates the identity and never requ
   const invalid = pilots()
   assert.equal(await invalid.run("extensions", "why", "../source", ...orgOption), 1)
   assert.equal(invalid.calls.length, 0)
-})
-
-test("local backend extensions compile node entries, validate agent tools and skip remote binding warnings", async t => {
-  const root = mkdtempSync(join(tmpdir(), "extension-local-backend-"))
-  const dir = join(root, "local-device")
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  mkdirSync(dir)
-  const localDescriptor = {
-    protocol: "openwork.backend.v1",
-    id: "local-device",
-    revision: "1",
-    functions: [
-      {
-        name: "describe",
-        description: "Read local device status.",
-        tool: true,
-        permissions: [],
-        input: { type: "object", properties: {}, required: [], additionalProperties: false },
-        output: { type: "string" },
-      },
-      {
-        name: "internalReset",
-        description: "Reset local device.",
-        tool: false,
-        permissions: [],
-        input: { type: "object", properties: {}, required: [], additionalProperties: false },
-        output: { type: "boolean" },
-      },
-    ],
-  }
-  writeFileSync(join(dir, "openwork.json"), JSON.stringify({
-    id: "local-device", name: "Local Device", version: "1.0.0", permissions: [], requiredPermissions: [],
-  }))
-  writeFileSync(join(dir, "server.ts"), [
-    'import { basename } from "node:path"',
-    "export default function createBackend({ dataDir }: { dataDir: string }) {",
-    "  return { functions: { describe: () => basename(dataDir), internalReset: () => true } }",
-    "}",
-  ].join("\n"))
-  const writeBackend = (patch: Record<string, unknown> = {}) => writeFileSync(join(dir, "backend.json"), JSON.stringify({
-    binding: "local",
-    descriptor: localDescriptor,
-    provides: { functions: ["describe"], channels: [{ id: "preview", control: false }] },
-    local: { runtime: "node", entry: "server.ts", platforms: ["darwin", "linux"], programs: ["ffmpeg"], agentTools: ["describe"] },
-    ...patch,
-  }))
-  writeBackend({ local: { runtime: "node", entry: "server.ts", agentTools: ["internalReset"] } })
-  await assert.rejects(loadExtension(dir, "build"))
-  writeBackend({ binding: "remote-name" })
-  await assert.rejects(loadExtension(dir, "build"))
-  writeBackend()
-  const out = join(root, "local-device.json")
-  const cli = harness()
-  assert.equal(await cli.run("extensions", "build", dir, "--out", out, "--json"), 0, cli.err.join("\n"))
-  const built = JSON.parse(cli.out.join(""))
-  assert.equal(built.backend.binding, "local")
-  assert.deepEqual(built.backend.local.agentTools, ["describe"])
-  assert.deepEqual(built.backend.local.programs, ["ffmpeg"])
-  const loaded = await loadExtension(out)
-  assert.equal(loaded.release.backend?.local?.abi, 1)
-  const installer = pilots({ installations: [] })
-  assert.equal(await installer.run("extensions", "install", out, ...orgOption, "--approve", loaded.digest, "--none", "--dry-run", "--json"), 0, installer.err.join("\n"))
-  const plan = JSON.parse(installer.out.join(""))
-  assert.equal(plan.backendValidation, undefined)
-
-  mkdirSync(join(dir, "node_modules", "sample-rig-sdk"), { recursive: true })
-  writeFileSync(join(dir, "node_modules", "sample-rig-sdk", "package.json"), JSON.stringify({
-    name: "sample-rig-sdk", version: "1.0.0", main: "index.cjs",
-  }))
-  writeFileSync(join(dir, "node_modules", "sample-rig-sdk", "protocol.json"), JSON.stringify({ version: 5 }))
-  writeFileSync(join(dir, "node_modules", "sample-rig-sdk", "index.cjs"), [
-    'const { EventEmitter } = require("events")',
-    'const protocol = require("./protocol.json")',
-    "module.exports = function connectRig(label) {",
-    "  const bus = new EventEmitter()",
-    "  return { label, version: protocol.version, hasBus: typeof bus.on === 'function' }",
-    "}",
-  ].join("\n"))
-  writeFileSync(join(dir, "server.ts"), [
-    'import connectRig from "sample-rig-sdk"',
-    "export default function createBackend() {",
-    '  const rig = connectRig("obs")',
-    "  return { functions: { describe: () => `${rig.label}-v${rig.version}-${rig.hasBus}`, internalReset: () => true } }",
-    "}",
-  ].join("\n"))
-  const bundled = await loadExtension(dir, "build")
-  const code = bundled.release.backend?.local?.code
-  assert.ok(code)
-  const executed = join(root, "bundled-local-backend.mjs")
-  writeFileSync(executed, code)
-  const mod = await import(new URL("file://" + executed).href)
-  const instance = mod.default()
-  assert.equal(instance.functions.describe(), "obs-v5-true")
-
-  writeFileSync(join(dir, "server.ts"), 'import "../outside"\nexport default () => ({})')
-  await assert.rejects(loadExtension(dir, "build"))
 })

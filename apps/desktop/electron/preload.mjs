@@ -1,10 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import { installBrowserShortcutFocusTracking } from "./browser-shortcut-focus.mjs";
 import { DESKTOP_STREAM_FETCH_CHANNEL } from "./stream-http-fetch.mjs";
-import {
-  LOCAL_BACKEND_CONNECT_CHANNEL, LOCAL_BACKEND_DISABLE_CHANNEL, LOCAL_BACKEND_ENABLE_CHANNEL,
-  LOCAL_BACKEND_REGISTER_CHANNEL, LOCAL_BACKEND_STATUS_CHANNEL, LOCAL_BACKEND_SYNC_CHANNEL,
-} from "./local-backends/channels.mjs";
 
 const NATIVE_DEEP_LINK_EVENT = "openwork:deep-link-native";
 const NATIVE_MENU_OPEN_SETTINGS_EVENT = "openwork:native-menu:open-settings";
@@ -304,33 +300,6 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
       start(chatSourceId) { return ipcRenderer.invoke("openwork:computer-terminal:start", chatSourceId); },
       stop() { return ipcRenderer.invoke("openwork:computer-terminal:stop"); },
       status() { return ipcRenderer.invoke("openwork:computer-terminal:status"); },
-    },
-    localBackends: {
-      syncSession(payload) { return ipcRenderer.invoke(LOCAL_BACKEND_SYNC_CHANNEL, payload); },
-      status(scope) { return ipcRenderer.invoke(LOCAL_BACKEND_STATUS_CHANNEL, scope); },
-      register(payload) { return ipcRenderer.invoke(LOCAL_BACKEND_REGISTER_CHANNEL, payload); },
-      enable(payload) { return ipcRenderer.invoke(LOCAL_BACKEND_ENABLE_CHANNEL, payload); },
-      disable(scope) { return ipcRenderer.invoke(LOCAL_BACKEND_DISABLE_CHANNEL, scope); },
-      connect(payload, onMessage, onClose) {
-        const { port1, port2 } = new MessageChannel();
-        let closed = false;
-        const close = () => {
-          if (closed) return;
-          closed = true;
-          port1.close();
-        };
-        port1.onmessage = ({ data }) => { if (!closed) onMessage(data); };
-        port1.onmessageerror = () => { if (!closed) { close(); onClose(); } };
-        port1.addEventListener("close", () => { if (!closed) { close(); onClose(); } });
-        try {
-          ipcRenderer.postMessage(LOCAL_BACKEND_CONNECT_CHANNEL, payload, [port2]);
-        } catch (error) {
-          close();
-          port2.close();
-          throw error;
-        }
-        return { postMessage: (data) => { if (!closed) port1.postMessage(data); }, close };
-      },
     },
   } : {}),
   fileSystem: {

@@ -46,7 +46,6 @@
     "@openwork/sandbox-freestyle": "workspace:*",
     "@openwork/paths": "workspace:*",
     "@openwork/free-auto": "workspace:*",
-    "@openwork/module-host": "workspace:*",
     "@openwork/types": "workspace:*",
     "@sentry/electron": "^7.16.0",
     "ajv": "^8.17.1",

@@ -19,9 +19,6 @@ export const requiredRoots = [{
   // The server and the Electron main process import this as plain Node.
   name: "@openwork/types",
 }, {
-  name: "@openwork/module-host",
-  resolveTarget: "@openwork/module-host/backend",
-}, {
   // local-sandbox-runtime.js imports this lazily; workspace collection alone
   // does not preserve it in the packaged server's resolution tree.
   name: "@openwork/sandbox-microsandbox",
@@ -164,10 +161,6 @@ export function stageRuntimeNodeModules(outdir, { roots = requiredRoots, platfor
         // Native builds ship as a separate helper. Copying this workspace's
         // Swift .build cache into asar would duplicate the compiler artifacts.
         if (name === "@openwork/computer-use") return ["dist", "package.json"].includes(parts[0]) || parts.length === 1 && /\.(?:mjs|d\.mts|py)$/.test(parts[0]) && !parts[0].endsWith(".test.mjs");
-        if (name === "@openwork/module-host") {
-          if (parts.includes("test") || parts.includes("examples") || parts.includes("workerd") || parts[parts.length - 1]?.endsWith(".test.mjs")) return false;
-          return ["package.json", "protocol.mjs", "backend", "source"].includes(parts[0]);
-        }
         return true;
       },
     });

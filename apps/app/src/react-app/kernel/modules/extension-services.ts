@@ -2,12 +2,8 @@ import {
   CHANNEL_FRAME_LIMIT, CHANNEL_FRAME_TYPE, channelRequest, serviceInvocation, type ChannelRequest, type ExtensionPin, type OpenChannel,
 } from "@openwork/types/extensions";
 import { z } from "zod";
-import { openLocalPreview, type LocalPreview } from "./local-preview";
-import { invokeLocalBackend, openLocalBackend, type LocalBackend } from "./local-backend";
 
 type Scope = {
-  localPreview?: LocalPreview;
-  localBackends?: readonly LocalBackend[];
   memberId: string;
   permissions: string[];
   resolve: (id: string) => ExtensionPin | undefined;
@@ -69,13 +65,8 @@ export async function* frameReader(response: Response, signal: AbortSignal) {
   }
 }
 
-export function servicePeers({ memberId, permissions, resolve, signal, send, frames, localPreview, localBackends = [] }: Scope) {
+export function servicePeers({ memberId, permissions, resolve, signal, send, frames }: Scope) {
   const peers: Record<string, Record<string, unknown>> = {};
-  const local = (id: string) => {
-    const matches = localBackends.filter(route => route.providerId === id);
-    if (matches.length > 1) throw unavailable();
-    return matches[0];
-  };
   function endpoint(id: string) {
     const pin = resolve(id);
     if (!pin || signal.aborted) throw unavailable();
@@ -91,13 +82,6 @@ export function servicePeers({ memberId, permissions, resolve, signal, send, fra
       const body = serviceInvocation.parse({ ...endpoint(id), name, input, request });
       const active = options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
       active.throwIfAborted();
-      const localBackend = local(id);
-      if (localBackend) {
-        return invokeLocalBackend(localBackend, body.provider, name, body.input, body.request, active, () => {
-          const live = resolve(id);
-          return live?.revision === body.provider.revision && live.digest === body.provider.digest && permissions.includes(key);
-        });
-      }
       const response = await checked(await send(JSON.stringify(body), active, "/service"));
       const data: unknown = await response.json();
       active.throwIfAborted();
@@ -115,23 +99,6 @@ export function servicePeers({ memberId, permissions, resolve, signal, send, fra
     const context = { ...endpoint(provider), channel, mode };
     const controller = new AbortController();
     const active = AbortSignal.any([controller.signal, signal, ...(options?.signal ? [options.signal] : [])]);
-    const localBackend = local(provider);
-    if (localBackend) {
-      return openLocalBackend(localBackend, context.provider, channel, mode, active, () => {
-        const live = resolve(provider);
-        return live?.revision === context.provider.revision && live.digest === context.provider.digest &&
-          permissions.includes("channel." + target + ".watch") &&
-          (mode !== "control" || permissions.includes("channel." + target + ".control"));
-      });
-    }
-    if (localPreview && target === localPreview.target) {
-      const request = channelRequest.parse({ ...context, operation: { op: "open" } });
-      return openLocalPreview(localPreview, request, active, () => {
-        const live = resolve(provider);
-        return live?.id === provider && live.digest === context.provider.digest && live.revision === context.provider.revision &&
-          permissions.includes("channel." + target + ".watch");
-      });
-    }
     const exchange = async (operation: ChannelRequest["operation"], request = active) => {
       request.throwIfAborted();
       endpoint(provider);

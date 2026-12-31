@@ -11,9 +11,6 @@ import type { PersistentModel } from "@openwork/types/den/remote-sessions";
 import type { DenClient } from "@/app/lib/den";
 import { createExtensionHolds } from "./extension-holds";
 import { servicePeers } from "./extension-services";
-import type { LocalPreview } from "./local-preview";
-import { invokeLocalBackend, type LocalBackend } from "./local-backend";
-import type { LocalBackendHost } from "./desktop-local-backends";
 import { workspaceHooks } from "./workspace-hooks";
 import { mediaAccess } from "./media-access";
 import { savedConsent } from "./media-memory";
@@ -41,7 +38,6 @@ const unavailable = () => new Error("This extension is unavailable. Reload OpenW
 const location = (pin: ExtensionPin) => `${path}/${pin.id}/${pin.revision}/${pin.digest}`;
 export const matching = (a: ExtensionPin, b: ExtensionPin) => a.id === b.id && a.version === b.version
   && a.digest === b.digest && a.revision === b.revision && a.name === b.name && a.client === b.client
-  && Boolean(a.localBackend) === Boolean(b.localBackend)
   && a.actions.length === b.actions.length && a.actions.every((value, i) => value === b.actions[i]);
 
 function check(current: Check, signal: AbortSignal) {
@@ -65,18 +61,7 @@ async function activateBundle(code: string, call: Call, current: Check, signal: 
   }
 }
 
-type PreviewFor = (scope: Member & { consumer: Pick<ExtensionPin, "id" | "revision" | "digest">; signal: AbortSignal }) => LocalPreview | undefined;
-type BackendFor = (scope: Member & { consumer: Pick<ExtensionPin, "id" | "revision" | "digest">; signal: AbortSignal }) => readonly LocalBackend[];
-
-export function extensionSession(
-  client: Client,
-  organizationId: string,
-  userId: string,
-  holds = createExtensionHolds(),
-  previewFor?: PreviewFor,
-  backendFor?: BackendFor,
-  localHost?: LocalBackendHost,
-) {
+export function extensionSession(client: Client, organizationId: string, userId: string, holds = createExtensionHolds()) {
   const pins = new Map<string, ExtensionPin[]>();
   const providers = new Map<string, ExtensionPin[]>();
   const revisions = new Map<string, Map<string, number>>();
@@ -121,7 +106,6 @@ export function extensionSession(
       const retained = (providers.get(memberId) ?? catalog.installations)
         .filter(pin => catalog.installations.some(item => matching(item, pin)));
       providers.set(memberId, retained);
-      if (localHost) void localHost.syncSession({ organizationId, userId, memberId, pins: retained }).catch(() => {});
       const updated = catalog.installations.some(item => !retained.some(pin => pin.id === item.id)
         && selected.some(pin => dependencies.get(pin.id)?.has(item.id)));
       const latest = revisions.get(memberId) ?? new Map<string, number>();
@@ -148,8 +132,6 @@ export function extensionSession(
       const lifetime = new AbortController();
       const current = () => !lifetime.signal.aborted && granted() && active(pin);
       let started = false;
-      let ownLocalRoute: LocalBackend | undefined;
-      let ownActionNames = new Map<string, string>();
       async function activate() {
         const { signal } = lifetime;
         check(current, signal);
@@ -158,26 +140,6 @@ export function extensionSession(
         if (!release) return;
         if (!release.client || started) throw unavailable();
         started = true;
-        const consumerRef = { id: pin.id, revision: pin.revision, digest: pin.digest };
-        if (release.backend?.local && localHost) {
-          await localHost.registerRelease({ organizationId, memberId, provider: consumerRef, release }).catch(() => {});
-          check(current, signal);
-          const declared = Array.isArray(release.backend.descriptor.functions) ? release.backend.descriptor.functions : [];
-          ownActionNames = new Map(declared
-            .filter((fn): fn is { name: string } => typeof fn === "object" && fn !== null && typeof fn.name === "string")
-            .map(fn => {
-              const kebab = fn.name.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
-              return [`rpc-${pin.id}.${kebab}@1`, fn.name];
-            }));
-          ownLocalRoute = localHost.routeFor({
-            organizationId,
-            memberId,
-            consumer: consumerRef,
-            provider: consumerRef,
-            permissions: [],
-            allowSelf: true,
-          });
-        }
         if (release.servicePermissions) dependencies.set(pin.id, new Set(release.servicePermissions.map(key => key.split(".")[1])));
         const send = async (body: string, request: AbortSignal, path: string) => {
           check(current, signal);
@@ -188,36 +150,6 @@ export function extensionSession(
           check(current, signal);
           return response;
         };
-        const localPreview = release.servicePermissions?.some(key => key.endsWith(".preview.watch"))
-          ? previewFor?.({ organizationId, userId, memberId, consumer: consumerRef, signal })
-          : undefined;
-        const discoveredLocalBackends: LocalBackend[] = [];
-        if (release.servicePermissions?.length && localHost) {
-          const referenced = [...new Set(release.servicePermissions.map(key => key.split(".")[1]))];
-          for (const providerId of referenced) {
-            const providerPin = providers.get(memberId)?.find(item => item.id === providerId && item.localBackend === true);
-            if (!providerPin) continue;
-            const providerRelease = await read(providerPin, signal).catch(() => undefined);
-            check(current, signal);
-            if (!providerRelease?.backend?.local) continue;
-            const providerRef = { id: providerPin.id, revision: providerPin.revision, digest: providerPin.digest };
-            await localHost.registerRelease({ organizationId, memberId, provider: providerRef, release: providerRelease }).catch(() => {});
-            check(current, signal);
-            discoveredLocalBackends.push(localHost.routeFor({
-              organizationId,
-              memberId,
-              consumer: consumerRef,
-              provider: providerRef,
-              permissions: release.servicePermissions,
-            }));
-          }
-        }
-        const suppliedLocalBackends = release.servicePermissions?.length
-          ? backendFor?.({ organizationId, userId, memberId, consumer: consumerRef, signal }) ?? []
-          : [];
-        const localBackends = [...suppliedLocalBackends, ...discoveredLocalBackends.filter(
-          item => !suppliedLocalBackends.some(existing => existing.providerId === item.providerId),
-        )];
         const host = Object.freeze({
           ...peers,
           ...(release.media && { "openwork:media": mediaAccess(pin.name, release.media, current, signal, undefined, savedConsent(organizationId, memberId, pin.id, pin.digest)) }),
@@ -227,8 +159,6 @@ export function extensionSession(
           }) }),
           ...(release.servicePermissions && servicePeers({
             memberId, permissions: release.servicePermissions, signal, send,
-            ...(localPreview && { localPreview }),
-            ...(localBackends.length && { localBackends }),
             frames: async (query, request) => {
               check(current, signal);
               const response = await client.requestOrganization(organizationId, location(pin) + "/frames?" + query, {
@@ -248,21 +178,7 @@ export function extensionSession(
         check(current, signal);
         if (!pin.actions.includes(action)) throw unavailable();
         const request = options?.request ?? crypto.randomUUID();
-        const parsed = extensionInvocation.parse({ action, input, request });
-        if (ownLocalRoute) {
-          const fnName = ownActionNames.get(action);
-          if (!fnName) throw unavailable();
-          return invokeLocalBackend(
-            ownLocalRoute,
-            { id: pin.id, revision: pin.revision, digest: pin.digest },
-            fnName,
-            parsed.input,
-            parsed.request,
-            signal,
-            current,
-          );
-        }
-        const body = JSON.stringify(parsed);
+        const body = JSON.stringify(extensionInvocation.parse({ action, input, request }));
         const response = await client.requestOrganization(organizationId, location(pin) + "/call", {
           method: "POST", headers: { "Content-Type": "application/json" }, body, signal,
         }, 35_000).catch(() => null);

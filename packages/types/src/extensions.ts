@@ -81,23 +81,6 @@ const servicePermissions = z.array(servicePermission).min(1).max(128).refine(dis
 
 const permissionPurpose = z.string().min(1).max(180).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u).refine(s => s === s.trim())
 
-export const localBackendPlatform = z.enum(["darwin", "linux", "win32"])
-export const localBackendProgram = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/)
-export const localBackendSpec = z.strictObject({
-  abi: z.literal(1),
-  runtime: z.literal("node"),
-  platforms: z.array(localBackendPlatform).min(1).max(3).refine(distinct).optional(),
-  programs: z.array(localBackendProgram).max(16).refine(distinct).optional(),
-  agentTools: z.array(z.string().regex(/^[a-z][a-zA-Z0-9]{0,63}$/)).max(32).refine(distinct).optional(),
-  sha256: digest,
-  code: z.string().min(1).max(MAX_EXTENSION_CODE_BYTES).regex(/^[^\ud800-\udfff\u0000]+$/u),
-})
-export type LocalBackendSpec = z.infer<typeof localBackendSpec>
-
-export function isLocalBackend(backend: ExtensionManifest["backend"]): backend is NonNullable<ExtensionManifest["backend"]> & { local: LocalBackendSpec } {
-  return Boolean(backend?.local)
-}
-
 export const extensionManifest = z.strictObject({
   format: z.literal(1),
   id: slug,
@@ -119,7 +102,6 @@ export const extensionManifest = z.strictObject({
     binding: slug,
     descriptor: jsonObject,
     provides: extensionOffers.optional(),
-    local: localBackendSpec.optional(),
   }).optional(),
 })
 
@@ -142,16 +124,6 @@ export const extensionRelease = extensionManifest.extend({
     const exports = value.backend?.descriptor.functions
     return Array.isArray(exports) && exports.some(fn => fn?.name === name)
   })) return false
-  if (value.backend) {
-    const local = value.backend.local
-    if (Boolean(local) !== (value.backend.binding === "local")) return false
-    if (local) {
-      if (value.permissions.length) return false
-      const exports = value.backend.descriptor.functions
-      if (local.agentTools && !local.agentTools.every(name =>
-        Array.isArray(exports) && exports.some(fn => fn?.name === name && fn?.tool === true))) return false
-    }
-  }
   if (value.modelRoute && !value.variants) return false
   if (!value.behaviors && value.behaviorPermissions) return false
   if (!value.variants && !value.behaviors) return Boolean(value.client || value.backend)
@@ -168,7 +140,6 @@ export const extensionRelease = extensionManifest.extend({
 export const extensionPin = z.strictObject({
   id: slug, name: label, version, revision: z.int().positive(), digest,
   client: z.boolean(),
-  localBackend: z.literal(true).optional(),
   actions: z.array(action).max(128).refine(distinct),
 })
 
@@ -313,10 +284,6 @@ export async function verifyExtensionRelease(raw: unknown, expectedDigest?: stri
   const guest = release.client?.guest
   if (guest && (encoder.encode(guest.code).byteLength > MAX_EXTENSION_CODE_BYTES || await sha256(guest.code) !== guest.sha256)) {
     throw new Error("The guest entry differs from the reviewed bytes.")
-  }
-  const local = release.backend?.local
-  if (local && (encoder.encode(local.code).byteLength > MAX_EXTENSION_CODE_BYTES || await sha256(local.code) !== local.sha256)) {
-    throw new Error("The local backend differs from the reviewed bytes.")
   }
   if (expectedDigest !== undefined && await extensionDigest(release) !== expectedDigest) {
     throw new Error("The extension release differs from the approved digest.")

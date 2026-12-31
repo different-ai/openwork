@@ -11,7 +11,6 @@ import { ORG_FEATURE_STALE_MS, orgFeatureRefetchInterval, useOrgFeatureInvalidat
 import { getVerifiedDenIdentity, useDenAuth } from "../den-auth-context";
 import { ModuleReview } from "./review";
 import { extensionSession, type ExtensionConnection } from "./installed-extensions";
-import { createDesktopLocalBackendHost } from "./desktop-local-backends";
 
 type Layout = "grid" | "list";
 type Runtime = {
@@ -118,11 +117,7 @@ export function ModuleProvider({ children, enabled, preview }: {
         && !readOrgSelectionPending().pending && isDenSessionSnapshotCurrent(settings);
     };
     const holds = createExtensionHolds();
-    const localHost = createDesktopLocalBackendHost();
-    return {
-      featureKey, client, organizationId: activeOrgId, principal, isCurrent, holds,
-      extensions: extensionSession(client, activeOrgId, principal, holds, undefined, undefined, localHost),
-    };
+    return { featureKey, client, organizationId: activeOrgId, principal, isCurrent, holds, extensions: extensionSession(client, activeOrgId, principal, holds) };
   }, [verified, principal, baseUrl, apiBaseUrl, authToken, activeOrgId]);
   const sessionCurrent = useSyncExternalStore(subscribeModuleSession, () => scope?.isCurrent() === true, () => false);
   useOrgFeatureInvalidation(FEATURE_QUERY);

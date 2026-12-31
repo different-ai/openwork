@@ -85,7 +85,7 @@ export type MachineHandler = (request: {
     { op: "execute"; call: { tool: "shell" | "read" | "write" | "edit" | "glob" | "grep"; input: Record<string, unknown> } }
 }) => Awaitable<Uint8Array | { output: string; truncated: boolean; exitCode?: number }>
 export function createProvider(options: {
-  organizationId: string; token: string; descriptor: unknown; maxLeases?: number; allowAgentTools?: boolean
+  organizationId: string; token: string; descriptor: unknown; maxLeases?: number
   channels?: Record<string, ChannelHandler>
   machines?: Record<string, MachineHandler>
   functions?: Record<string, (input: Record<string, Value>, context: {

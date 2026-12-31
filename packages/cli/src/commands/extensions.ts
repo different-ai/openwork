@@ -133,22 +133,13 @@ async function inspect(context: Context, mode: "build" | "review") {
       (release.modelRoute ? " Approval binds the exact organization-funded route." : " Requires an approved route. Use --provider openai with --org and --out for your own key.")
     : release.behaviors ? "Changes outgoing model requests for selected turns. Review the exact modifications."
     : client ? "Native client code runs with full page privileges in signed-in sessions." : "Backend only."
-  const local = release.backend?.local
-  const localDetails = local ? [
-    "Local backend  Runs on the user's Desktop (" + local.runtime + ")",
-    ...(local.platforms?.length ? ["Local platforms  " + local.platforms.join(", ")] : []),
-    ...(local.programs?.length ? ["Declared local programs  " + local.programs.join(", ")] : []),
-    ...(local.agentTools?.length ? ["Local agent tools  " + local.agentTools.join(", ")] : []),
-    "Local backend SHA-256  " + local.sha256,
-  ] : []
   const report = {
     id, name, version, permissions, requiredPermissions, digest, output, review, trust, variants: release.variants,
     workspacePermissions: release.workspacePermissions, media: release.media, systemPermissions: release.systemPermissions, ...services(release),
     behaviors: release.behaviors, behaviorPermissions: release.behaviorPermissions, modelRoute: release.modelRoute,
     guest: client?.guest && { abi: client.guest.abi, sha256: client.guest.sha256, bytes: Buffer.byteLength(client.guest.code) },
     client: client && { abi: client.abi, sha256: client.sha256, bytes: Buffer.byteLength(client.code) },
-    backend: backend && { binding: release.backend?.binding, digest: backend.digest, actions: backend.actions, tools: backend.tools,
-      ...(local && { local: { runtime: local.runtime, platforms: local.platforms, programs: local.programs, agentTools: local.agentTools, sha256: local.sha256, bytes: Buffer.byteLength(local.code) } }) },
+    backend: backend && { binding: release.backend?.binding, digest: backend.digest, actions: backend.actions, tools: backend.tools },
     computerService: computer,
   }
   emit(io, json, report, [
@@ -157,7 +148,6 @@ async function inspect(context: Context, mode: "build" | "review") {
     "Backend permissions  " + (permissions.join(", ") || "none"),
     ...workspaceDetails(release),
     ...computerDetails(computer),
-    ...localDetails,
     ...(release.variants ?? []).map(v => "Model behavior  " + v.behavior + " · " + v.model + " · " + v.deadline),
     ...behaviorDetails(release),
     ...(client ? ["Client SHA-256  " + client.sha256] : []),
@@ -275,9 +265,6 @@ async function put(context: Context, session: Session, target: string, body: unk
     if (error instanceof ApiError && error.code === "invalid_model_route") {
       throw new CliError("invalid_model_route", "Check the active model grant, official Responses endpoint and organization-funded credential. Review the connection again with --provider.")
     }
-    if (error instanceof ApiError && error.code === "invalid_backend") {
-      throw new CliError("invalid_backend", "The server could not validate this backend. Check the approved operator binding, descriptor and service availability. A local dry run does not verify them.")
-    }
     if (error instanceof ApiError && error.status === 409) {
       if (error.code === "custom_model_behavior_limit") throw new CliError(error.code, error.message)
       throw new CliError("conflict", "The release or audience may have changed. Review the latest selection with --dry-run before retrying.")
@@ -390,7 +377,6 @@ async function change(context: ChangeContext, mode: "install" | "remove") {
     organizationId, id, expectedRevision, expectedAudienceRevision, approvedDigest, mode, revision, dryRun: flags.dryRun, unchanged,
     modelRoute: release?.modelRoute, behaviors: release?.behaviors, behaviorPermissions: release?.behaviorPermissions,
     computerService: computer,
-    ...(release?.backend && !computer && !release.backend.local && { backendValidation: "The server requires an approved operator binding and a reachable matching service. A dry run does not verify either." }),
     previousVersion: current?.version, previousDigest: current?.digest, version: target.version, ...preview.details, ...access.details,
   }
   const title = unchanged ? "Already installed" : flags.dryRun ? "Would " + mode : release ? "Installed" : "Removed"
@@ -399,8 +385,6 @@ async function change(context: ChangeContext, mode: "install" | "remove") {
     ...(current ? ["Previous release  " + current.version + "  revision " + expectedRevision + "  " + current.digest] : []),
     ...(expectedAudienceRevision ? ["Audience revision  " + expectedAudienceRevision] : []),
     ...(release ? behaviorDetails(release) : []),
-    ...(release?.backend?.local ? ["Backend  Local Desktop runtime (" + release.backend.local.runtime + "); enabled per member on their computer."] : []),
-    ...(release?.backend && !computer && !release.backend.local ? ["Backend  Requires an approved operator binding and reachable matching service; dry run does not verify either."] : []),
     "Approved digest  " + approvedDigest, ...(revision ? ["Release revision  " + revision] : []),
     (release ? "Audience  " : "Revoked audience  ") + preview.lines, ...access.lines, ...computerDetails(computer), activation,
   ].join("\n"))

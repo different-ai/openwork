@@ -17,7 +17,6 @@ type Runtime = {
 type Compiler = {
   compileGuest(read: ReturnType<typeof moduleReader>, entry: string): Promise<string>
   compileClient(read: ReturnType<typeof moduleReader>, manifest: ExtensionManifest, client: string): Promise<string | { variants: unknown }>
-  compileLocalBackend(read: ReturnType<typeof moduleReader>, entry: string, sourceDir?: string): Promise<string>
 }
 
 const packaged = import.meta.resolve("#extension-schema") === new URL("./extension-schema.ts", import.meta.url).href
@@ -62,7 +61,7 @@ function parse(text: string) {
   }
 }
 
-async function build(read: ReturnType<typeof moduleReader>, text: string, typesOnly: boolean, sourceDir?: string) {
+async function build(read: ReturnType<typeof moduleReader>, text: string, typesOnly: boolean) {
   const raw = parse(text)
   if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format") || ["variants", "behaviors", "modelRoute", "behaviorPermissions", "workspacePermissions", "servicePermissions"].some(key => Object.hasOwn(raw, key))) {
     invalid("Use openwork.json for metadata, the client export for variants and backend.json for an optional reviewed binding.")
@@ -102,33 +101,8 @@ async function build(read: ReturnType<typeof moduleReader>, text: string, typesO
   const keys = Array.isArray(metadata.permissions) ? metadata.permissions : []
   const shared = keys.filter(workspace)
   const services = keys.filter(service)
-  let parsedBackend = backend ? parse(backend) : undefined
-  let compiler: Compiler | undefined
-  const loadCompiler = async () => {
-    if (packaged) {
-      throw new CliError("checkout_required", "Build extension source in an OpenWork source checkout and review or install the resulting release.json here.")
-    }
-    return compiler ??= await import(new URL("build.mjs", directory).href)
-  }
-  if (isRecord(parsedBackend) && isRecord(parsedBackend.local) && typeof parsedBackend.local.entry === "string") {
-    const { entry, ...localRest } = parsedBackend.local
-    if (typesOnly) {
-      const placeholder = "export default () => ({})"
-      parsedBackend = { ...parsedBackend, local: { ...localRest, abi: 1, sha256: await sha256(placeholder), code: placeholder } }
-    } else {
-      const engine = await loadCompiler()
-      try {
-        const localCode = await engine.compileLocalBackend(read, entry, sourceDir)
-        parsedBackend = { ...parsedBackend, local: { ...localRest, abi: 1, sha256: await sha256(localCode), code: localCode } }
-      } catch (error) {
-        if (error instanceof CliError) throw error
-        const reason = error instanceof Error ? error.message.slice(0, 480).replace(/[\p{Cc}\p{Cf}]/gu, " ") : "Check the local backend entry."
-        invalid("Local backend compilation failed. " + reason)
-      }
-    }
-  }
   const result = extensionManifest.safeParse({
-    ...metadata, format: 1, ...(parsedBackend !== undefined && { backend: parsedBackend }),
+    ...metadata, format: 1, ...(backend && { backend: parse(backend) }),
     ...((shared.length || services.length) && { permissions: keys.filter(key => !workspace(key) && !service(key)) }),
     ...(shared.length && { workspacePermissions: shared }),
     ...(services.length && { servicePermissions: services }),
@@ -139,9 +113,12 @@ async function build(read: ReturnType<typeof moduleReader>, text: string, typesO
   const manifest = result.data
   runtime.checkBackend(manifest)
   if (!client || typesOnly) return manifest
-  const engine = await loadCompiler()
+  if (packaged) {
+    throw new CliError("checkout_required", "Build TSX in an OpenWork source checkout and review or install the resulting release.json here.")
+  }
+  const compiler: Compiler = await import(new URL("build.mjs", directory).href)
   try {
-    const code = await engine.compileClient(read, manifest, client)
+    const code = await compiler.compileClient(read, manifest, client)
     if (typeof code !== "string") {
       const result = extensionManifest.safeParse({ ...manifest, variants: code.variants })
       if (!result.success || manifest.backend || manifest.permissions.length || manifest.requiredPermissions.length) {
@@ -149,7 +126,7 @@ async function build(read: ReturnType<typeof moduleReader>, text: string, typesO
       }
       return result.data
     }
-    const page = typeof guest === "string" ? await engine.compileGuest(read, guest) : undefined
+    const page = typeof guest === "string" ? await compiler.compileGuest(read, guest) : undefined
     return { ...manifest, client: { abi: EXTENSION_ABI, sha256: await sha256(code), code,
       ...(page && { guest: { abi: 1, sha256: await sha256(page), code: page } }) } }
   } catch (error) {
@@ -169,7 +146,7 @@ async function resolveSource(source: string, mode: "build" | "review" | "types")
   if (info.isDirectory()) {
     const read = moduleReader(source)
     const text = read("openwork.json", true)
-    if (text !== undefined) return build(read, text, mode === "types", source)
+    if (text !== undefined) return build(read, text, mode === "types")
     if (mode !== "build") return parse(read("release.json"))
   } else if (info.isFile() && mode !== "build") {
     return parse(moduleReader(dirname(source))(basename(source)))
