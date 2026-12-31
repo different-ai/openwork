@@ -1507,6 +1507,17 @@ export type UI = {
     }
     connector?: {
       when?: PartCondition
+      access?: PartChange<Parts["library.connector.access"], true> & {
+        bar?: PartChange<Parts["library.connector.access.bar"], true>
+        clear?: PartChange<Parts["library.connector.access.clear"], true>
+        confirm?: PartChange<Parts["library.connector.access.confirm"], true> & {
+          cancel?: PartChange<Parts["library.connector.access.confirm.cancel"], true>
+          submit?: PartChange<Parts["library.connector.access.confirm.submit"], true>
+        }
+        option?: PartChange<Parts["library.connector.access.option"], true>
+        select?: PartChange<Parts["library.connector.access.select"], true>
+        trigger?: PartChange<Parts["library.connector.access.trigger"], true>
+      }
       add?: PartChange<Parts["library.connector.add"], true>
       back?: PartChange<Parts["library.connector.back"], true>
       choice?: PartChange<Parts["library.connector.choice"], true>
@@ -1514,8 +1525,6 @@ export type UI = {
       dialog?: PartChange<Parts["library.connector.dialog"], true>
       heading?: PartChange<Parts["library.connector.heading"], true>
       mark?: PartChange<Parts["library.connector.mark"], true>
-      save?: PartChange<Parts["library.connector.save"], true>
-      saved?: PartChange<Parts["library.connector.saved"], true>
       search?: PartChange<Parts["library.connector.search"], true>
     }
     create?: {
@@ -4394,8 +4403,15 @@ export const partDefinitions = {
   "library.connector.choice": { fields: [], data: ["custom"], preserve: true },
   "library.connector.mark": { fields: [], data: ["custom"], preserve: true },
   "library.connector.destination": { fields: ["icon"], data: ["Icon","disabled","place"], preserve: true },
-  "library.connector.save": { fields: ["label"], data: ["disabled","label"], preserve: true },
-  "library.connector.saved": { fields: ["label"], data: ["label"], preserve: true },
+  "library.connector.access": { fields: ["icon","label"], data: ["Icon","label","place"], preserve: true },
+  "library.connector.access.trigger": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
+  "library.connector.access.option": { fields: ["icon","label"], data: ["Icon","label","place","selected"], preserve: true },
+  "library.connector.access.select": { fields: [], data: ["disabled","selected"], preserve: true },
+  "library.connector.access.bar": { fields: [], data: ["busy","count"], preserve: true },
+  "library.connector.access.clear": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
+  "library.connector.access.confirm": { fields: [], data: ["shared"], preserve: true },
+  "library.connector.access.confirm.cancel": { fields: ["label"], data: ["label"], preserve: true },
+  "library.connector.access.confirm.submit": { fields: ["label"], data: ["label"], preserve: true },
   "library.inventory.entry.menu.trigger": { fields: ["icon"], data: ["Icon"], preserve: true },
   "library.inventory.entry.menu.open": { fields: ["label"], data: ["label"], preserve: true },
   "library.inventory.entry.menu.edit": { fields: ["label"], data: ["label"], preserve: true },

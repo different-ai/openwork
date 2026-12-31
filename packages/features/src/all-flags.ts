@@ -31,6 +31,7 @@ export { default as gatewayCloudFederation } from "@openwork/features/flags/gate
 export { default as gatewayModelProfiles } from "@openwork/features/flags/gateway-model-profiles"
 export { default as gmailThreadRead } from "@openwork/features/flags/gmail-thread-read"
 export { default as inlineQuestionFlow } from "@openwork/features/flags/inline-question-flow"
+export { default as localConnectorSharing } from "@openwork/features/flags/local-connector-sharing"
 export { default as managedDeployments } from "@openwork/features/flags/managed-deployments"
 export { default as managedOpencodeConfig } from "@openwork/features/flags/managed-opencode-config"
 export { default as mediaUnderstanding } from "@openwork/features/flags/media-understanding"

@@ -534,6 +534,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const pushToTalkEnabled = useDesktopFeature("dictationPushToTalk");
   const checkDesktopRestriction = useCheckDesktopRestriction();
   const signInToCloud = useCloudSignIn();
+  const localConnectorSharing = useDesktopFeature("localConnectorSharing");
   const hostedRuntime = useHostedWebRuntime();
   const restrictionNotice = useRestrictionNotice();
   const desktopConfig = useDesktopConfig();
@@ -2838,6 +2839,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
                 initialConnector={libraryAdd === "connection" ? new URLSearchParams(location.search).get("connector") ?? undefined : undefined}
                 extensionsPath={selectedWorkspaceId ? workspaceExtensionsRoute(selectedWorkspaceId) : globalExtensionsRoute()}
                 guidedConnectors
+                connectorAccess={localConnectorSharing}
                 initialFilter={initialFilter}
                 onFilterChange={onFilterChange}
                 initialState={initialState}

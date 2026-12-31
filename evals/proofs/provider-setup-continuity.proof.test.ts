@@ -19,6 +19,7 @@ test("an owner keeps a draft when saving or canceling provider setup", async ({ 
     if (destination === "models") await user.see(picker, wait);
     else {
       await user.see("composer", { ...wait, editable: true });
+      await probe.eventually(() => probe.dom('[data-testid="composer-model-picker"]'), { label: "The model picker is closed", within: 10_000, until: (found) => found.elements.length === 0 });
       await user.notSee(picker);
     }
     const composer = await probe.composer();

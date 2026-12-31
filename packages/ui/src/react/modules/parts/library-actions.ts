@@ -3,6 +3,7 @@ import type { Glyph } from "../contract"
 type AddKind = "connection" | "skill" | "command" | "agent" | "plugin" | "mcp" | "workspace-mcp"
 type Recipient = "person" | "team"
 type Scope = "project" | "global"
+type Place = "computer" | "me" | "shared" | "everyone"
 
 export type Parts = {
   /** @preserve */
@@ -26,9 +27,23 @@ export type Parts = {
   /** @preserve */
   "library.connector.destination": { place: "account" | "computer"; Icon: Glyph; disabled: boolean }
   /** @preserve */
-  "library.connector.save": { label: string; disabled: boolean }
+  "library.connector.access": { place: Place; label: string; Icon: Glyph }
   /** @preserve */
-  "library.connector.saved": { label: string }
+  "library.connector.access.trigger": { label: string; Icon: Glyph; disabled: boolean }
+  /** @preserve */
+  "library.connector.access.option": { place: Place; label: string; Icon: Glyph; selected: boolean }
+  /** @preserve */
+  "library.connector.access.select": { selected: boolean; disabled: boolean }
+  /** @preserve */
+  "library.connector.access.bar": { count: number; busy: boolean }
+  /** @preserve */
+  "library.connector.access.clear": { label: string; Icon: Glyph; disabled: boolean }
+  /** @preserve */
+  "library.connector.access.confirm": { shared: boolean }
+  /** @preserve */
+  "library.connector.access.confirm.cancel": { label: string }
+  /** @preserve */
+  "library.connector.access.confirm.submit": { label: string }
 
   /** @preserve */
   "library.inventory.entry.menu.trigger": { Icon: Glyph }

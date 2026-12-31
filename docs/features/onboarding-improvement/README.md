@@ -12,9 +12,7 @@ Signed out in the desktop app, **Add connector** lists the built-in connectors a
 
 ![Choose where a connector works](connector-destination.png)
 
-Under **On this computer**, choose **Add to my account** beside an eligible connector at any time. The local setup stays in place. Only the published connector address and preset information are used; local credentials and commands stay on the computer. The row shows **In your account** once added. Sharing with a team is a separate action.
-
-![Add a local connector to your account from Library](connector-review.png)
+Connectors on the computer stay there. Moving one to an account or sharing it is a separate feature, off by default: see [Share local connectors](../local-connector-sharing/README.md).
 
 After a verified connection, New session offers up to two relevant tasks, prioritizing the newly connected app. When Artifacts is available, try a Notion outreach tracker, Linear issue list, Slack follow-ups or GitHub review queue. These drafts ask for fresh data on open or refresh. No source content is read to generate a suggestion. Other apps and deployments without Artifacts keep their ordinary questions. Organization prompts take precedence.
 

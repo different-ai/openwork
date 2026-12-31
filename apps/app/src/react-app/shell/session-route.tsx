@@ -1822,7 +1822,7 @@ export function SessionRoute() {
     const targetSessionId = selectedSessionId;
     const openPicker = () => {
       const editor = document.activeElement;
-      if (isElectronRuntime() && !targetSessionId
+      if (!targetSessionId
         && editor?.matches("[data-composer-editor]") && editor.textContent?.trim()) return;
       window.dispatchEvent(new CustomEvent(openComposerModelPickerEvent, { detail: { sessionId: targetSessionId ?? undefined, focusAlternative: true } }));
     };

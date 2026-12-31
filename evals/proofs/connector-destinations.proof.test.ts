@@ -14,7 +14,7 @@ const connectors = {
 } as const;
 const add = { role: "button", label: "Add connector" } as const;
 
-test("a signed-out person chooses where a connector works and can add a local connector from Library at any time", async ({ world, user, probe, step, evidence }) => {
+test("a signed-out person chooses where a connector works and changes who can use a local one once sharing is on", async ({ world, user, probe, step, evidence }) => {
   await user.resizeViewport({ width: 1180, height: 820, deviceScaleFactor: 1 });
   const onThisComputer = (name: string) => probe.eventually(() => probe.dom('[data-library-section="mac"]'), {
     label: `${name} is listed on this computer`, within: 60_000, until: (sections) => sections.elements.some((section) => section.text.includes(name)),
@@ -76,47 +76,77 @@ test("a signed-out person chooses where a connector works and can add a local co
     await user.click({ role: "button", label: "Finish sign-in" });
     await user.see({ testId: "library-connector-setup" }, wait);
     await user.see({ role: "button", label: "Sign in with Linear" }, wait);
-    await user.notSee({ role: "button", label: "Add to my account" });
     await user.screenshot();
   });
-  await step("chat stays clear and Library offers only eligible connectors", async () => {
+  const row = (name: string) => ({ role: "button", label: new RegExp(`^Who can use ${name}:`) }) as const;
+  const who = async (name: string, access: string) => user.see({ role: "button", label: `Who can use ${name}: ${access}` }, wait);
+  await step("by default, local connectors cannot be shared", async () => {
     await user.press(process.platform === "darwin" ? "Meta+N" : "Control+N");
     await user.see("composer", { ...wait, editable: true });
-    await user.notSee({ role: "button", label: "Add to my account" });
-    await user.click({ role: "button", label: "Library" });
-    const save = { role: "button", label: "Add to my account" } as const;
-    await user.see(save, wait);
-    await user.reload();
-    await user.see(save, wait);
-    const offers = (await probe.dom('[data-library-section="mac"] [data-library-row-key]:has([data-add-to-account])')).elements.map(item => item.text);
-    evidence.recordAssertionEvidence("Only Context7 can be added after a reload", offers.join(", "), offers.length === 1 && !!offers[0]?.includes("Context7"));
-    expect(offers).toHaveLength(1);
-    expect(offers[0]).toContain("Context7");
-    expect(await world.accountConnectors()).toEqual([]);
-    await user.screenshot();
-  });
-  await step("adding Context7 keeps the local copy and shares nothing", async () => {
-    await user.click({ role: "button", label: "Add to my account" });
-    await user.see({ text: "In your account" }, wait);
-    await user.notSee({ role: "button", label: "Add to my account" });
-    await user.screenshot();
-    const account = await world.accountConnectors();
-    evidence.recordAssertionEvidence("One personal connector, shared with nobody", JSON.stringify(account), account.length === 1 && !account[0]?.orgWide);
-    expect(account).toEqual([{ name: "Context7", url: "https://mcp.context7.com/mcp", orgWide: false }]);
-    await user.press(process.platform === "darwin" ? "Meta+N" : "Control+N");
-    await user.see("composer", { ...wait, editable: true });
-    await user.notSee({ role: "button", label: "Add to my account" });
-  });
-  await step("the account copy survives reload and Add connector opens the catalog", async () => {
-    await user.reload();
-    await user.see("composer", { ...wait, editable: true });
-    await user.notSee({ role: "button", label: "Add to my account" });
     await user.click({ role: "button", label: "Library" });
     await onThisComputer("Context7");
     await onThisComputer("project-files");
-    await user.see({ text: "In your account" }, wait);
-    await user.notSee({ role: "button", label: "Add to my account" });
-    await user.see(add, wait);
+    const controls = (await probe.dom("[data-connector-access]")).elements.length;
+    evidence.recordAssertionEvidence("No access controls while the feature is off", `${controls} controls`, controls === 0);
+    expect(controls).toBe(0);
+    await user.screenshot();
+  });
+  await step("with sharing on, every connector says who can use it", async () => {
+    await world.allowSharing();
+    await user.reload();
+    await who("Context7", "This computer");
+    await user.notSee(row("project-files"));
+    await user.click(row("Context7"));
+    await user.see({ text: "On all your devices" });
+    await user.notSee({ text: "Everyone at Example Studio" });
+    await user.screenshot();
+  });
+  await step("choosing Only you adds it to the account and shares nothing", async () => {
+    await user.click({ text: "On all your devices" });
+    await who("Context7", "Only you");
+    const account = await world.accountConnectors();
+    evidence.recordAssertionEvidence("One private connector", JSON.stringify(account), account.length === 1 && !account[0]?.orgWide && account[0]?.teams === 0);
+    expect(account).toEqual([{ name: "Context7", url: "https://mcp.context7.com/mcp", orgWide: false, teams: 0 }]);
+    await user.screenshot();
+  });
+  await step("sharing with a team names it on the row", async () => {
+    await user.click(row("Context7"));
+    await user.click({ text: "People or teams…" });
+    await user.click({ role: "button", label: "Add team" }, wait);
+    await user.click({ text: "Design" });
+    await user.screenshot();
+    await user.click({ role: "button", label: "Share with Design" });
+    await who("Context7", "Design");
+    expect((await world.accountConnectors())[0]?.teams).toBe(1);
+    await user.screenshot();
+  });
+  await step("selected connectors change together", async () => {
+    await user.hover({ text: "Search product docs with richer context." });
+    await user.click({ role: "checkbox", label: "Select Context7" });
+    await user.click({ role: "checkbox", label: "Select Notion" });
+    await user.see({ text: "2 selected" });
+    await user.screenshot();
+    await user.click({ role: "button", label: /Change access$/ });
+    await user.click({ text: "On all your devices" });
+    await who("Context7", "Only you");
+    await who("Notion", "Only you");
+    const account = (await world.accountConnectors()).map(({ name, orgWide, teams }) => ({ name, orgWide, teams })).sort((a, b) => a.name.localeCompare(b.name));
+    evidence.recordAssertionEvidence("Both are private to this person", JSON.stringify(account), account.length === 2 && account.every((item) => !item.orgWide && item.teams === 0));
+    expect(account).toEqual([{ name: "Context7", orgWide: false, teams: 0 }, { name: "Notion", orgWide: false, teams: 0 }]);
+    await user.screenshot();
+  });
+  await step("This computer asks first, then removes only the account copy", async () => {
+    await user.click(row("Context7"));
+    await user.see({ text: "On all your devices" });
+    await user.press("Home");
+    await user.press("Enter");
+    await user.see({ text: "Keep Context7 only on this computer?" });
+    await user.screenshot();
+    await user.click({ role: "button", label: "Remove from account" });
+    await who("Context7", "This computer");
+    expect((await world.accountConnectors()).map((item) => item.name)).toEqual(["Notion"]);
+  });
+  await step("Add connector opens the catalog once signed in", async () => {
     await user.click(add);
     await user.see({ testId: "library-connector-catalog" }, wait);
     await user.notSee({ testId: "add-connector" });

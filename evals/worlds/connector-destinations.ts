@@ -2,6 +2,7 @@ import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createDesktopHandoffGrant } from "@openwork/behaviors";
 import type { Seed } from "@openwork/env";
+import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
 import { record, rows, text } from "./org-invite.ts";
 
 /** The smallest local connector: one tool over standard input and output. */
@@ -21,6 +22,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 });
 `;
 
+const rowsCount = (value: unknown) => Array.isArray(value) ? value.length : 0;
+
 /** A signed-out desktop next to a private Den. Opening the browser is recorded instead of performed. */
 export async function connectorDestinations(seed: Seed) {
   const den = await seed.den({
@@ -34,6 +37,10 @@ export async function connectorDestinations(seed: Seed) {
   const workspacePath = await realpath(folder);
   const command = join(workspacePath, "project-files.mjs");
   await writeFile(command, localConnector);
+  await writeFile(join(workspacePath, "opencode.jsonc"), JSON.stringify({
+    $schema: "https://opencode.ai/config.json",
+    mcp: { notion: { type: "remote", url: "https://mcp.notion.com/mcp", enabled: false } },
+  }));
   const app = await seed.desktop({
     den, signIn: false, workspace: false, profileDir, name: "connector-destinations",
     env: { OPENWORK_DEV_MODE: "1", OPENWORK_EVAL_CAPTURE_EXTERNAL_OPENS: "1" },
@@ -44,6 +51,11 @@ export async function connectorDestinations(seed: Seed) {
   const workspace = await seed.workspace(app, workspacePath, { create: true });
   const member = den.members.member;
   if (!member) throw new Error("The Example Studio member must be provisioned.");
+  const org = record((await seed.api(den.admin, "/v1/org")).body);
+  const team = await seed.api(den.admin, "/v1/teams", {
+    method: "POST", body: JSON.stringify({ name: "Design", memberIds: [text(record(org.currentMember).id)] }),
+  });
+  if (!team.response.ok) throw new Error(`Creating Design failed: HTTP ${team.response.status}`);
   return {
     app,
     localCommand: `${process.execPath} ${command}`,
@@ -56,12 +68,14 @@ export async function connectorDestinations(seed: Seed) {
     },
     /** A single-use code, minted when the person finishes signing in in the browser. */
     signInCode: () => createDesktopHandoffGrant(member),
+    /** Turns on local connector sharing for this organization, as a platform admin would. */
+    allowSharing: () => enableOrganizationCapabilities(seed, den.admin, { localConnectorSharing: true }),
     /** What the account holds, as the organization owner sees it. */
     async accountConnectors() {
       const listed = await seed.api(den.admin, "/v1/mcp-connections?scope=manageable");
       if (!listed.response.ok) throw new Error(`Connections: HTTP ${listed.response.status}`);
       return rows(record(listed.body).connections).map((item) => ({
-        name: text(item.name), url: text(item.url), orgWide: record(item.access).orgWide === true,
+        name: text(item.name), url: text(item.url), orgWide: record(item.access).orgWide === true, teams: rowsCount(record(item.access).teamIds),
       }));
     },
   };

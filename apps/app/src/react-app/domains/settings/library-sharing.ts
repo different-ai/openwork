@@ -4,6 +4,7 @@ import type {
   DenLibraryOrgDirectory,
   DenLibraryPluginItem,
 } from "../../../app/lib/den-library";
+import type { DenConnectionAccess, DenExternalMcpConnection } from "../../../app/lib/den";
 import { t } from "../../../i18n";
 import type { ExtensionTaxonomy } from "./extension-taxonomy";
 
@@ -44,6 +45,28 @@ export function libraryAudienceFromGrants(
     }
   }
   return audience;
+}
+
+export function connectionAudience(access: DenConnectionAccess, directory: DenLibraryOrgDirectory | null): LibraryAudience {
+  const grant = { id: "", orgMembershipId: null, teamId: null, orgWide: false, role: "viewer" as const };
+  return libraryAudienceFromGrants([
+    ...(access.orgWide ? [{ ...grant, orgWide: true }] : []),
+    ...access.teamIds.map((teamId) => ({ ...grant, teamId })),
+    ...access.memberIds.map((orgMembershipId) => ({ ...grant, orgMembershipId })),
+  ], directory);
+}
+
+export function audienceAccess(audience: LibraryAudience, ownerId: string): DenConnectionAccess {
+  return {
+    orgWide: audience.orgWide,
+    memberIds: [...new Set([ownerId, ...audience.people.map((person) => person.id)])],
+    teamIds: audience.teams.map((team) => team.id),
+  };
+}
+
+export function canShareConnection(connection: Pick<DenExternalMcpConnection, "createdByYou" | "access" | "authType" | "credentialMode" | "nativeProviderKey">) {
+  return connection.createdByYou === true && Boolean(connection.access) && !connection.nativeProviderKey
+    && (connection.authType === "none" || connection.credentialMode === "per_member");
 }
 
 export function isLibraryAudienceShared(audience: LibraryAudience) {
