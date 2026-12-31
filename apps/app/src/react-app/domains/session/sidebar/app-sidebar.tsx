@@ -2,6 +2,7 @@
 import { useNewTaskDraftState } from "../sync/draft-store";
 import { newSessionDraftOwnerKey, newSessionDraftSlot } from "../chat/new-session-destination";
 import { persistableComposerDraftText, useComposerStateStore } from "../surface/composer-state-store";
+import { composerDraftTitle } from "../surface/composer/composer-pills";
 import * as React from "react";
 import { useLocation, useNavigate } from "react-router";
 import { usePendingConversationStore, withPendingGroupAssignments, type PendingConversation } from "../chat/pending-conversation-store";
@@ -2383,7 +2384,7 @@ function useNewSessionDraft(workspaceId: string, groupId?: string, sectionId?: s
   const conversations = usePendingConversationStore((state) => state.conversations);
   const pending = Object.values(conversations).filter((entry) => entry.scope === ctx.draftScope && entry.destination.workspaceId === workspaceId
     && entry.destination.groupId === groupId && entry.destination.sectionId === sectionId && !entry.destination.parent && !entry.sessionId);
-  const preview = persistableComposerDraftText(composer?.draft ?? persisted.snapshot?.text ?? "").trim();
+  const preview = composerDraftTitle(persistableComposerDraftText(composer?.draft ?? persisted.snapshot?.text ?? ""));
   const hasSourceDraft = Boolean(composer?.draft || composer?.attachments.length || persisted.snapshot?.text);
   return { hasDraft: hasSourceDraft || pending.length > 0, hasSourceDraft, pending, preview };
 }
@@ -2399,7 +2400,7 @@ export function NewSessionDraftRow({ workspaceId, group, groupId = group?.id, se
   const target = { workspaceId, groupId, sectionId, onOpen };
   return <>
     {draft.pending.map((entry) => <DraftSessionRow key={entry.id} {...target}
-      title={persistableComposerDraftText(entry.submitted.draft).trim() || "New session"} pending={entry} />)}
+      title={composerDraftTitle(persistableComposerDraftText(entry.submitted.draft)) || "New session"} pending={entry} />)}
     {draft.hasSourceDraft ? <DraftSessionRow {...target} title={draft.preview || "New session"} /> : null}
   </>;
 }

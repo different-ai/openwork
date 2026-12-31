@@ -63,6 +63,11 @@ test("two people share records and an agent, while a guest sees one collection u
     assert.equal(wrongRoute.status, 400)
   }
   await ok(owner, { op: "create", name: "Design review", workspaceId })
+  const directory = await ok(owner, { op: "people", workspaceId })
+  assert.ok(directory.kind === "people")
+  assert.deepEqual(new Map(directory.people.map(person => [person.memberId, person.assigned])),
+    new Map([[editor.memberId, true], [viewer.memberId, true], [excluded.memberId, false]]))
+  assert.equal((await call(editor, { op: "people", workspaceId })).status, 403)
   assert.equal((await call(editor, sync)).status, 403)
   assert.deepEqual(await ok(editor, { op: "list" }), { kind: "index", spaces: [] })
   assert.equal((await den.setFeature(foreign.orgId, "openworkModules", true)).status, 200)

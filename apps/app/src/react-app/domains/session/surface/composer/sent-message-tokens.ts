@@ -5,6 +5,7 @@ import { encodeComposerMentionValue } from "./mention-encoding";
 import { connectSkillPrompt } from "./connect-skill-token";
 import { CONNECTOR_PROMPT_HISTORY } from "./connector-token";
 import { personalAgentMentionPrompt } from "./personal-agent-token";
+import { extensionItemPrompt } from "./extension-item-token";
 import { sessionReferencePrompt } from "./session-reference-token";
 import { createPastedTextChip, type PastedTextChip } from "./pasted-text";
 import {
@@ -92,6 +93,13 @@ function instructionMatchers(): InstructionMatcher[] {
       re: templateRegExp(["name", "agentId"], (slots) => personalAgentMentionPrompt({ agentId: slots.agentId ?? "", name: slots.name ?? "" })),
       toToken: (groups) => {
         const parsed = readComposerPill({ kind: "personal-agent", agentId: groups.agentId, name: groups.name });
+        return parsed ? pill(parsed) : null;
+      },
+    },
+    {
+      re: templateRegExp(["name", "extensionId", "workspaceId"], (slots) => extensionItemPrompt({ extensionId: slots.extensionId ?? "", workspaceId: slots.workspaceId ?? "", name: slots.name ?? "" })),
+      toToken: (groups) => {
+        const parsed = readComposerPill({ kind: "extension-item", extensionId: groups.extensionId, workspaceId: groups.workspaceId, name: groups.name });
         return parsed ? pill(parsed) : null;
       },
     },

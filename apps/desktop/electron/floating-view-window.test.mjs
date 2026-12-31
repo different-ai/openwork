@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  artifactZoomAfterKey,
   attachComputerPopoutWindow,
   attachFloatingViewWindow,
   computerPopoutWindowOptions,
@@ -12,6 +13,7 @@ function fakeChildWindow() {
   const listeners = new Map();
   let windowOpenHandler = null;
   const calls = [];
+  let zoom = 1;
   return {
     calls,
     listeners,
@@ -22,9 +24,38 @@ function fakeChildWindow() {
     webContents: {
       setWindowOpenHandler: (fn) => { windowOpenHandler = fn; },
       on: (event, fn) => listeners.set(event, fn),
+      getZoomFactor: () => zoom,
+      setZoomFactor: (next) => { zoom = next; },
+      setVisualZoomLevelLimits: async (...args) => { calls.push(["setVisualZoomLevelLimits", ...args]); },
     },
   };
 }
+
+describe("artifact window zoom", () => {
+  const key = (value, extra = {}) => ({ type: "keyDown", key: value, meta: true, control: false, alt: false, ...extra });
+  it("answers only the platform zoom shortcuts and stays in range", () => {
+    assert.equal(artifactZoomAfterKey(key("="), 1, "darwin"), 1.1);
+    assert.equal(artifactZoomAfterKey(key("-"), 1.1, "darwin"), 1);
+    assert.equal(artifactZoomAfterKey(key("0"), 2.4, "darwin"), 1);
+    assert.equal(artifactZoomAfterKey(key("+"), 3, "darwin"), 3);
+    assert.equal(artifactZoomAfterKey(key("-"), 0.5, "darwin"), 0.5);
+    for (const input of [key("s"), key("=", { meta: false }), key("=", { alt: true }), key("=", { type: "keyUp" })]) {
+      assert.equal(artifactZoomAfterKey(input, 1, "darwin"), null);
+    }
+  });
+  it("zooms artifact windows only", () => {
+    const artifact = fakeChildWindow();
+    attachFloatingViewWindow(artifact, "artifact");
+    let handled = 0;
+    const mod = process.platform === "darwin" ? { meta: true } : { meta: false, control: true };
+    artifact.listeners.get("before-input-event")({ preventDefault: () => { handled += 1; } }, key("=", mod));
+    assert.equal(artifact.webContents.getZoomFactor(), 1.1);
+    assert.equal(handled, 1);
+    const recorder = fakeChildWindow();
+    attachFloatingViewWindow(recorder, "surface");
+    assert.equal(recorder.listeners.has("before-input-event"), false);
+  });
+});
 
 describe("floatingViewWindowOptions", () => {
   it("allows only about:blank under the reserved floating-view prefix with same-sandbox portal preferences", () => {

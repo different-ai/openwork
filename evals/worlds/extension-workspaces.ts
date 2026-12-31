@@ -4,6 +4,8 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import type { Seed } from "@openwork/env";
 import { z } from "zod";
+import { startProviderWitnessProxy } from "./selected-skills.ts";
+import { configureProvider } from "./chat.ts";
 import { denForAppWeb, signedInAppWeb } from "./signed-in-app-web.ts";
 import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
 
@@ -67,13 +69,29 @@ export async function extensionWorkspaces(seed: Seed) {
   const noteId = crypto.randomUUID();
   await owner({ op: "put", collection: "notes", expected: 0, id: noteId, data: { text: initial } });
   const hostToken = crypto.randomUUID();
+  const question = "Which cover did we choose for the launch?";
+  const agent = seed.mock({ isolatedProcessEnv: true, agentWorkloads: [
+    { promptMarker: question, latestUserTurn: true, finalReply: "The blue cover.", steps: [] },
+  ] });
   const { app, workspace } = await signedInAppWeb(seed, {
     den, webPort, as: "editor", name: "extension-workspaces", workspacePath: seed.tmpPath("editor"),
     engine: "v2", headless: true, env: { OPENWORK_HOST_TOKEN: hostToken, VITE_OPENWORK_HOST_TOKEN: hostToken },
-    mocks: { agent: seed.mock({ isolatedProcessEnv: true }) },
+    mocks: { agent },
   });
+  if (!app.mocks.agent) throw new Error("The synthetic model did not start.");
+  const witness = await startProviderWitnessProxy(app.mocks.agent.url);
+  await configureProvider(seed, app, workspace.workspaceId, "notes", "fixture", {
+    enabled_providers: ["notes"], model: "notes/fixture",
+    provider: { notes: { name: "Notes fixture", npm: "@ai-sdk/openai-compatible",
+      options: { baseURL: `http://127.0.0.1:${witness.port}/v1`, apiKey: "synthetic-notes-key" },
+      models: { fixture: { name: "Notes model", tool_call: true, limit: { context: 128000, output: 8192 } } },
+    } },
+  }, "v2").catch(async (error: unknown) => { await witness.dispose(); throw error; });
   return {
-    app, initial, home: app.webUrl + "/workspace/" + encodeURIComponent(workspace.workspaceId) + "/session",
+    app, initial, question,
+    modelInput: () => witness.providerRequests.map(request => JSON.stringify(request)).findLast(body => body.includes(question)) ?? "",
+    [Symbol.asyncDispose]: witness.dispose,
+    home: app.webUrl + "/workspace/" + encodeURIComponent(workspace.workspaceId) + "/session",
     share: async () => owner({ op: "share", role: "editor", email: editor.email, revision: (await read()).revision }),
     restrict: async () => owner({
       op: "grant", email: editor.email, resources: [{ path: ["data", "notes", noteId], access: "viewer" }],

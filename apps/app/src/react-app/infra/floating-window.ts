@@ -42,11 +42,18 @@ function mirrorDocument(source: Document, target: Document) {
       copies.push(copy);
     }
   };
+  const view = target.defaultView;
+  const fitChrome = () => {
+    const zoom = view && view.innerWidth > 0 ? view.outerWidth / view.innerWidth : 1;
+    target.documentElement.style.setProperty("--window-zoom", String(Math.round(zoom * 100) / 100 || 1));
+  };
   const copyRoot = () => {
     const from = source.documentElement;
     const to = target.documentElement;
     for (const name of to.getAttributeNames()) if (!from.hasAttribute(name)) to.removeAttribute(name);
     for (const name of from.getAttributeNames()) to.setAttribute(name, from.getAttribute(name) ?? "");
+    to.removeAttribute("data-window-fullscreen");
+    fitChrome();
   };
   copyStyles();
   copyRoot();
@@ -56,7 +63,9 @@ function mirrorDocument(source: Document, target: Document) {
   styles.observe(source.head, { childList: true, subtree: true, characterData: true });
   const root = new MutationObserver(copyRoot);
   root.observe(source.documentElement, { attributes: true });
+  view?.addEventListener("resize", fitChrome);
   return () => {
+    view?.removeEventListener("resize", fitChrome);
     styles.disconnect();
     root.disconnect();
     if (frame !== null) source.defaultView?.cancelAnimationFrame(frame);

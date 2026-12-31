@@ -18,6 +18,8 @@ import {
   listAssignedConnectCapabilities,
   type ConnectSkillCard,
 } from "../surface/connect-capability-inventory";
+import { readExtensionItem } from "@/react-app/kernel/modules/extension-items";
+import { extensionItemPrompt, extensionItemText, parseExtensionItemToken } from "../surface/composer/extension-item-token";
 import { parseConnectSkillToken } from "../surface/composer/connect-skill-token";
 import { mergeComposerConnectionInventory } from "../surface/composer/composer-connections";
 import { parseConnectorToken } from "../surface/composer/connector-token";
@@ -63,9 +65,9 @@ export async function resolveCloudComposerPrompt(
   resolved: string,
   inventory: PromptInventory,
 ) {
-  const tokens = [...new Set(submitted.draft.match(/\[(?:connect-skill|connector) [^\]\r\n]+\]/g))];
+  const tokens = [...new Set(submitted.draft.match(/\[(?:connect-skill|connector|extension-item) [^\]\r\n]+\]/g))];
   if (!tokens.length) return { text: resolved };
-  const selections = tokens.map((token) => ({ token, skill: parseConnectSkillToken(token), connector: parseConnectorToken(token) }));
+  const selections = tokens.map((token) => ({ token, skill: parseConnectSkillToken(token), connector: parseConnectorToken(token), item: parseExtensionItemToken(token) }));
   const [skills, connectors] = await Promise.all([
     selections.some(({ skill }) => skill) ? inventory.skills() : EMPTY_SKILLS,
     selections.some(({ connector }) => connector) ? inventory.connectors() : EMPTY_CONNECTORS,
@@ -73,8 +75,12 @@ export async function resolveCloudComposerPrompt(
   const replacements = new Map<string, string>();
   const skillContext = new Map<string, { name: string; capability?: string; content?: string }>();
   const connectorContext = new Set<string>();
-  for (const { token, skill, connector } of selections) {
-    if (skill) {
+  const itemContext: string[] = [];
+  for (const { token, skill, connector, item: extensionItem } of selections) {
+    if (extensionItem) {
+      replacements.set(token, extensionItemText(extensionItem));
+      itemContext.push(`${extensionItemPrompt(extensionItem)}\n${await readExtensionItem(extensionItem)}`);
+    } else if (skill) {
       const item = skills.find((card) => card.connectCapabilityName === skill.capability && hasSkillSource(card));
       if (!item) throw new Error("A selected Library skill isn’t available. Remove it and try again.");
       replacements.set(token, `/${skillSlashCommandName(item)}`);
@@ -91,7 +97,7 @@ export async function resolveCloudComposerPrompt(
     }
   }
   if (!replacements.size) return { text: resolved };
-  const draft = submitted.draft.replace(/\[(?:connect-skill|connector) [^\]\r\n]+\]/g, (token) => replacements.get(token) ?? token);
+  const draft = submitted.draft.replace(/\[(?:connect-skill|connector|extension-item) [^\]\r\n]+\]/g, (token) => replacements.get(token) ?? token);
   const text = resolvePastedTextPlaceholders(draft, submitted.pasteParts);
   const context = [];
   if (connectorContext.size) {
@@ -103,6 +109,7 @@ export async function resolveCloudComposerPrompt(
       : "Load the selected Library skills with cloud_skill_get using each exact capability ID as the name before applying them. Load supporting files through that tool when needed, not from local paths. If access is unavailable, say so. Honor all tool policies and approvals.";
     context.push(`${instructions}\n${JSON.stringify([...skillContext.values()])}`);
   }
+  context.push(...itemContext);
   return { text, promptContext: cloudTurnContext(context.join("\n\n")) };
 }
 

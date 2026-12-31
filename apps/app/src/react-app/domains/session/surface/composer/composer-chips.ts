@@ -45,7 +45,7 @@ export type ChipIcon = keyof typeof CHIP_ICONS;
 export type BadgeTone = "violet" | "sky" | "cyan" | "gray";
 
 export type ComposerBadge = {
-  kind: "skill" | "connect-skill" | "connector" | "computer" | "session" | "personal-agent" | "agent" | "file" | "pasted";
+  kind: "skill" | "connect-skill" | "connector" | "computer" | "session" | "personal-agent" | "extension-item" | "agent" | "file" | "pasted";
   label: string;
   meta?: string;
   title: string;
@@ -85,6 +85,8 @@ export function composerPillBadge(pill: ComposerPill): ComposerBadge {
       return sessionReferenceBadge(pill.title);
     case "personal-agent":
       return personalAgentBadge(pill.name);
+    case "extension-item":
+      return extensionItemBadge(pill.name);
   }
 }
 
@@ -97,6 +99,10 @@ export function personalAgentBadge(name: string): ComposerBadge {
     tone: "sky",
     slot: { initial: agentFaceLetter(label) || "@", faceClassName: agentFaceColor(label).className },
   };
+}
+
+export function extensionItemBadge(name: string): ComposerBadge {
+  return { kind: "extension-item", label: name, title: name, tone: "gray", slot: { icon: "file-text" } };
 }
 
 function openworkMarkSlot(): ComposerBadge["slot"] {

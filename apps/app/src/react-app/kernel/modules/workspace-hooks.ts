@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ExtensionManifest } from "@openwork/types/extensions";
+import { registerItemSource } from "./extension-items";
 import {
   pathOf, permits, roleRules, samePath, resourceRules, type Path, type Action,
   workspaceEndpoint, workspaceRequest, workspaceResult, type Workspace, type WorkspaceHooks, type WorkspaceOperation, type WorkspaceResult,
@@ -13,6 +14,7 @@ type Connection = {
   permissions: Permissions;
   send: (body: string, signal: AbortSignal, path: ReturnType<typeof workspaceEndpoint>) => Promise<Response>;
   current: () => boolean;
+  source?: { id: string; name: string; signal: AbortSignal };
 };
 type Read = { cursor?: string; snapshot?: WorkspaceSnapshot; online: string[]; spaces: Workspace["spaces"] };
 type Scope = {
@@ -69,6 +71,8 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
     if ([401, 403, 404, 410].includes(response.status)) throw new AccessEnded();
     throw new Error("Couldn’t confirm the result. Check for changes before trying again.");
   }
+
+  if (connection.source) registerItemSource({ id: connection.source.id, name: connection.source.name, current, request }, connection.source.signal);
 
   function useWorkspace(id?: string | null): Workspace {
     const client = useQueryClient();
@@ -137,6 +141,12 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
         const workspaceId = crypto.randomUUID();
         await save({ op: "create", workspaceId, name });
         return workspaceId;
+      },
+      async people() {
+        checkAccess();
+        const result = await request({ op: "people", workspaceId: room(workspace).workspaceId }, AbortSignal.timeout(15_000));
+        if (result.kind !== "people") throw new AccessEnded();
+        return result.people;
       },
       share: (email, access) => typeof access === "string" ? save({ op: "share", ...room(workspace), email, role: access })
         : save({ op: "grant", ...room(workspace), email, resources: resourceRules.parse(access.resources) }),

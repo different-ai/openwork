@@ -17,6 +17,7 @@ export type Row<T extends Fields> = {
   path: Path
 }
 export type Person = { memberId: string; name: string; role: Role; resources?: readonly Rule[] }
+export type Teammate = { memberId: string; name: string; email: string; assigned: boolean }
 export type GuestLink = {
   id: string
   url: string
@@ -62,6 +63,7 @@ export type Workspace = {
   can(path: Path, action: Action): boolean
   refresh(): Promise<void>
   create(name: string): Promise<string>
+  people(): Promise<readonly Teammate[]>
   share(email: string, access: Exclude<Role, "admin" | "limited"> | Access): Promise<void>
   shareTeam(teamId: string, access: Access): Promise<void>
   revokeTeam(teamId: string): Promise<void>

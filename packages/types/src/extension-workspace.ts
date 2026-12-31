@@ -2,7 +2,7 @@ import { z } from "zod"
 import { guestProgram } from "@openwork/types/extensions"
 import { agentRules, externalRules, resourceKey, resourceRule, resourceRules, resourcePath } from "@openwork/types/resource-access"
 export * from "@openwork/types/resource-access"
-export type { WorkspaceHooks, Workspace, Fields, Row, SharedAgent, Collection, GuestLink, GuestPageProps, GuestRecord, Path, Action } from "./workspace-api"
+export type { WorkspaceHooks, Workspace, Fields, Row, Teammate, SharedAgent, Collection, GuestLink, GuestPageProps, GuestRecord, Path, Action } from "./workspace-api"
 
 const id = z.uuidv4().toLowerCase()
 const memberId = z.string().regex(/^om_[0-7][0-9a-hjkmnp-tv-z]{25}$/)
@@ -27,11 +27,13 @@ const cursor = z.string().regex(/^[0-9a-f]{64}$/)
 const space = { workspaceId: id }
 const edit = { ...space, revision }
 const model = z.string().regex(/^gwm_[a-zA-Z0-9_-]{1,236}$/)
+const teammate = z.strictObject({ memberId, name: label, email, assigned: z.boolean() })
 const modelChoice = z.strictObject({ id: model, name: label })
 const read = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("list") }),
   z.strictObject({ op: z.literal("sync"), ...space, cursor: cursor.optional(), present: z.boolean() }),
   z.strictObject({ op: z.literal("models"), ...space }),
+  z.strictObject({ op: z.literal("people"), ...space }),
 ])
 const change = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("create"), ...space, name: title }),
@@ -58,7 +60,7 @@ export const workspaceTurn = workspaceRequest.extend({ operation: send })
 
 export function workspaceEndpoint(input: WorkspaceOperation) {
   switch (input.op) {
-    case "list": case "sync": case "models": return "/workspaces/read"
+    case "list": case "sync": case "models": case "people": return "/workspaces/read"
     case "send": return "/workspaces/turns"
     default: return "/workspaces"
   }
@@ -114,6 +116,7 @@ export const workspaceGuestResponse = z.union([workspaceGuestView, workspaceGues
 export const workspaceResult = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("index"), spaces: z.array(resource).max(200) }),
   z.strictObject({ kind: z.literal("models"), models: z.array(modelChoice).max(512) }),
+  z.strictObject({ kind: z.literal("people"), people: z.array(teammate).max(500) }),
   z.strictObject({ kind: z.literal("sync"), revision, cursor, snapshot: workspaceSnapshot.optional(), online: z.array(memberId).max(100) }),
   z.strictObject({ kind: z.literal("saved"), id, revision }),
 ])
