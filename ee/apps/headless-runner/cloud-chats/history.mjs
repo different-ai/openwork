@@ -79,6 +79,7 @@ async function readBack(host, storage, sessionId) {
 export async function transferHistory({ owner, host, conversations }, storage, { mode, sessionId, digest, chat }) {
   if (mode === "copy" && (chat.id !== sessionId || await webHistoryDigest(owner, chat) !== digest)) return invalid()
   const marker = await storage.get(key(sessionId))
+  if (mode === "lookup") return Response.json({ copied: marker?.complete === true })
   if (marker && marker.digest !== digest) return conflict()
   const existing = await native(host, `session/${sessionId}`)
   if (existing && !marker) return conflict()

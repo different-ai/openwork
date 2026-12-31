@@ -27,6 +27,7 @@ export const isDelegatedChatId = (id: string) => /^ses_owcloud[a-f0-9]{32}$/.tes
 export const cloudChatSchema = z.object({
   sessionId: cloudChatSessionIdSchema,
   title: z.string(),
+  hasOpenWebCodingTask: z.boolean().optional(),
 })
 export type CloudChat = z.infer<typeof cloudChatSchema>
 export const cloudChatListSchema = z.object({

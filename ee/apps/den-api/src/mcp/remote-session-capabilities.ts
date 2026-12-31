@@ -43,7 +43,7 @@ import { COMPUTER_DISCONNECTED_ERROR } from "@openwork/types/den/remote-devices"
 import { REMOTE_ACCESS_OFF_ERROR } from "@openwork/types/den/remote-sessions"
 import { sessionTimestampIso } from "../remote-sessions/timestamps.js"
 import { createSignalWaiter, onRemoteSessionRequestDone, onCloudChatChanged, signalCloudChatChanged } from "../remote-sessions/work-signal.js"
-import { chatCellDeps } from "../remote-sessions/chat-cell.js"
+import { chatCellDeps, hasWebHistoryCopy } from "../remote-sessions/chat-cell.js"
 import { cloudChatOperation } from "../remote-sessions/cloud-chats.js"
 import { organizationFeatureEnabled } from "../features.js"
 import { listRemoteSessionTailUpdatedAt, saveRemoteSessionTail } from "../remote-sessions/tails.js"
@@ -1605,6 +1605,16 @@ async function createDelegatedChat(input: RemoteSessionExecuteInput, body: z.inf
   return jsonResult({ ...identity, started: true, messageId, note: "Open this conversation in Cloud chats. Use remote-session:send for follow-ups and remote-session:read for replies." })
 }
 
+async function executeCloudChatAction(input: RemoteSessionExecuteInput, body: unknown, sessionId: string, deps: RemoteSessionExecuteDeps) {
+  const scope = callerScope(input)
+  const cell = chatCellDeps(deps)
+  const result = input.action === "send"
+    ? await sendCloudChatTurn(input, { messageId: `msg_${randomUUID().replaceAll("-", "")}`, ...sendBodySchema.parse(body) }, cell)
+    : await executeRemoteSession({ ...input, cloudOnly: true }, cell)
+  if (!result.isError && input.action !== "read") signalCloudChatChanged(scope, sessionId)
+  return result
+}
+
 async function executeRemoteSession(
   input: RemoteSessionExecuteInput,
   deps: RemoteSessionExecuteDeps,
@@ -1643,12 +1653,7 @@ async function executeRemoteSession(
     if (location && isDelegatedChatId(location.sessionId)) {
       const scope = callerScope(input)
       if (!await deps.cloudChatsEnabled?.(scope)) return errorResult({ error: "feature_disabled", message: "Cloud chats are disabled.", retryable: false })
-      const cell = chatCellDeps(deps)
-      const result = input.action === "send"
-        ? await sendCloudChatTurn(input, { messageId: `msg_${randomUUID().replaceAll("-", "")}`, ...sendBodySchema.parse(parsedBody.data) }, cell)
-        : await executeRemoteSession({ ...input, cloudOnly: true }, cell)
-      if (!result.isError && input.action !== "read") signalCloudChatChanged(scope, location.sessionId)
-      return result
+      return executeCloudChatAction(input, parsedBody.data, location.sessionId, deps)
     }
   }
 
@@ -1749,6 +1754,15 @@ async function executeRemoteSession(
   }
 
   if (desktop) return executeDesktopSessionAction(input, parsedBody.data, desktop.session, desktop.runner, deps)
+  if (!input.cloudOnly && (input.action === "read" || input.action === "send" || input.action === "stop" || input.action === "answer")) {
+    const location = bodySessionLocation(parsedBody.data)
+    const scope = callerScope(input)
+    if (location && cloudChatSessionIdSchema.safeParse(location.sessionId).success && await deps.cloudChatsEnabled?.(scope)) {
+      const copied = await hasWebHistoryCopy(scope, location.sessionId).catch(() => null)
+      if (copied === null) return errorResult({ error: "cloud_chat_unavailable", message: "Couldn’t check where this chat lives. Try again.", retryable: true })
+      if (copied) return executeCloudChatAction(input, parsedBody.data, location.sessionId, deps)
+    }
+  }
 
   if (input.action === "create") {
     const body = createBodySchema.parse(parsedBody.data)

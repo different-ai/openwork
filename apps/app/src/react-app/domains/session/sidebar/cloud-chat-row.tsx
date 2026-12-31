@@ -41,6 +41,10 @@ export function CloudChatRow({ chat, org, scope, selected, pinned, standalone, a
       if (unread) store.clearUnread(key)
       else store.markUnread(key)
     } })
+  if (standalone && chat.hasOpenWebCodingTask) {
+    actions.push({ type: "item", id: "original", label: "Continue coding in original Web chat", icon: <ExternalLink />,
+      onSelect: () => { window.open(`/session/${encodeURIComponent(sessionId)}?originalWebChat=1`, "_blank", "noopener,noreferrer") } })
+  }
   if (standalone) {
     const href = new URL(`/cloud-chats?chat=${encodeURIComponent(sessionId)}`, window.location.origin).href
     actions.push({ type: "separator" }, { type: "item", id: "open", label: "Open in new tab", icon: <ExternalLink />,

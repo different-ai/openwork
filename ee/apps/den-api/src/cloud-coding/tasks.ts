@@ -69,6 +69,18 @@ export async function createCloudCodingTask(input: TaskScope & {
   return { task, setupCode: code.setupCode }
 }
 
+export async function openWebCodingSessions(scope: TaskScope, sessionIds: string[]) {
+  if (!sessionIds.length) return new Set<string>()
+  const tasks = await db.$primary.select({ sessionId: CloudCodingTaskTable.conversationId }).from(CloudCodingTaskTable).where(and(
+    eq(CloudCodingTaskTable.organizationId, scope.organizationId),
+    eq(CloudCodingTaskTable.orgMembershipId, scope.memberId),
+    eq(CloudCodingTaskTable.surface, "web"),
+    inArray(CloudCodingTaskTable.status, OPEN_TASK_STATUSES),
+    inArray(CloudCodingTaskTable.conversationId, sessionIds),
+  ))
+  return new Set(tasks.map(task => task.sessionId))
+}
+
 export async function findCloudCodingTask(input: TaskScope & { taskId: string }): Promise<CloudCodingTaskRow | null> {
   const [task] = await db.$primary.select().from(CloudCodingTaskTable).where(and(
     eq(CloudCodingTaskTable.id, normalizeDenTypeId("cloudCodingTask", input.taskId)),

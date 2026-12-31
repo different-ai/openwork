@@ -143,6 +143,12 @@ export async function chatCellHistoryRequest(scope: Scope, payload: WebHistoryRe
   }, { lifetimeMs: TRANSFER_TIMEOUT_MS })
 }
 
+export async function hasWebHistoryCopy(scope: Scope, sessionId: string) {
+  const response = await chatCellHistoryRequest(scope, { mode: "lookup", sessionId })
+  if (!response.ok) throw new Error("history_lookup_failed")
+  return z.object({ copied: z.boolean() }).parse(await response.json()).copied
+}
+
 export async function chatCellRequest(scope: Scope, path: string, init?: RequestInit): Promise<Response> {
   const method = init?.method ?? "GET"
   const sessionPath = /^\/(binding|runs)\/ses_[a-zA-Z0-9]{1,236}$/.exec(path)
