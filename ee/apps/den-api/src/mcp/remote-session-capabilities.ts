@@ -1270,6 +1270,11 @@ function remoteSessionStatusSources(input: RemoteSessionExecuteInput, deps: Remo
   }
   return {
     cloud: () => resolveCloud(deps, input.cloudOnly),
+    copiedCloud: input.cloudOnly ? undefined : async id => {
+      if (!cloudChatSessionIdSchema.safeParse(id).success || !await deps.cloudChatsEnabled?.(scope)) return false
+      if (!(await deps.getOpenWorkWebAccess(scope.organizationId, { userId: scope.userId })).hasAccess) return false
+      return hasWebHistoryCopy(scope, id)
+    },
     delegatedCloud: input.cloudOnly ? undefined : async () => {
       if (!await deps.cloudChatsEnabled?.(scope)) return { error: { code: "feature_disabled", message: "Cloud chats are disabled." } }
       return resolveCloud(chatCellDeps(deps), true)

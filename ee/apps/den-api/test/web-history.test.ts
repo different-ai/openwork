@@ -340,16 +340,17 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
   assert.equal(calendar.data[0].text, "Prepare for the meeting")
   assert.equal(calendar.data[1].content[0].text, "Meeting notes")
   const { DEFAULT_REMOTE_SESSION_DEPS, executeRemoteSessionCapability } = await import("../src/mcp/remote-session-capabilities.js")
-  const reply = await executeRemoteSessionCapability({
-    ...actor, action: "send", hasWriteScope: true, chatAndProjects: false,
-    body: { sessionId, prompt: "Summarize these notes", messageId: "msg_calendarFollowup" },
-  }, {
+  const deps = {
     ...DEFAULT_REMOTE_SESSION_DEPS,
     commandStore: { ...DEFAULT_REMOTE_SESSION_DEPS.commandStore, findDesktopSession: async () => null },
     getOpenWorkWebAccess: async () => ({ hasAccess: true }),
     cloudChatsEnabled: async () => true,
     resolveRuntime: async () => assert.fail("must not send the reply to the Web computer"),
-  })
+  }
+  const reply = await executeRemoteSessionCapability({
+    ...actor, action: "send", hasWriteScope: true, chatAndProjects: false,
+    body: { sessionId, prompt: "Summarize these notes", messageId: "msg_calendarFollowup" },
+  }, deps)
   assert.ok(!reply.isError, JSON.stringify(reply.structuredContent))
   const calendarHeaders = { ...headers, "x-openwork-chat-owner": `${actor.organizationId}:${actor.userId}` }
   const until = Date.now() + 15_000
@@ -357,6 +358,12 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
     if (Date.now() >= until) assert.fail("Calendar follow-up did not settle.")
     await delay(75, undefined, { signal: t.signal })
   }
+  const status = await executeRemoteSessionCapability({
+    ...actor, action: "status", hasWriteScope: false, body: { threads: [{ sessionId }] },
+  }, deps)
+  const threads = status.structuredContent?.threads
+  assert.ok(Array.isArray(threads))
+  assert.equal(threads[0].state, "idle")
   await assert.rejects(copy(), /automation_chat_copy_failed/)
   assert.equal(await hasWebHistoryCopy(actor, sessionId), true)
 })
