@@ -3,6 +3,19 @@ title: "Changelog"
 description: "OpenWork release notes: new features, improvements, and bug fixes."
 "og:description": "OpenWork release notes: new features, improvements, and bug fixes."
 ---
+<Update label="December 31st" tags={["🚀 New Features", "🐛 Bug Fixes"]}>
+
+  ## [v0.18.85](https://github.com/different-ai/openwork/compare/v0.18.84...v0.18.85): Recover from model errors without losing your message
+
+  - **Chat tells you what to do when a model fails.** If a provider rejects your key, requires payment or refuses a request, chat explains why and helps you reconnect or change models. Before you send to a model that just failed, OpenWork warns you and keeps your draft. Retry can continue a partial reply, or check what already changed before repeating an action.
+  - **Test a model before you rely on it.** In the desktop app, **Test connection** sends one short message to your own model and shows whether the key, credit or access is the problem. If you're signed out, your first message now uses a model that's available. Local models without tool support accept plain chats. Groq's moderation models no longer appear in the model list, and Qwen4 no longer offers a Medium reasoning level that its server would reject.
+  - **Quote a reply in the chat you're in.** Select text in a reply and choose **Add to chat**, or **Ask in side chat** to discuss it separately. To turn on an automation the agent proposes, click its card. Long chats show fewer gaps when you scroll or resize, and queued follow-ups say what they're waiting for. In a web browser, right-click menus are now as compact as the desktop ones.
+  - **Idle browser tabs use less memory.** The desktop browser now slows hidden tabs that aren't in use. After ten idle minutes, it can also unload a reference page the agent opened. The tab stays in your chat and reloads when you return. Tabs you opened yourself and pages with forms or media stay loaded. On a Mac, artifact windows stay open while you switch tabs and chats.
+  - **Connected tools can show more in chat.** Interactive views can ask to use your microphone or camera, and nothing is shared until you allow it. If a view doesn't load, **Retry view** reloads it without repeating the action. Searching for a tool by its exact name now finds it first, and scheduled Slack posts sent as you keep their tables lined up.
+  - **For admins and self-hosters: clearer blocks and lighter tracing.** When a team rule blocks a shell command, the message no longer repeats the command, which could contain private input. If you use Sentry, about one in eight API processes now traces libraries automatically, chosen at startup. Set `DEN_SENTRY_ESM_HOOK_MODE=always_on` to keep it on every process. Error reporting is unchanged, and so are Render deployments until you choose a baseline service.
+
+</Update>
+
 <Update label="December 23rd" tags={["🚀 New Features", "🐛 Bug Fixes"]}>
 
   ## [v0.18.83](https://github.com/different-ai/openwork/compare/v0.18.82...v0.18.83): Clearer Slack messages, with charts and files in the thread
