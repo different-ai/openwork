@@ -739,6 +739,37 @@ test("a mismatched principal, membership, organization or duplicate installation
   expect(never).not.toHaveBeenCalled();
 });
 
+test("assignment links are opt-in and a late response cannot navigate after revocation", async () => {
+  server();
+  await show();
+  expect(ui?.props(pin.id, "demo").sessions).toBeUndefined();
+  const office = { ...release, sessions: "Start a chat for a brief." };
+  const target = { ...pin, digest: await extensionDigest(office) };
+  const started = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<Response>();
+  const navigate = mock(() => {});
+  let current = true;
+  let loaded = false;
+  const connection = connect(async () => {
+    if (loaded) { started.resolve(); return pending.promise; }
+    loaded = true;
+    return Response.json({ ...actor, pin: target, release: office });
+  }, { ...actor, installations: [target] });
+  const listed = await connection.discover(() => true, new AbortController().signal);
+  const selected = connection.bind(listed.pins[0], () => current, () => {});
+  await selected.activate();
+  const sessions = selected.sessions?.(navigate);
+  if (!sessions) throw new Error("Missing assignment methods");
+  await expect(sessions.create({ requestId: "one", title: "Brief", prompt: "Read it" })).rejects.toThrow("button");
+  const open = sessions.open("a".repeat(64));
+  await started.promise;
+  current = false;
+  pending.resolve(Response.json({ op: "open", sessionId: `ses_${"a".repeat(32)}`, title: "Brief" }));
+  await expect(open).rejects.toThrow("unavailable");
+  await expect(sessions.open("a".repeat(64))).rejects.toThrow("unavailable");
+  expect(navigate).not.toHaveBeenCalled();
+});
+
 test("the host never imports stale, unauthorized, incompatible or corrupted bytes", async () => {
   const imports = spyOn(URL, "createObjectURL");
   const signal = new AbortController().signal;

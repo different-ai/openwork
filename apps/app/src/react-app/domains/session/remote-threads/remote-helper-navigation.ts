@@ -81,6 +81,16 @@ function compactOrigin(origin: RemoteHelperOrigin): RemoteHelperOrigin {
   return { ...origin, start: { ...origin.start, prompt } }
 }
 
+export function rememberCloudChat(scope: string, sessionId: string, title: string) {
+  const key = `cloud:${sessionId}`
+  rememberRemoteHelperOrigin({
+    start: { cloudChat: true, key, target: "cloud", sessionId, title, ref: { sessionId },
+      toolCallId: key, prompt: null, computerId: null, workspaceId: null },
+    owner: { sessionId: "", workspaceId: "" }, parentTitle: null,
+  }, scope)
+  return key
+}
+
 export function rememberRemoteHelperOrigin(origin: RemoteHelperOrigin, scope: string | null) {
   const key = storageKey(scope, origin.start.key)
   memory.set(key, origin)

@@ -3,7 +3,7 @@ import * as JSX from "react/jsx-runtime";
 import * as ReactDOM from "react-dom";
 import * as modules from "@openwork/ui/modules";
 import {
-  CHANNEL_FRAME_TYPE, extensionCatalog, extensionInvocation, extensionSnapshot, sha256, verifyExtensionRelease,
+  assignmentChat, CHANNEL_FRAME_TYPE, extensionCatalog, extensionInvocation, extensionSessionRequest, extensionSessionResult, extensionSnapshot, sha256, verifyExtensionRelease,
   type ExtensionCatalog, type ExtensionPin,
 } from "@openwork/types/extensions";
 import { z } from "zod";
@@ -13,6 +13,7 @@ import { createExtensionHolds } from "./extension-holds";
 import { servicePeers } from "./extension-services";
 import { workspaceHooks } from "./workspace-hooks";
 import { mediaAccess } from "./media-access";
+import { beginPermissionPrompt, confirmChat } from "./media-consent";
 import { savedConsent } from "./media-memory";
 import { systemAccess } from "./system-access";
 
@@ -132,6 +133,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
       const lifetime = new AbortController();
       const current = () => !lifetime.signal.aborted && granted() && active(pin);
       let started = false;
+      let sessions: ((navigate: (id: string, title: string) => void) => NonNullable<modules.PageProps["sessions"]>) | undefined;
       async function activate() {
         const { signal } = lifetime;
         check(current, signal);
@@ -150,6 +152,41 @@ export function extensionSession(client: Client, organizationId: string, userId:
           check(current, signal);
           return response;
         };
+        const purpose = release.sessions;
+        if (purpose) {
+          const storageKey = await sha256(JSON.stringify([organizationId, memberId, pin.id]));
+          check(current, signal);
+          const requestChat = async (input: unknown) => {
+            const body = JSON.stringify(extensionSessionRequest.parse(input));
+            const response = await send(body, signal, "/sessions");
+            if ([401, 403, 404].includes(response.status)) throw new Error("Check your extension and Cloud chat access.");
+            if (!response.ok) throw new Error("Couldn’t confirm this chat. Check Cloud chats before retrying the same assignment.");
+            const result = extensionSessionResult.parse(await response.json());
+            check(current, signal);
+            return result;
+          };
+          sessions = navigate => ({
+            storageKey,
+            async create(input) {
+              check(current, signal);
+              const chat = assignmentChat.parse(input);
+              if (document.hidden || !navigator.userActivation?.isActive) throw new Error("Start a chat from a button in OpenWork.");
+              const finish = beginPermissionPrompt();
+              if (!finish) throw new Error("Finish the current permission request first.");
+              try {
+                if (!await confirmChat(pin.name, purpose, chat, signal)) throw new Error("Chat cancelled.");
+              } finally { finish(); }
+              const result = await requestChat({ op: "create", memberId, ...chat });
+              if (result.op !== "create") throw unavailable();
+              return { ref: result.ref };
+            },
+            async open(ref) {
+              const result = await requestChat({ op: "open", memberId, ref });
+              if (result.op !== "open") throw unavailable();
+              navigate(result.sessionId, result.title);
+            },
+          });
+        }
         const host = Object.freeze({
           ...peers,
           ...(release.media && { "openwork:media": mediaAccess(pin.name, release.media, current, signal, undefined, savedConsent(organizationId, memberId, pin.id, pin.digest)) }),
@@ -201,7 +238,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
         throw new Error("The service couldn’t confirm the result. Keep this page open and check for changes before trying again.");
       }
 
-      return { activate, current, call, started: () => started, dispose: () => lifetime.abort() };
+      return { activate, current, call, get sessions() { return sessions; }, started: () => started, dispose: () => lifetime.abort() };
     }
 
     return { organizationId, discover, bind, behavior, holds };
