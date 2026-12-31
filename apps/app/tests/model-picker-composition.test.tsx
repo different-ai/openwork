@@ -411,3 +411,34 @@ test("the regular Effort menu lists only authorized release labels, alongside th
   expect(option("Review")).toBeDefined();
   expect(find('[role="status"]').textContent).toContain("Choose another effort");
 });
+
+test("Codex Persistent uses the standard Effort control with no installed behavior", async () => {
+  const change = mock((_value: string | null) => {});
+  const astra = { ...local, providerID: "openai", modelID: "gpt-6.3-astra",
+    behaviorOptions: [{ value: "high", label: "High", description: "Think longer" }, { value: "persistent", label: "Persistent", description: "24 hours" }] };
+  const picker = (value: string | null) => <ModelPickerPanel autoVisible={false} options={[astra]} current={astra}
+    behaviorValue={value} onBehaviorChange={change} onSelect={() => {}} catalogState={{ state: "ready" }} />;
+  const { draw } = await mount(picker(null));
+  const open = () => act(async () => find('[data-testid="model-effort"]').click());
+  await open();
+  const persistent = Array.from(document.querySelectorAll("button")).filter(button => button.textContent?.includes("Persistent"));
+  expect(persistent).toHaveLength(1);
+  expect(persistent[0].textContent).toContain("May use more tokens");
+  await act(async () => persistent[0].click());
+  expect(change).toHaveBeenCalledWith("persistent");
+  await draw(picker("persistent"));
+  expect(find('[data-testid="model-effort"]').textContent).toContain("Persistent");
+  await open();
+  await act(async () => Array.from(document.querySelectorAll("button")).find(button => button.textContent === "High")!.click());
+  expect(change).toHaveBeenLastCalledWith("high");
+
+  const { InstalledBehavior } = await import("../src/react-app/kernel/modules/installed-behavior");
+  const legacy = { pin: "astra-persistent:1:" + "a".repeat(64), variant: "ow_persist_" + "a".repeat(24) };
+  await draw(<InstalledBehavior.Provider value={{ ...legacy, current: () => true }}>
+    <ModelPickerPanel autoVisible={false} options={[{ ...astra, persistent: legacy }]} current={astra}
+      behaviorValue={null} onBehaviorChange={change} onSelect={() => {}} catalogState={{ state: "ready" }}
+      onPersistentChange={() => {}} />
+  </InstalledBehavior.Provider>);
+  await open();
+  expect(Array.from(document.querySelectorAll("button")).filter(button => button.textContent?.includes("Persistent"))).toHaveLength(1);
+});

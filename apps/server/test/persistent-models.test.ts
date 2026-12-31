@@ -33,7 +33,7 @@ test("only a reviewed Responses endpoint, exact member, credential, model and en
   const file = join(root, "policy.json");
   const configure = (rows: unknown[]) => writeFile(file, JSON.stringify(rows));
   const signal = new AbortController().signal;
-  let version = "2.4.6";
+  let version = "2.7.0";
   let selected: OpencodeV2ProviderSpec[] = [provider];
   const host = { version: () => version, providers: () => selected, directFile: file };
   const approve = async () => Response.json({ ...actor, persistent: { ...persistent, gateways: [] } });
@@ -76,7 +76,7 @@ test("the broker rechecks current Den grants, rejects redirects and clears stale
   let reply = () => Response.json({ ...actor, persistent });
   let calls = 0;
   const bridge = await createV2ProviderSessionBridge(() => actorSession, {
-    behaviors: { version: () => "2.4.6", providers: () => [] },
+    behaviors: { version: () => "2.7.0", providers: () => [] },
     fetch: async (url, init) => {
       calls++;
       assert.equal(url, session.baseUrl + "/v1/org/extensions/behaviors");

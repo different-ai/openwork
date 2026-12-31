@@ -1,37 +1,37 @@
 {
-  "version": "2.4.6",
+  "version": "2.7.0",
   "platforms": {
     "linux-x64-baseline": {
-      "url": "https://registry.npmjs.org/@opencode/cli-linux-x64-baseline/-/cli-linux-x64-baseline-2.4.6.tgz",
-      "integrity": "sha512-S//87LCQjXTllsp1/rD+DzAHbVkJz7FJdAkCpo75mvbtH8ew2mhjjASpqmLq7jxNMapH4Nxv6THY+U1HLsJ27A=="
+      "url": "https://registry.npmjs.org/@opencode/cli-linux-x64-baseline/-/cli-linux-x64-baseline-2.7.0.tgz",
+      "integrity": "sha512-Vi+6EOFf8LebkZHOwf1GyW4FEDFq9HJ/+Bn9gnY9me6EqVT7X1UKHEW76O3h7+UigfTpxlf83r0HwdHPcEaKQw=="
     },
     "linux-arm64": {
-      "url": "https://registry.npmjs.org/@opencode/cli-linux-arm64/-/cli-linux-arm64-2.4.6.tgz",
-      "integrity": "sha512-cEi/8gfcYAuYBNfWfvhBfjv37fgdpN4rDEP+x8QXt8OaSQEibJsIneUVUtzi3Bq/J53fAY+kdaNnGwvV2uz94Q=="
+      "url": "https://registry.npmjs.org/@opencode/cli-linux-arm64/-/cli-linux-arm64-2.7.0.tgz",
+      "integrity": "sha512-eBvKcAnEAWRGr+ZSanx7tPklWrtmvP5qjhWLMGrUeLm3uh11WUHJyjyXf7m2CU2VS4WwH9zIRpyzyU46khqnJw=="
     },
     "linux-x64-baseline-musl": {
-      "url": "https://registry.npmjs.org/@opencode/cli-linux-x64-baseline-musl/-/cli-linux-x64-baseline-musl-2.4.6.tgz",
-      "integrity": "sha512-kqfqVVBbFfUznOCFB3YWb6Lw4Hr8uNXHR5KtDWhCs7wLoNRvFKIrrqnmOBKvbmK58VTJoCiyklgOguBqtulAFA=="
+      "url": "https://registry.npmjs.org/@opencode/cli-linux-x64-baseline-musl/-/cli-linux-x64-baseline-musl-2.7.0.tgz",
+      "integrity": "sha512-BVoLR35SX/xxiYbOcopEPywbkquNkaoGJ+iKFrtczF7M/Jvh5+LyH0okvskQFJXuJnACsQR6p3Pa+uJbrlEkIQ=="
     },
     "linux-arm64-musl": {
-      "url": "https://registry.npmjs.org/@opencode/cli-linux-arm64-musl/-/cli-linux-arm64-musl-2.4.6.tgz",
-      "integrity": "sha512-+GG4X3RCkb8SHjO8sNckJ4uHgSjF/LzoOBggPafmM3zb28pcgscGDZcAjcWyzgERQjlqjEwYpEYFXTThUci+sw=="
+      "url": "https://registry.npmjs.org/@opencode/cli-linux-arm64-musl/-/cli-linux-arm64-musl-2.7.0.tgz",
+      "integrity": "sha512-T0a0p/BL8vbpO8/pRLQ7k5lJWgOB2DwxXApzDme+UQRzUk5vUz7CSIW5avkmURjS/2xs/h2/WZ+GrXXhu6xAJA=="
     },
     "darwin-x64-baseline": {
-      "url": "https://registry.npmjs.org/@opencode/cli-darwin-x64-baseline/-/cli-darwin-x64-baseline-2.4.6.tgz",
-      "integrity": "sha512-1CTMkbxrqZTTBU6dFJTTYS3auV9r4rH8icIlp7pEkAeokx5MZMOk+JVg+Z3TZ3dQDwKlMU4LgEQBULNYxckaqQ=="
+      "url": "https://registry.npmjs.org/@opencode/cli-darwin-x64-baseline/-/cli-darwin-x64-baseline-2.7.0.tgz",
+      "integrity": "sha512-udWTQ3VZFkDcw/ge+duzGooqn4IN1IvqRfBWM3+Rp1zOlrFEefGP3EvImOliodC5NVrOPJe3kjmiGQr7HwsDnA=="
     },
     "darwin-arm64": {
-      "url": "https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.4.6.tgz",
-      "integrity": "sha512-ofQ6QaPmN1JvCQqM/n+VWDKM6dibb5TH6TH+97bXXY77hJBIfNCIpv2kU3RNWpLzherLGQDUKriPh7/mdOGGsA=="
+      "url": "https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.7.0.tgz",
+      "integrity": "sha512-KWjOvFcJLWEhCtnfD4IqbV2R7KuQiIw+4PY+MTz3itHddj9PuSQfuQpOLKbhCPf7N7IJnqr76wDFbjKC62B5kQ=="
     },
     "windows-x64-baseline": {
-      "url": "https://registry.npmjs.org/@opencode/cli-windows-x64-baseline/-/cli-windows-x64-baseline-2.4.6.tgz",
-      "integrity": "sha512-1pdg8Wth2n5Ym6/qHRpQRyN/op5wO/F3SPwqWCu+WtmFsU6X54yd/+V1bL6qdBSpmEM4efCorPlrfd5NHUp90A=="
+      "url": "https://registry.npmjs.org/@opencode/cli-windows-x64-baseline/-/cli-windows-x64-baseline-2.7.0.tgz",
+      "integrity": "sha512-JUa/aNjMYC2eRvcbxaHAeybCgEeKNvTc4YAnQr1DHbwQrxPayqYllp2PQPaDPWXWn4POi1yFZby7idrYqX2bdw=="
     },
     "windows-arm64": {
-      "url": "https://registry.npmjs.org/@opencode/cli-windows-arm64/-/cli-windows-arm64-2.4.6.tgz",
-      "integrity": "sha512-Tt4dC9lgyrBkIh7iOqYVM9V8DaGlRt7S3vUAIAB1vldY5TmYWHY3RlVUAfal+wLHEScnhYXr5ZgqEft+xP1C4w=="
+      "url": "https://registry.npmjs.org/@opencode/cli-windows-arm64/-/cli-windows-arm64-2.7.0.tgz",
+      "integrity": "sha512-kO4QWuTeJ9TtpmDqRjwGepMu/Qz1hehFYJ1l8Q32VhwpooDFOUaQ6fIWC9r0jR47IhpD4Zl6y5zHH6frYGYxLQ=="
     }
   }
 }

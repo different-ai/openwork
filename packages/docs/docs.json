@@ -44,6 +44,7 @@
         "pages": [
           "start-here/get-started",
           "start-here/downloads",
+          "start-here/persistent",
           "start-here/use-openwork-from-an-ai-agent",
           "start-here/pricing-and-licensing",
           {

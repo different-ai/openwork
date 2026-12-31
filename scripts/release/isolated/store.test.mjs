@@ -21,7 +21,7 @@ function manifestFixture() {
   const sourceSha = "a".repeat(40);
   const pins = {
     "runtime/opencode-v1": "v1.18.33",
-    "runtime/opencode-v2": "2.4.6",
+    "runtime/opencode-v2": "2.7.0",
   };
   const components = requiredComponentIds().map((id) => {
     const group = componentGroup(id);

@@ -85,6 +85,7 @@ const WELL_KNOWN_VARIANT_ORDER = [
   "high",
   "xhigh",
   "max",
+  "persistent",
 ] as const;
 
 function defaultBehaviorOption(): ModelBehaviorOption {
@@ -200,6 +201,7 @@ const getVariantDescription = (
   providerName?: string | null,
 ) => {
   const family = providerFamily(providerID, providerName);
+  if (key === "persistent") return "OpenCode starts each turn with a renewable budget of 24 hours. Model and tool usage may increase. Choose another effort to turn it off.";
   if (key === "none") return t("model_behavior.desc_none");
   if (key === "minimal") return t("model_behavior.desc_minimal");
   if (key === "low") return family === "google"
