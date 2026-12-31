@@ -1,7 +1,7 @@
 import { useRef, useState } from "react"
 import { useLayoutProtection, type ClientExports, type PageProps } from "@openwork/ui/modules"
 import { useWorkspace, usePresence } from "openwork:workspace"
-import { Notes, Actions, Conversation } from "./notebook"
+import { Notebook } from "./notebook"
 import { Access } from "./sharing"
 import { style } from "./style"
 
@@ -63,10 +63,7 @@ function Meetings({ Button, close }: PageProps) {
     </header>}
     {selected && space.status !== "revoked" && <div key={selected} hidden={!space.current}>
       <Access {...page} />
-      <div className="columns">
-        <Notes {...page} />
-        <aside className="stack"><Actions {...page} />{space.can(["conversation"], "read") && <Conversation {...page} />}</aside>
-      </div>
+      <Notebook {...page} />
     </div>}
   </article>
 }

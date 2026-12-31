@@ -108,6 +108,34 @@ test("the installed client scopes its data, skips incompatible rows and sends th
   expect(page().records.rows[0].data.text).toBe("Keep me");
 });
 
+test("preparing a question measures saved inputs locally and sends only their references", async () => {
+  await show();
+  const { conversation, records } = await settled("ready");
+  const note = records.rows[0];
+  const message = "What changed? 📝";
+  const question = conversation.prepare(message, { records: [note] });
+  expect(question).not.toBeNull();
+  if (!question) throw new Error("Question unavailable");
+  const input = JSON.stringify({ workspace: "Review", members: [], records: [row], history: [], requester: memberId, request: message });
+  expect(question.bytes).toBe(new TextEncoder().encode(input).byteLength);
+  expect(question.limit).toBe(96 * 1024);
+  expect(conversation.prepare(message, { records: [] })).toBeNull();
+  expect(conversation.prepare(message, { records: [note, note] })).toBeNull();
+  expect(conversation.prepare(message, { records: [{ ...note, revision: 2 }] })).toBeNull();
+  expect(calls.filter(op => op.op !== "sync")).toEqual([]);
+  answer = async op => op.op === "send" ? response({ kind: "saved", id, revision: 5 }) : sync();
+  await act(async () => {
+    await question.send({ model: "gwm_test" });
+    await new Promise(resolve => setTimeout(resolve, 10));
+  });
+  expect(calls.filter(op => op.op === "send")).toEqual([{
+    op: "send", workspaceId: id, revision: 3, message, model: "gwm_test", records: [{ id: row.id, revision: row.revision }],
+  }]);
+  current = false;
+  await expect(question.send({ model: "gwm_test" })).rejects.toThrow("access");
+  expect(calls.filter(op => op.op === "send")).toHaveLength(1);
+});
+
 test("a temporary outage hides the snapshot, recovers without replaying writes and ends on revocation", async () => {
   await show();
   const before = await settled("ready");

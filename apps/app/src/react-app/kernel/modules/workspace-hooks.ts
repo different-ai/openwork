@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ExtensionManifest } from "@openwork/types/extensions";
 import {
   pathOf, permits, roleRules, samePath, resourceRules, type Path, type Action,
+  selectedRecords, workspaceInput, workspaceInputLimit, workspaceSelection,
   workspaceEndpoint, workspaceRequest, workspaceResult, type Workspace, type WorkspaceHooks, type WorkspaceOperation, type WorkspaceResult,
   type WorkspaceSnapshot, type Fields, type Row,
 } from "@openwork/types/extension-workspace";
@@ -31,7 +32,8 @@ const messages = new Map([
   ["agent_busy", "Wait for the current turn to finish."],
   ["agent_unavailable", "The agent couldn’t finish. Check the conversation before trying again."],
   ["model_unavailable", "Choose a model your account can use."],
-  ["context_too_large", "There’s too much data for one turn. Start a smaller workspace."],
+  ["context_too_large", "There’s too much data for one question. Try asking about fewer records."],
+  ["question_source_unavailable", "A selected record changed or isn’t available to the assistant. Check the selection and try again."],
 ]);
 
 class AccessEnded extends Error {
@@ -194,6 +196,20 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
       const { state: { snapshot }, save, models } = resolve(space);
       return {
         turns: snapshot?.turns ?? [], pending: snapshot?.pending ?? null, models,
+        prepare(message, { records }) {
+          if (!space.canAsk || !snapshot) return null;
+          const refs = workspaceSelection.safeParse(records.map(({ id, revision }) => ({ id, revision })));
+          if (!refs.success) return null;
+          const rows = selectedRecords(snapshot.rows, refs.data);
+          if (!rows) return null;
+          const { bytes } = workspaceInput({
+            workspace: snapshot.name, members: [], records: rows, history: [], requester: memberId, request: message.trim(),
+          });
+          return {
+            bytes, limit: workspaceInputLimit,
+            send: ({ model, collect }) => save({ op: "send", ...room(space), message, model, collect, records: refs.data }),
+          };
+        },
         send: (message, { model, collect }) => save({ op: "send", ...room(space), message, model, collect }),
         async stop() {
           if (!snapshot?.pending) throw new Error("There’s no active turn.");
