@@ -17,7 +17,7 @@ import { applyHistorySourceChanges, deriveRenderedSessionMessages, type LatestSe
 import { snapshotToUIMessages } from "../src/react-app/domains/session/sync/usechat-adapter";
 import { resolveForkBoundaryId } from "../src/react-app/domains/session/sync/transcript-reconcile";
 import { resolveAdmissionOutcome } from "../src/react-app/domains/session/surface/session-admission-outcome";
-import { mergeSessionHistoryPages } from "../src/react-app/domains/session/surface/session-history-pages";
+import { mergeSessionHistoryPages, readSessionHistoryPage } from "../src/react-app/domains/session/surface/session-history-pages";
 import { useSessionScrollController } from "../src/react-app/domains/session/surface/scroll-controller";
 
 const ownedDom = typeof window === "undefined";
@@ -2984,4 +2984,57 @@ describe("opening a thread", () => {
     expect(view.client.getQueryData(key)).toBe(cached);
     expect((await view.ensureFullSnapshot()).session.revert?.messageID).toBe("cursor");
   });
+});
+
+test("inactive history reads have a shared limit and keep an observed conversation", async () => {
+  const view = fixture();
+  await view.render();
+  await view.resolve(0, page(["pinned"], null, "older"));
+  const pinned = view.client.getQueryCache().findAll().find(query => query.queryKey.includes("opening-read"));
+  expect(pinned).toBeDefined();
+  const key = (i: number) => ["react-session-latest", "other", "page-read", i];
+  for (let i = 0; i < 205; i++) {
+    await readSessionHistoryPage(view.client, {
+      queryKey: key(i), ownerKey: ["react-session-latest", "other", "pages"],
+      signal: new AbortController().signal, sessionId: "a",
+      read: async () => page([String(i)], null, "older"),
+    });
+  }
+  expect(view.client.getQueryData(key(0))).toBeUndefined();
+  expect(view.client.getQueryData(key(204))).toBeDefined();
+  expect(pinned && view.client.getQueryData(pinned.queryKey)).toBeDefined();
+  expect(visibleIds(view)).toEqual(["pinned"]);
+});
+
+test("large inactive snapshots expire by estimated size before the count limit", async () => {
+  const view = fixture();
+  const key = (i: number) => ["react-session-latest", "other", "page-read", i];
+  const text = "a".repeat(1024 * 1024);
+  for (let i = 0; i < 5; i++) {
+    const snapshot = page([String(i)], null, "older");
+    Object.assign(snapshot, { payload: Array(25).fill(text) });
+    await readSessionHistoryPage(view.client, {
+      queryKey: key(i), ownerKey: ["react-session-latest", "other", "pages"],
+      signal: new AbortController().signal, sessionId: "a", read: async () => snapshot,
+    });
+  }
+  expect(view.client.getQueryData(key(0))).toBeUndefined();
+  expect(view.client.getQueryData(key(1))).toBeUndefined();
+  expect(view.client.getQueryData(key(2))).toBeDefined();
+  expect(view.client.getQueryData(key(4))).toBeDefined();
+});
+
+test("a snapshot larger than the viewport budget is delivered without displacing smaller pages", async () => {
+  const view = fixture();
+  const key = (id: string) => ["react-session-latest", "other", "page-read", id];
+  const load = (id: string, snapshot: OpenworkSessionHistory) => readSessionHistoryPage(view.client, {
+    queryKey: key(id), ownerKey: ["react-session-latest", "other", "pages"],
+    signal: new AbortController().signal, sessionId: "a", read: async () => snapshot,
+  });
+  await load("small", page(["small"], null, "older"));
+  const large = page(["large"], null, "older");
+  Object.assign(large, { payload: Array(33).fill("a".repeat(1024 * 1024)) });
+  expect(await load("large", large)).toBe(large);
+  expect(view.client.getQueryData(key("small"))).toBeDefined();
+  expect(view.client.getQueryState(key("large"))).toBeUndefined();
 });

@@ -165,7 +165,7 @@ import { useDesktopFeature } from "@/react-app/domains/session/status/use-deskto
 import { useFollowUpDeliveryStore } from "@/react-app/domains/session/status/follow-up-delivery-store";
 import { useFollowUpSuggestion } from "./composer/use-follow-up-suggestion";
 import { QueuedMessagesPanel } from "@/react-app/domains/session/modals/queued-messages-panel";
-import { deriveOpenTargets, deriveSessionFileEvidence, sameOpenTargets, type OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
+import { createSessionTargetSelector, sameOpenTargets, type OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
 import { usePanelTabStore } from "@/react-app/domains/session/panel/panel-tab-store";
 import {
   markSessionSnapshotFetchStart,
@@ -1361,15 +1361,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       retry: false, staleTime: 30_000, gcTime: 30_000,
     })).items : undefined);
   }, [chatFiles, queryClient, props.computerFiles, props.workspaceId]);
-  const openTargets = useMemo(() => deriveOpenTargets(renderedMessages), [renderedMessages]);
+  const selectTargets = useMemo(createSessionTargetSelector, [sessionOwner]);
+  const { openTargets, sessionFileEvidence } = useMemo(() => selectTargets(renderedMessages), [selectTargets, renderedMessages]);
   const openTargetsFingerprint = useMemo(
     () => openTargets.map((target) => `${target.kind}:${target.value}:${target.confidence}`).join("|"),
     [openTargets],
   );
-  const nextEvidence = useMemo(() => deriveSessionFileEvidence(renderedMessages), [renderedMessages]);
-  const [previousEvidence, setPreviousEvidence] = useState(nextEvidence);
-  const sessionFileEvidence = sameOpenTargets(previousEvidence, nextEvidence) ? previousEvidence : nextEvidence;
-  if (sessionFileEvidence !== previousEvidence) setPreviousEvidence(sessionFileEvidence);
   const handleOpenTarget = useCallback((target: OpenTarget, options?: OpenTargetOptions) => {
     props.onOpenTarget?.(target, { ...options, sessionTargets: sessionFileEvidence }, props.sessionId);
   }, [props.onOpenTarget, props.sessionId, sessionFileEvidence]);
