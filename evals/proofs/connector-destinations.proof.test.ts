@@ -12,10 +12,9 @@ const connectors = {
   context7: { role: "button", label: /^Context7/ },
   custom: { role: "button", label: /^Custom connector/ },
 } as const;
-const reviewed = (name: string) => `[data-review-connector="${name}"]`;
 const add = { role: "button", label: "Add connector" } as const;
 
-test("a signed-out person chooses where a connector works and reviews local ones after signing in", async ({ world, user, probe, step, evidence }) => {
+test("a signed-out person chooses where a connector works and can add a local connector from Library at any time", async ({ world, user, probe, step, evidence }) => {
   await user.resizeViewport({ width: 1180, height: 820, deviceScaleFactor: 1 });
   const onThisComputer = (name: string) => probe.eventually(() => probe.dom('[data-library-section="mac"]'), {
     label: `${name} is listed on this computer`, within: 60_000, until: (sections) => sections.elements.some((section) => section.text.includes(name)),
@@ -77,37 +76,46 @@ test("a signed-out person chooses where a connector works and reviews local ones
     await user.click({ role: "button", label: "Finish sign-in" });
     await user.see({ testId: "library-connector-setup" }, wait);
     await user.see({ role: "button", label: "Sign in with Linear" }, wait);
-    await user.notSee({ testId: "connector-account-review" });
+    await user.notSee({ role: "button", label: "Add to my account" });
     await user.screenshot();
   });
-  await step("leaving setup offers an optional review of local connectors", async () => {
+  await step("chat stays clear and Library offers only eligible connectors", async () => {
     await user.press(process.platform === "darwin" ? "Meta+N" : "Control+N");
-    await user.see({ testId: "connector-account-review" }, wait);
-    await user.see({ text: "Use your connectors everywhere?" });
-    await user.see({ role: "button", label: "Not now" });
-    const local = (await probe.dom(`${reviewed("project-files")} [aria-disabled="true"], ${reviewed("project-files")} [data-disabled]`)).elements.length;
-    evidence.recordAssertionEvidence("A local command cannot be selected", `${local} locked checkbox`, local > 0);
-    expect(local).toBeGreaterThan(0);
+    await user.see("composer", { ...wait, editable: true });
+    await user.notSee({ role: "button", label: "Add to my account" });
+    await user.click({ role: "button", label: "Library" });
+    const save = { role: "button", label: "Add to my account" } as const;
+    await user.see(save, wait);
+    await user.reload();
+    await user.see(save, wait);
+    const offers = (await probe.dom('[data-library-section="mac"] [data-library-row-key]:has([data-add-to-account])')).elements.map(item => item.text);
+    evidence.recordAssertionEvidence("Only Context7 can be added after a reload", offers.join(", "), offers.length === 1 && !!offers[0]?.includes("Context7"));
+    expect(offers).toHaveLength(1);
+    expect(offers[0]).toContain("Context7");
     expect(await world.accountConnectors()).toEqual([]);
     await user.screenshot();
   });
-  await step("setting up one adds it for this person only and keeps the local copy", async () => {
-    await user.click({ role: "button", label: "Set up Context7" });
-    await user.see({ role: "button", label: "Done" }, wait);
+  await step("adding Context7 keeps the local copy and shares nothing", async () => {
+    await user.click({ role: "button", label: "Add to my account" });
+    await user.see({ text: "In your account" }, wait);
+    await user.notSee({ role: "button", label: "Add to my account" });
     await user.screenshot();
     const account = await world.accountConnectors();
     evidence.recordAssertionEvidence("One personal connector, shared with nobody", JSON.stringify(account), account.length === 1 && !account[0]?.orgWide);
     expect(account).toEqual([{ name: "Context7", url: "https://mcp.context7.com/mcp", orgWide: false }]);
-    await user.click({ role: "button", label: "Done" });
-    await user.notSee({ testId: "connector-account-review" });
+    await user.press(process.platform === "darwin" ? "Meta+N" : "Control+N");
+    await user.see("composer", { ...wait, editable: true });
+    await user.notSee({ role: "button", label: "Add to my account" });
   });
-  await step("the review does not come back, and Add connector goes straight to the catalog", async () => {
+  await step("the account copy survives reload and Add connector opens the catalog", async () => {
     await user.reload();
     await user.see("composer", { ...wait, editable: true });
-    await user.notSee({ testId: "connector-account-review" });
+    await user.notSee({ role: "button", label: "Add to my account" });
     await user.click({ role: "button", label: "Library" });
     await onThisComputer("Context7");
     await onThisComputer("project-files");
+    await user.see({ text: "In your account" }, wait);
+    await user.notSee({ role: "button", label: "Add to my account" });
     await user.see(add, wait);
     await user.click(add);
     await user.see({ testId: "library-connector-catalog" }, wait);

@@ -26,19 +26,9 @@ export type Parts = {
   /** @preserve */
   "library.connector.destination": { place: "account" | "computer"; Icon: Glyph; disabled: boolean }
   /** @preserve */
-  "library.connector.review": { count: number }
+  "library.connector.save": { label: string; disabled: boolean }
   /** @preserve */
-  "library.connector.review.dialog": { busy: boolean }
-  /** @preserve */
-  "library.connector.review.list": { count: number; busy: boolean }
-  /** @preserve */
-  "library.connector.review.signIn": { disabled: boolean }
-  /** @preserve */
-  "library.connector.review.dismiss": { label: string; disabled: boolean }
-  /** @preserve */
-  "library.connector.review.setUp": { count: number; disabled: boolean }
-  /** @preserve */
-  "library.connector.review.done": { label: string }
+  "library.connector.saved": { label: string }
 
   /** @preserve */
   "library.inventory.entry.menu.trigger": { Icon: Glyph }

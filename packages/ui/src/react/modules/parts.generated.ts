@@ -1514,14 +1514,8 @@ export type UI = {
       dialog?: PartChange<Parts["library.connector.dialog"], true>
       heading?: PartChange<Parts["library.connector.heading"], true>
       mark?: PartChange<Parts["library.connector.mark"], true>
-      review?: PartChange<Parts["library.connector.review"], true> & {
-        dialog?: PartChange<Parts["library.connector.review.dialog"], true>
-        dismiss?: PartChange<Parts["library.connector.review.dismiss"], true>
-        done?: PartChange<Parts["library.connector.review.done"], true>
-        list?: PartChange<Parts["library.connector.review.list"], true>
-        setUp?: PartChange<Parts["library.connector.review.setUp"], true>
-        signIn?: PartChange<Parts["library.connector.review.signIn"], true>
-      }
+      save?: PartChange<Parts["library.connector.save"], true>
+      saved?: PartChange<Parts["library.connector.saved"], true>
       search?: PartChange<Parts["library.connector.search"], true>
     }
     create?: {
@@ -4400,13 +4394,8 @@ export const partDefinitions = {
   "library.connector.choice": { fields: [], data: ["custom"], preserve: true },
   "library.connector.mark": { fields: [], data: ["custom"], preserve: true },
   "library.connector.destination": { fields: ["icon"], data: ["Icon","disabled","place"], preserve: true },
-  "library.connector.review": { fields: [], data: ["count"], preserve: true },
-  "library.connector.review.dialog": { fields: [], data: ["busy"], preserve: true },
-  "library.connector.review.list": { fields: [], data: ["busy","count"], preserve: true },
-  "library.connector.review.signIn": { fields: [], data: ["disabled"], preserve: true },
-  "library.connector.review.dismiss": { fields: ["label"], data: ["disabled","label"], preserve: true },
-  "library.connector.review.setUp": { fields: [], data: ["count","disabled"], preserve: true },
-  "library.connector.review.done": { fields: ["label"], data: ["label"], preserve: true },
+  "library.connector.save": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "library.connector.saved": { fields: ["label"], data: ["label"], preserve: true },
   "library.inventory.entry.menu.trigger": { fields: ["icon"], data: ["Icon"], preserve: true },
   "library.inventory.entry.menu.open": { fields: ["label"], data: ["label"], preserve: true },
   "library.inventory.entry.menu.edit": { fields: ["label"], data: ["label"], preserve: true },

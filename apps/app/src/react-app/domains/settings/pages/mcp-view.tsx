@@ -149,7 +149,7 @@ import { useLibraryCloud, type LibraryEditableSkill, type LibraryShareTarget } f
 import { AddLibraryItemPage } from "./add-library-item-page";
 import { LibraryAddControl } from "./library-add-control";
 import { AddConnector } from "./add-connector-dialog";
-import { connectorReturnPath, CUSTOM_CONNECTOR, localConnectorDirectory, presetForConnector, readConnectorSetupMode } from "@/react-app/kernel/connector-setup";
+import { connectorUrlKey, isManagedDesktop, reviewLocalConnectors, connectorReturnPath, CUSTOM_CONNECTOR, localConnectorDirectory, presetForConnector, readConnectorSetupMode } from "@/react-app/kernel/connector-setup";
 import { LibraryCategories, LibraryToolbar } from "./library-toolbar";
 import {
   catalogConnectionNeedsSignIn,
@@ -238,6 +238,7 @@ export type McpViewProps = {
   initialFilter?: ExtensionInventoryFilter;
   initialAdd?: "connection" | "skill";
   initialConnector?: string;
+
   guidedConnectors?: boolean;
   extensionsPath?: string;
   onFilterChange?: (filter: ExtensionInventoryFilter) => void;
@@ -622,6 +623,7 @@ export function McpView(props: McpViewProps) {
           : undefined;
   const addDisabledReason = cloudIssue ?? (!props.createLibraryItem ? t("extensions.cloud_unavailable") : undefined);
   const signedOut = !libraryCloudSignedIn && denAuth.status !== "checking";
+  const [savingLocal, setSavingLocal] = useState<string | null>(null);
   const [addingConnector, setAddingConnector] = useState(false);
   const signInForConnector = (connector?: string) =>
     props.onSignInForConnector?.(connectorReturnPath(props.extensionsPath ?? "/extensions", connector));
@@ -1852,7 +1854,37 @@ export function McpView(props: McpViewProps) {
     });
   }
 
+  const localPresets = new Map(reviewLocalConnectors({
+    servers: localServers, presets: connectorPresets, connections: [...addedConnectorUrls].map(url => ({ url })),
+  }).map(item => [item.name, item.preset]));
+  const addToAccount = async (preset: DenExternalMcpPreset) => {
+    if (savingLocal || !discoveryAccess?.canAddPersonal || readDenSettings().activeOrgId !== activeOrganizationId) return;
+    setSavingLocal(preset.presetId);
+    try {
+      const existing = await cloudSession.client.listMcpConnections(activeOrganizationId);
+      const match = existing.find(item => connectorUrlKey(item.url) === connectorUrlKey(preset.url));
+      const id = match?.id ?? await cloudSession.client.createPersonalMcpConnection(activeOrganizationId, {
+        name: preset.displayName, url: preset.url, authType: preset.authType === "none" ? "none" : "oauth",
+      });
+      refreshLibrary();
+      if (preset.authType === "oauth" && !match?.connectedForMe) {
+        if (props.connectOrgMcp) props.connectOrgMcp(id, { onReady: null, verifyOnly: false });
+        else startConnectionSignIn(id);
+      } else toast.success(t("extensions.review_added", { name: preset.displayName }));
+    } catch {
+      toast.error(t("extensions.review_failed"));
+    } finally {
+      setSavingLocal(null);
+    }
+  };
   for (const server of localServers) {
+    const preset = localPresets.get(server.name);
+    const canSave = isDesktopRuntime() && !isManagedDesktop() && discoveryAccess?.canAddPersonal && !props.inventoryLoading && !inventoryError;
+    const localKey = server.config.type === "remote" ? connectorUrlKey(server.config.url) : null;
+    const saved = localKey && [...addedConnectorUrls].some(url => connectorUrlKey(url) === localKey);
+    const signInEntry = offersConnectors && localKey && readConnectorSetupMode(signedOut) === "choose"
+      ? localConnectorDirectory([]).find(entry => connectorUrlKey(entry.url) === localKey) : undefined;
+
     const status = resolveStatus(server);
     const group = localServerInventoryGroup(status);
     const match = resolveQuickConnectMatch(server.name);
@@ -1876,6 +1908,23 @@ export function McpView(props: McpViewProps) {
           connected={group === "ready"}
           disabled={props.busy}
           statusChip={attention.statusChip}
+          trailing={canSave && saved ? (
+            <PublicPart path="library.connector.saved" value={{ label: t("extensions.connector_in_account") }}>
+              {({ label }) => <span className="text-xs text-muted-foreground">{label}</span>}
+            </PublicPart>
+          ) : (canSave && preset) || signInEntry ? (
+            <PublicPart path="library.connector.save" value={{ label: signInEntry ? t("extensions.connector_sign_in_to_add") : t("extensions.review_set_up"), disabled: props.busy || !!savingLocal }}>
+              {({ label, disabled }) => (
+                <Button variant="outline" size="sm" className="rounded-lg" disabled={disabled} data-add-to-account={server.name}
+                  title={t("extensions.review_detail")} onClick={() => {
+                    if (signInEntry) signInForConnector(signInEntry.serverName ?? signInEntry.name);
+                    else if (preset) void addToAccount(preset);
+                  }}>
+                  {savingLocal && savingLocal === preset?.presetId ? t("extensions.connector_adding", { name }) : label}
+                </Button>
+              )}
+            </PublicPart>
+          ) : null}
           nextActionLabel={group === "ready" || group === "disabled" ? undefined : friendlyStatus(status)}
           onClick={() => openDetail({ kind: "server", entry: server })}
         />

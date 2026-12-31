@@ -72,7 +72,6 @@ import { WelcomeRoute } from "./welcome-route";
 import { readOrgSelectionPending } from "../../app/lib/den-sign-in-intent";
 import { readSignInReturnTarget, resolvePostHandoffRoute, shouldHandleSignInReturnAttempt } from "../../app/lib/den-sign-in-return";
 import { completeSignInReturn } from "../domains/cloud/sign-in-return";
-import { useConnectorReviewStore } from "../kernel/connector-review-store";
 import {
   resolveDenSigninRedirect,
   shouldRenderPreparedRedirect,
@@ -167,7 +166,6 @@ function DenSigninGate({ children }: DenSigninGateProps) {
         captureOnboardingEvent("onboarding_signin_failed", { reason: "handoff_failed" });
       }
       if (event.detail?.status !== "success") return;
-      useConnectorReviewStore.getState().signedIn();
       const signInLocation = locationRef.current;
       const signInAttempt = readSignInReturnTarget();
       let attempts = 0;

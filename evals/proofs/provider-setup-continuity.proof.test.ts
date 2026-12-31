@@ -44,8 +44,9 @@ test("an owner keeps a draft when saving or canceling provider setup", async ({ 
   await step("before: the owner has an unsent message and no shared provider", async () => {
     await user.navigate(world.chat);
     await user.see(change, wait);
-    if ((await probe.dom('[data-testid="composer-model-picker"]')).elements.length) await user.press("Escape");
     await user.type("composer", draft);
+    await user.see({ text: draft }, wait);
+    if ((await probe.dom('[data-testid="composer-model-picker"]')).elements.length) await user.press("Escape");
     await checkDraft("chat", 0);
   });
   await step("saving a personal key returns to the list of models", async () => {
