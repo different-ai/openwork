@@ -4,11 +4,11 @@
 - Deployments: Included on Cloud, opt-in on self-hosted deployments
 - Owner: [benjaminshafii](https://github.com/benjaminshafii)
 
-Signed-in members using the Mac desktop app can choose **Open in new window** in the Artifacts library, a built artifact's side panel, or the saved artifact view. The artifact moves to a resizable floating window while its place stays marked in OpenWork. Choose **Focus window** to bring it forward or **Return to OpenWork** to dock it. Closing the Mac window also returns the preview to OpenWork. Browser, Windows and Linux behavior is unchanged.
+Signed-in members using the Mac desktop app can choose **Open in new window** in the Artifacts library, a built artifact's side panel, or the saved artifact view. The artifact moves to a resizable floating window while its place stays marked in OpenWork. Choose **Focus window** to bring it forward or the **Return to OpenWork** icon in the title bar to dock it. Closing the Mac window also returns the preview to OpenWork. Browser, Windows and Linux behavior is unchanged.
 
-![The Weekly launch plan artifact in a native Mac window after marking the release notes ready. The title bar includes Return to OpenWork.](./artifact-windows.png)
+![A Weekly review artifact in a Mac window with one title bar and an icon that returns it to OpenWork.](./artifact-windows.png)
 
-Captured from the OpenWork saved artifact view on macOS with Electron 45.5.0, using an isolated local fixture for the member, feature setting, and sample artifact.
+Captured on macOS from the real window component in Electron, using a local sample artifact. The Mac window buttons are not visible in the capture.
 
 ## Try it
 
@@ -20,6 +20,6 @@ Captured from the OpenWork saved artifact view on macOS with Electron 45.5.0, us
 
 Opening a window does not grant artifact access, change its sharing, or bypass tool approvals. It uses the same sandbox, read-only and live bindings, and server-side checks as the attached view. The native window only hosts local OpenWork chrome and the isolated artifact preview.
 
-The window belongs to the open artifact preview. Changing organization, workspace, or preview (including navigating away) closes it. The last artifact window size and position are reused within the current renderer lifetime; OpenWork does not reopen these windows after reload or restart. Moving between attached and floating views reloads the sandbox, so unsaved state inside the artifact (such as an unsubmitted form) is not carried over. Saved artifact data is unaffected.
+The window belongs to the signed-in workspace. After extracting it, type a test value, select a second artifact or switch chat tabs, and check the original window remains interactive with the same value. Returning to the original tab shows Focus window, not a second running copy. Changing organization, account, workspace or server closes the window, as does loss of verified access. The last artifact window size and position are reused within the current renderer lifetime; OpenWork does not reopen these windows after reload or restart. Moving between attached and floating views reloads the sandbox, so unsaved state inside the artifact (such as an unsubmitted form) is not carried over. Saved artifact data is unaffected.
 
 The self-hosted kill switch returns members to the attached view on feature refresh without changing saved artifact data or permissions. Watch `artifactWindows` usage and existing MCP App diagnostics, especially sandbox proxy and app initialization errors.

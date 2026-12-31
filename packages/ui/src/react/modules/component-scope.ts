@@ -1,7 +1,9 @@
 import { createContext, useContext, type ComponentType, type ReactNode } from "react"
+import type { SurfaceHost } from "./floating-surface"
 import type { ActionButtonProps, PageProps } from "./contract"
 
 export type Primitives = {
+  openSurface?: SurfaceHost
   Button: ComponentType<ActionButtonProps>
   Badge: ComponentType<{ children: ReactNode; variant?: "secondary" | "outline" | "default" }>
 }

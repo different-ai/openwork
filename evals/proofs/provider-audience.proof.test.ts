@@ -8,7 +8,7 @@ const test = spec.world((seed) => providerAudience(seed), {
 });
 const wait = { timeoutMs: 45_000 };
 const add = { role: "button", label: "Add provider" } as const;
-const team = { role: "tab", label: "My entire organization" } as const;
+const team = { role: "tab", label: "Organization" } as const;
 
 test("an owner chooses who can use a provider and a member cannot add one for everyone", async ({
   world,
@@ -28,40 +28,41 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
     expect(count).toBe(0);
     await user.screenshot();
   });
-  await step("opening Add provider defaults to Just for me", async () => {
+  await step("opening Add provider while signed out offers only personal setup", async () => {
     await user.click(add);
-    await user.see({ text: "Only you can use this connection on this device." }, wait);
-    const active = (await probe.dom("[role=tab][aria-selected=true]")).elements.map((e) => e.text.trim());
-    evidence.recordAssertionEvidence("Team access is never preselected", active.join(", "), active.includes("Just for me"));
-    expect(active).toContain("Just for me");
+    await user.see({ role: "option", label: "OpenAI" }, wait);
+    const tabs = (await probe.dom("[role=dialog] [role=tab]")).elements.length;
+    evidence.recordAssertionEvidence("No scope tabs when only one scope applies", `${tabs} tabs`, tabs === 0);
+    expect(tabs).toBe(0);
     await user.screenshot();
   });
   await step("saving a personal key keeps it off the team list", async () => {
-    await user.click({ role: "option", label: /^Mistral/ });
+    await user.type({ label: "Search providers" }, "deepinfra");
+    await user.click({ role: "option", label: /^Deep ?[Ii]nfra/ });
     await user.type({ label: "API key" }, `synthetic-${crypto.randomUUID()}`, { sensitive: true });
     await user.click({ role: "button", label: "Save key" });
-    await user.see({ testId: "local-provider-mistral" }, wait);
+    await user.see({ testId: "local-provider-deepinfra" }, wait);
     await user.see({ role: "button", label: "Sign in to see your organization’s providers" });
     const shared = (await probe.dom('[data-provider-scope="organization"]')).elements.length;
-    evidence.recordAssertionEvidence("Mistral is personal", `${shared} team rows after saving`, shared === 0);
+    evidence.recordAssertionEvidence("Deep Infra is personal", `${shared} team rows after saving`, shared === 0);
     expect(shared).toBe(0);
     await user.screenshot();
   });
   await step("the personal key replacement names the key before committing", async () => {
-    await user.click({ role: "button", label: "Manage Mistral" });
+    await user.click({ role: "button", label: "Manage Deep Infra" });
     await user.click({ text: "Replace key" });
     await user.see({ text: /The previous key will be removed/ }, wait);
     await user.screenshot();
     await user.see({ role: "button", label: "Replace key" });
     await user.click({ role: "button", label: "Close" });
-    await user.see({ testId: "local-provider-mistral" }, wait);
+    await user.see({ testId: "local-provider-deepinfra" }, wait);
     expect(await world.shared()).toBe(0);
   });
   await step("a second personal account keeps the first available", async () => {
-    const manage = { role: "button", label: "Manage Mistral" } as const;
+    const manage = { role: "button", label: "Manage Deep Infra" } as const;
     await user.click(manage);
     await user.click({ text: "Manage accounts" });
-    await user.see({ text: "Mistral accounts" }, wait);
+    await user.see({ text: "Deep Infra accounts" }, wait);
     await user.screenshot();
     await user.click({ role: "button", label: "Add another account" });
     await user.type({ label: "API key" }, `synthetic-${crypto.randomUUID()}`, { sensitive: true });
@@ -76,11 +77,11 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
   });
   await step("team setup asks for sign-in before accepting any provider key", async () => {
     await user.click(add);
-    await user.click(team);
+    await user.click({ role: "button", label: "Sign in to add one for your organization" });
     await user.see({ text: /Sign in to add a provider for your organization/ }, wait);
     await user.see({ role: "button", label: "Sign in" });
     await user.see({ role: "button", label: "Create account" });
-    await probe.eventually(() => probe.has("Mistral connected"), {
+    await probe.eventually(() => probe.has("Deep Infra connected"), {
       label: "Personal connection notice clears",
       within: 15_000,
       until: (visible) => !visible,
@@ -94,7 +95,7 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
     await user.click({ role: "button", label: "Paste sign-in code" });
     await user.type({ label: "Sign-in link or one-time code" }, await world.ownerGrant(), { sensitive: true });
     await user.click({ role: "button", label: "Finish sign-in" });
-    await user.see({ text: "Test a connection for Example Studio, then choose who can use it." }, wait);
+    await user.see(team, wait);
     await user.see({ role: "option", label: "OpenAI" }, wait);
     const count = await world.shared();
     evidence.recordAssertionEvidence("No provider was shared during sign-in", `${count} shared providers`, count === 0);
@@ -166,6 +167,8 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
     await user.click({ role: "button", label: "Add for everyone" });
     await user.see({ text: /shared with everyone at Example Studio/ }, wait);
     await user.see({ text: "OpenAI" }, wait);
+    await user.see({ text: "Just for me" }, wait);
+    await user.see({ testId: "local-provider-deepinfra" }, wait);
     await probe.eventually(() => probe.dom('[data-provider-scope="organization"]'), {
       label: "OpenAI appears under the team",
       within: 45_000,
@@ -242,7 +245,7 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
     const member = user.on(world.member.app);
     await member.navigate(world.member.url);
     await member.see({ text: "OpenAI" }, wait);
-    await member.notSee({ testId: "local-provider-mistral" });
+    await member.notSee({ testId: "local-provider-deepinfra" });
     await member.notSee({ text: "Anthropic" });
     await member.click(add);
     await member.click(team);

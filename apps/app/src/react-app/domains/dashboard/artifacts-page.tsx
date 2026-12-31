@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { mcpAppToolRepairPrompt } from "@/components/chat/mcp-app-tool-change";
 import { BuiltAppShareDialog } from "../apps/built-app-share-button";
-import { ArtifactWindow } from "@/react-app/shell/artifact-window";
+import { ArtifactWindow, useWindowActions } from "@/react-app/shell/artifact-window";
 import { useSavedApps } from "../apps/use-apps";
 import { useCloudArtifactHost } from "@/react-app/kernel/cloud-artifact-host";
 import { artifactDeclarations } from "@/react-app/kernel/modules/manifest-ui";
@@ -107,13 +107,7 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
   const discuss = useMutation({ mutationFn: ({ appId, title }: { appId: string; title: string }) => onCreateApp(
     `Work with the existing artifact “${title}” (artifact ID: ${appId}). Open this artifact; do not create a copy. If I request a change and have edit access, use read_app and update_app with this same artifact ID. My request is `,
   ) });
-  const placement = useMutation({
-    mutationFn: async ({ appId, added }: { appId: string; added: boolean }) => {
-      if (!saved.canManage || !saved.client || !saved.orgId) throw new Error("Only organization owners and admins can pin saved artifacts.");
-      await saved.client.setAppOnDashboard(saved.orgId, appId, added);
-    },
-    onSuccess: () => cache.invalidateQueries({ queryKey: ["saved-apps", ...saved.scope] }),
-  });
+  const placement = useArtifactPlacement(saved);
   const choose = (row: ArtifactRow) => {
     clearTrackerLink();
     rememberArtifactSelection(scope, row.id);
@@ -238,18 +232,12 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
               <span className="mb-2 block text-xs text-muted-foreground sm:hidden">On this device only</span>
               <LocalTrackerDetail key={`${trackerScope}:${selected.id}`} tracker={selected.tracker} />
             </> : <ArtifactWindow title={selected.title} artifactKey={`${scope}:${selected.id}`}
+              onReturn={() => choose(selected)}
+              detached={close => <DetachedGalleryArtifact id={selected.id} kind={selected.kind} onCreateApp={onCreateApp}
+                fallbackEndpoints={fallbackEndpoints} close={close} />}
               controlContainer={chromeSlot} active={active && (selected.kind === "built" ? built.ready && !built.query.isError : !saved.query.isError)}>
-              {(_, floating) => selected.kind === "built" ? <McpAppTile key={`${scope}:${selected.id}`} cacheScopeKey={built.cacheScopeKey} fallbackEndpoints={cloudHost ? [cloudHost] : fallbackEndpoints}
-                entry={{ ...selected.app, kind: "mcp", id: selected.id, launchArguments: { input: {} }, autoLaunch: true }}
-                chromeTarget={floating ? undefined : chromeSlot}
-                onFixChangedTool={selected.app.canDelete ? async (tool) => {
-                  await onCreateApp(mcpAppToolRepairPrompt({ appId: selected.app.connectionId, title: selected.title, tool }));
-                } : undefined}
-                renderActions={({ onRefresh, refreshing }) => onRefresh ? (
-                  <PublicPart path="artifacts.gallery.detail.refresh" value={{ Icon: RefreshCw, disabled: Boolean(refreshing) }}>
-                    {({ Icon }) => <Button variant="ghost" size="icon" className="size-7" aria-label={`Refresh ${selected.title}`} disabled={refreshing} onClick={onRefresh}><Icon className={`size-4 ${refreshing ? "animate-spin" : ""}`} /></Button>}
-                  </PublicPart>
-                ) : null} />
+              {() => selected.kind === "built" ? <GalleryTile key={`${scope}:${selected.id}`} selected={selected} cacheScopeKey={built.cacheScopeKey}
+                fallbackEndpoints={cloudHost ? [cloudHost] : fallbackEndpoints} onCreateApp={onCreateApp} chromeTarget={chromeSlot} />
                 : <SavedDashboardApp key={`${scope}:${selected.id}`} app={selected.app} onCreateApp={onCreateApp} fallbackEndpoints={fallbackEndpoints} removing={placement.isPending} onRemove={() => placement.mutate({ appId: selected.app.view.id, added: false })} />}
             </ArtifactWindow>}
           </div>
@@ -261,6 +249,51 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
       </div>
     </div>
   </PublicPart>;
+}
+
+function useArtifactPlacement(saved: ReturnType<typeof useSavedApps>) {
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ appId, added }: { appId: string; added: boolean }) => {
+      if (!saved.canManage || !saved.client || !saved.orgId) throw new Error("Only organization owners and admins can pin saved artifacts.");
+      await saved.client.setAppOnDashboard(saved.orgId, appId, added);
+    },
+    onSuccess: () => cache.invalidateQueries({ queryKey: ["saved-apps", ...saved.scope] }),
+  });
+}
+
+function DetachedGalleryArtifact({ id, kind, onCreateApp, fallbackEndpoints, close }: {
+  id: string; kind: "built" | "saved"; onCreateApp: CreateDashboardApp; fallbackEndpoints?: DashboardLaunchEndpoint[]; close: () => void;
+}) {
+  const built = useBuiltDashboardApps();
+  const saved = useSavedApps();
+  const cloudHost = useCloudArtifactHost(built);
+  const windowActions = useWindowActions();
+  const placement = useArtifactPlacement(saved);
+  const query = kind === "built" ? built.query : saved.query;
+  const row = selectedArtifact(artifactRows(built.apps, built.ids, saved.available ? saved.query.data?.items ?? [] : []), id);
+  if (query.isPending) return null;
+  if (query.isError || !row || row.kind !== kind) return <span hidden ref={node => { if (node) close(); }} />;
+  if (row.kind === "saved") return <SavedDashboardApp app={row.app} onCreateApp={onCreateApp} fallbackEndpoints={fallbackEndpoints}
+    removing={placement.isPending} onRemove={() => placement.mutate({ appId: row.app.view.id, added: false })} />;
+  return <GalleryTile selected={row} chromeTarget={windowActions} cacheScopeKey={built.cacheScopeKey} onCreateApp={onCreateApp} fallbackEndpoints={cloudHost ? [cloudHost] : fallbackEndpoints} />;
+}
+
+function GalleryTile({ selected, cacheScopeKey, fallbackEndpoints, onCreateApp, chromeTarget }: {
+  selected: Extract<ArtifactRow, { kind: "built" }>; cacheScopeKey: string; fallbackEndpoints?: DashboardLaunchEndpoint[];
+  onCreateApp: CreateDashboardApp; chromeTarget?: HTMLElement | null;
+}) {
+  return <McpAppTile cacheScopeKey={cacheScopeKey} fallbackEndpoints={fallbackEndpoints}
+    entry={{ ...selected.app, kind: "mcp", id: selected.id, launchArguments: { input: {} }, autoLaunch: true }}
+    chromeTarget={chromeTarget}
+    onFixChangedTool={selected.app.canDelete ? async (tool) => {
+      await onCreateApp(mcpAppToolRepairPrompt({ appId: selected.app.connectionId, title: selected.title, tool }));
+    } : undefined}
+    renderActions={({ onRefresh, refreshing }) => onRefresh ? (
+      <PublicPart path="artifacts.gallery.detail.refresh" value={{ Icon: RefreshCw, disabled: Boolean(refreshing) }}>
+        {({ Icon, disabled }) => <Button variant="ghost" size="icon" className="size-7" aria-label={`Refresh ${selected.title}`} disabled={disabled} onClick={onRefresh}><Icon className={`size-4 ${refreshing ? "animate-spin" : ""}`} /></Button>}
+      </PublicPart>
+    ) : null} />;
 }
 
 function ArtifactDelete({ title, active, onDelete, local = false }: { title: string; active: boolean; onDelete: () => Promise<void>; local?: boolean }) {

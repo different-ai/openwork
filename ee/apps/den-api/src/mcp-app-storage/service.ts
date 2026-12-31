@@ -14,6 +14,7 @@ import {
 import {
   MCP_APP_STORAGE_TABLE,
   ArtifactMigrationInProgress,
+  ArtifactRevisionConflict,
   McpAppStorageBackendError,
   type McpAppStorageBackend,
   type StorageDatabaseRef,
@@ -188,6 +189,7 @@ async function run<Result>(access: McpAppStorageAccess, create: boolean, missing
     const backend = resolveStorageBackend({ primary: access.backend, legacyCelld: access.legacyCelld }, access.ref, known.backend)
     return await work({ ...access, backend })
   } catch (error) {
+    if (error instanceof ArtifactRevisionConflict) throw new McpAppStorageError("storage_conflict", error.message)
     if (error instanceof ArtifactMigrationInProgress) throw new McpAppStorageError("artifact_migrating", error.message)
     if (error instanceof McpAppStorageBackendError) {
       console.error("mcp_app_storage_failed", { organizationId: access.ref.organizationId, appId: access.ref.appId, backend: known.backend, error: error.message })
@@ -296,6 +298,7 @@ function full(access: McpAppStorageAccess): McpAppStorageError {
 
 async function writeAndRecord(access: BoundAccess, statement: StorageStatement): Promise<number> {
   const result = await access.backend.write(access.ref, [statement])
+  if (access.backend.managesUsage) return result.changes[0] ?? 0
   const claim = await access.registry.read(access.ref)
   if (!claim || claim.deletedAt) {
     await access.backend.delete(access.ref).catch(() => undefined)

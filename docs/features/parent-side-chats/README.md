@@ -22,6 +22,6 @@ Archiving a parent also archives its active owned side chats, with one Undo for 
 
 Enable the feature for a test member or organization in **Admin → Features**. Use a workspace running OpenCode v2. Start a side chat from the header icon, send a message, close the pane, then reopen it from the parent's sidebar disclosure. Try the same with a standalone conversation via **Open as side chat**: it should remain in the sidebar. Archive a parent with a side chat and verify Undo restores both.
 
-Click three different side chats in succession, then click the first one again. All three should remain open in order. Close one pane and reopen it. Find and archive shortcuts target the focused pane. **Show only the main chat** keeps unfinished drafts open.
+Click three different side chats in succession, then click the first one again. All three should remain open in order. Close one pane and reopen it. Find and archive shortcuts target the focused pane. With two or more side chats open, **Show only the main chat** closes them together and keeps unfinished drafts open.
 
 The kill switch restores legacy split behavior. Closed linked chats appear as ordinary rows, with their **Back to parent chat** link. Turning the flag off does not delete chats or change archive state.

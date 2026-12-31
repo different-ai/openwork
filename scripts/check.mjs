@@ -45,6 +45,7 @@ export const CHECKS = [
       "node",
       "--test",
       "apps/desktop/electron/media-permissions.test.mjs",
+      "apps/desktop/electron/application-audio.test.mjs",
       "apps/desktop/electron/floating-view-window.test.mjs",
       "apps/desktop/electron/window-in-view.test.mjs",
       "apps/desktop/electron/context-menu.test.mjs",
@@ -104,6 +105,7 @@ export const CHECKS = [
   },
   {
     name: "file-action-parity",
+    timingSensitive: true,
     command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/file-action-parity.test.ts", "tests/file-action-surfaces.test.tsx", "tests/chat-file-context.test.tsx", "tests/chat-file-native-resolution.test.ts", "tests/browser-bounds-sync.test.ts"],
     fix: "Restore file menu policy and runtime parity, or fix native browser occlusion for overlapping menus.",
   },

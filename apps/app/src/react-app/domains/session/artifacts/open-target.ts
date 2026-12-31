@@ -31,6 +31,7 @@ export type OpenTarget = {
   pathHints?: string[];
   resolvedPath?: string;
   fileScope?: "workspace" | "conversation";
+  computerRevision?: string;
   size?: number;
   updatedAt?: number;
 };
@@ -63,6 +64,7 @@ export function sameOpenTargets(left: OpenTarget[], right: OpenTarget[]): boolea
       && target.verification === other.verification
       && target.resolvedPath === other.resolvedPath
       && target.fileScope === other.fileScope
+      && target.computerRevision === other.computerRevision
       && target.size === other.size
       && target.updatedAt === other.updatedAt;
   });
@@ -142,8 +144,17 @@ export function classifyOpenTarget(value: string, kind: OpenTargetKind): OpenTar
 
 export function openTargetFromWorkspaceFile(
   path: string,
-  metadata: { size?: number; updatedAt?: number } = {},
+  metadata: { size?: number; updatedAt?: number; computerRevision?: string } = {},
 ): OpenTarget | null {
+  if (metadata.computerRevision) {
+    const preview = classifyOpenTarget(path, "file");
+    return {
+      id: JSON.stringify(["computer", metadata.computerRevision, path]), kind: "file",
+      value: path, name: path.split("/").at(-1) ?? path, fileScope: "workspace",
+      preview: preview === "external" ? "code" : preview, confidence: 100, reason: "workspace tree",
+      exists: true, verification: "verified-present", ...metadata,
+    };
+  }
   const target = targetFromFile(path, 100, "workspace tree");
   return target ? { ...target, exists: true, verification: "verified-present", ...metadata } : null;
 }
@@ -413,26 +424,38 @@ function extractPartOpenTargets(part: UIMessage["parts"][number], confidence: nu
   return extracted;
 }
 
+const evidenceByPart = new WeakMap<UIMessage["parts"][number], OpenTarget[]>();
+
+function extractFileEvidence(part: UIMessage["parts"][number]): OpenTarget[] {
+  if (part.type !== "dynamic-tool" || part.state !== "output-available" || isDiscoveryTool(part.toolName)) return [];
+  const cached = evidenceByPart.get(part);
+  if (cached) return cached;
+  const targets = new Map<string, OpenTarget>();
+  const metadata = part.callProviderMetadata?.openwork;
+  const mcpResult = metadata?.mcpResult;
+  const failed = (isObject(part.output) && (part.output.error || part.output.isError === true || part.output.ok === false))
+    || (isObject(mcpResult) && mcpResult.isError === true);
+  if (failed) return [];
+  const destinations = Array.isArray(metadata?.workspacePaths)
+    ? metadata.workspacePaths.flatMap((entry) => isObject(entry) && typeof entry.resolved === "string" ? [entry.resolved] : [])
+    : typeof metadata?.fileDestination === "string" ? [metadata.fileDestination] : [];
+  const values = destinations.length ? destinations
+    : [...[part.input, part.output].flatMap(collectNestedFileMetadataValues), ...collectPatchFileValues(part.input)];
+  for (const value of values) {
+    const reference = parseLocalPathReference(value);
+    const target = reference && targetFromFile(reference.path, 95, "session tool metadata");
+    if (target && reference) addTarget(targets, { ...target, id: `file:${reference.path}`, value: reference.path });
+  }
+  const result = Array.from(targets.values());
+  evidenceByPart.set(part, result);
+  return result;
+}
+
 export function deriveSessionFileEvidence(messages: UIMessage[]): OpenTarget[] {
   const targets = new Map<string, OpenTarget>();
   for (const message of messages) {
     for (const part of message.parts) {
-      if (part.type !== "dynamic-tool" || part.state !== "output-available" || isDiscoveryTool(part.toolName)) continue;
-      const metadata = part.callProviderMetadata?.openwork;
-      const mcpResult = metadata?.mcpResult;
-      const failed = (isObject(part.output) && (part.output.error || part.output.isError === true || part.output.ok === false))
-        || (isObject(mcpResult) && mcpResult.isError === true);
-      if (failed) continue;
-      const destinations = Array.isArray(metadata?.workspacePaths)
-        ? metadata.workspacePaths.flatMap((entry) => isObject(entry) && typeof entry.resolved === "string" ? [entry.resolved] : [])
-        : typeof metadata?.fileDestination === "string" ? [metadata.fileDestination] : [];
-      const values = destinations.length ? destinations
-        : [...[part.input, part.output].flatMap(collectNestedFileMetadataValues), ...collectPatchFileValues(part.input)];
-      for (const value of values) {
-        const reference = parseLocalPathReference(value);
-        const target = reference && targetFromFile(reference.path, 95, "session tool metadata");
-        if (target && reference) addTarget(targets, { ...target, id: `file:${reference.path}`, value: reference.path });
-      }
+      for (const target of extractFileEvidence(part)) addTarget(targets, target);
     }
   }
   return Array.from(targets.values());
@@ -455,4 +478,33 @@ export function deriveOpenTargets(messages: UIMessage[], options: DeriveOpenTarg
     .filter(isArtifactTarget)
     .sort((left, right) => right.confidence - left.confidence)
     .map((target) => ({ ...target }));
+}
+
+export function createSessionTargetSelector() {
+  let previous: {
+    messages: UIMessage[];
+    lastTargets: OpenTarget[];
+    lastEvidence: OpenTarget[];
+    result: { openTargets: OpenTarget[]; sessionFileEvidence: OpenTarget[] };
+  } | undefined;
+
+  return (messages: UIMessage[]) => {
+    const last = messages.at(-1);
+    const lastTargets = last?.parts.flatMap((part) => extractPartOpenTargets(part, last.role === "assistant" ? 65 : 40, false)) ?? [];
+    const lastEvidence = last?.parts.flatMap(extractFileEvidence) ?? [];
+    const prior = previous;
+    if (prior && messages.length === prior.messages.length
+      && sameOpenTargets(lastTargets, prior.lastTargets) && sameOpenTargets(lastEvidence, prior.lastEvidence)
+      && messages.every((message, i) => i === messages.length - 1 || prior.messages[i] === message)) {
+      return prior.result;
+    }
+    const targets = deriveOpenTargets(messages);
+    const evidence = deriveSessionFileEvidence(messages);
+    const result = {
+      openTargets: prior && sameOpenTargets(prior.result.openTargets, targets) ? prior.result.openTargets : targets,
+      sessionFileEvidence: prior && sameOpenTargets(prior.result.sessionFileEvidence, evidence) ? prior.result.sessionFileEvidence : evidence,
+    };
+    previous = { messages, lastTargets, lastEvidence, result };
+    return result;
+  };
 }

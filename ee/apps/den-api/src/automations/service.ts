@@ -31,6 +31,7 @@ import type {
 import { listSharedAutomations } from "./sharing.js"
 import { requireCloudAgentRuntime } from "./runtime-limit.js"
 import { env } from "../env.js"
+import { copyAutomationChat } from "./cloud-chat-history.js"
 import { automationOwnerUserId, isActiveAutomationOwner, resolveAutomationModelAccess } from "./authority.js"
 import { listenerEventPrompt } from "../listeners/protocol.js"
 import { isListenerRunKey, listenerEventForRun } from "../listeners/repository.js"
@@ -1243,7 +1244,7 @@ export class AutomationService {
       })
     }
 
-    await this.completeCloud({
+    const completed = await this.completeCloud({
       automationId: claimed.automation.id,
       runId: claimed.run.id,
       leaseOwner,
@@ -1254,6 +1255,21 @@ export class AutomationService {
       error: result.ok ? null : { code: result.code, message: result.message, retryable: result.retryable },
       now: Date.now(),
     })
+    const sessionId = completed.executionThread?.nativeThreadId
+    if (!agentId && engineKind === CLOUD_AGENT_ENGINE_KIND && sessionId) {
+      try {
+        const userId = await automationOwnerUserId({ organizationId, ownerMemberId: memberId })
+        if (userId && await organizationFeatureEnabled(organizationId, "cloudChats", { userId })
+          && (await this.getOpenWorkWebAccess(organizationId, { memberId })).hasAccess) {
+          await copyAutomationChat({ organizationId, userId }, {
+            sessionId, run: completed, name: claimed.automation.name, instructions: taskAction.instructions,
+            answer: result.ok ? result.answer : undefined,
+          })
+        }
+      } catch {
+        logger.warn("Automation chat could not be copied", { run_id: claimed.run.id })
+      }
+    }
     if (agentId && result.ok && (!claimed.actingMemberId || claimed.actingMemberId === claimed.automation.ownerMemberId)) {
       try {
         if (await organizationFeatureEnabled(organizationId, "personalAgents")) {

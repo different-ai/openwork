@@ -246,7 +246,7 @@ export async function runTerminalHost({ request, spawn, cwd, signal, onReady, ch
     } finally {
       await chatDone
       if (pending && !refused && !expiry.signal.aborted) {
-        await stopSharing(request, pending, { code, ack, stop: true })
+        await stopSharing(request, pending, { code, ack, stop: true, ...(chatHost && { chat: chatHost.request() }) })
       }
     }
   }

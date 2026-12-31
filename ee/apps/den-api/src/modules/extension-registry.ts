@@ -98,7 +98,7 @@ export async function listInstallations(principal: Principal, source = false) {
       const pin = pinFor(actor.organizationId, { id, digest, revision }, parsed.data, Boolean(client), source)
       const { permissions, requiredPermissions, workspacePermissions } = parsed.data
       const entry = source ? { ...pin, audience, audienceRevision, permissions, requiredPermissions, workspacePermissions,
-        servicePermissions: parsed.data.servicePermissions, provides: parsed.data.backend?.provides } : pin
+        media: parsed.data.media, systemPermissions: parsed.data.systemPermissions, servicePermissions: parsed.data.servicePermissions, provides: parsed.data.backend?.provides } : pin
       installations.push(entry)
     } catch (error) {
       if (!(error instanceof InstallationError)) throw error
@@ -256,7 +256,13 @@ async function dispatch(principal: Principal, { release, pin }: ExtensionSnapsho
     throw new InstallationError(503, "extension_unavailable")
   })
   const reserve = () => reserveWrite(principal, pin, call)
-  const result = await invokeBackend({ release, pin, actor, call, signal, recheck: active, reserve }).catch(async error => {
+  const result = await invokeBackend({
+    release, pin, actor, call, signal, recheck: active, reserve,
+    async openWorkspace(id, policy, deadline) {
+      const { openWorkspace } = await import("./backend-workspace.js")
+      return openWorkspace(principal, pin, id, policy, deadline)
+    },
+  }).catch(async error => {
     if (error instanceof InstallationError) throw error
     if (error instanceof InvalidExtensionInput) throw new InstallationError(400, "invalid_request")
     if (!await active()) throw new InstallationError(403, "forbidden")

@@ -76,7 +76,7 @@ function resolveOutboxDir(workspaceRoot: string): string {
   return join(workspaceRoot, ".opencode", "openwork", "outbox");
 }
 
-export function normalizeWorkspaceRelativePath(input: string, options: { allowSubdirs: boolean }): string {
+export function normalizeWorkspaceRelativePath(input: string, options: { allowSubdirs: boolean; literal?: boolean }): string {
   const inputValue = String(input ?? "");
   const hasTrailingSpace = / \s*$/.test(inputValue);
   const raw = inputValue.trim();
@@ -91,12 +91,18 @@ export function normalizeWorkspaceRelativePath(input: string, options: { allowSu
   }
 
   let normalized = raw.replace(/\\/g, "/");
-  normalized = normalized.replace(/^\/+/, "");
-  normalized = normalized.replace(/^\.\//, "");
-  normalized = normalized.replace(/^workspaces\/[^/]+\//i, "");
-  normalized = normalized.replace(/^workspace\/(?:ws_[^/]+|\d+|[0-9a-f-]{6,})\//i, "");
-  normalized = normalized.replace(/^workspace\//, "");
-  normalized = normalized.replace(/^\/+/, "");
+  if (options.literal) {
+    if (inputValue !== normalized || normalized.split("/").some(part => !part)) {
+      throw new ApiError(400, "invalid_path", "Expected an exact relative catalog path");
+    }
+  } else {
+    normalized = normalized.replace(/^\/+/, "");
+    normalized = normalized.replace(/^\.\//, "");
+    normalized = normalized.replace(/^workspaces\/[^/]+\//i, "");
+    normalized = normalized.replace(/^workspace\/(?:ws_[^/]+|\d+|[0-9a-f-]{6,})\//i, "");
+    normalized = normalized.replace(/^workspace\//, "");
+    normalized = normalized.replace(/^\/+/, "");
+  }
 
   const parts = normalized.split("/").filter(Boolean);
   if (!parts.length) {
@@ -1101,7 +1107,7 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
   addRoute(routes, "GET", "/workspace/:id/files/stat", "client", async (ctx) => {
     const workspace = await resolveWorkspace(config, ctx.params.id);
     const requested = ctx.url.searchParams.get("path") ?? "";
-    const relativePath = normalizeWorkspaceRelativePath(requested, { allowSubdirs: true });
+    const relativePath = normalizeWorkspaceRelativePath(requested, { allowSubdirs: true, literal: ctx.url.searchParams.get("literal") === "true" });
     const absPath = resolveSafeChildPath(workspace.path, relativePath);
     if (!(await exists(absPath))) {
       return jsonResponse({ ok: true, path: relativePath, exists: false });
@@ -1120,7 +1126,7 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
   addRoute(routes, "GET", "/workspace/:id/files/raw", "client", async (ctx) => {
     const workspace = await resolveWorkspace(config, ctx.params.id);
     const requested = ctx.url.searchParams.get("path") ?? "";
-    const relativePath = normalizeWorkspaceRelativePath(requested, { allowSubdirs: true });
+    const relativePath = normalizeWorkspaceRelativePath(requested, { allowSubdirs: true, literal: ctx.url.searchParams.get("literal") === "true" });
     const absPath = await resolveConversationFilePath(workspace, relativePath, ctx.url.searchParams.get("session"), ctx.url.searchParams.get("fileScope"));
     if (!(await exists(absPath))) {
       throw new ApiError(404, "file_not_found", "File not found");
@@ -1144,7 +1150,7 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
     const workspace = await resolveWorkspace(config, ctx.params.id);
     const body = await readJsonBody(ctx.request);
     const requestedPath = String(body.path ?? "");
-    const relativePath = normalizeWorkspaceRelativePath(requestedPath, { allowSubdirs: true });
+    const relativePath = normalizeWorkspaceRelativePath(requestedPath, { allowSubdirs: true, literal: body.literal === true });
     if (typeof body.dataBase64 !== "string") {
       throw new ApiError(400, "invalid_payload", "dataBase64 must be a string");
     }

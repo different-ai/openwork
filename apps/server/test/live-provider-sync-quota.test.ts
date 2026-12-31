@@ -51,3 +51,57 @@ for (const live of [false, true]) test(`${live ? "plugin-injected" : "legacy mat
   await cleanup();
   assert.equal(disposed, 1);
 });
+
+test("Groq token rejection stops a single empty-history compaction on the same model", async () => {
+  const hooks = new Map<string, (event: unknown) => Promise<void>>();
+  const config = renderOpencodeV2Config({ providers: [], skills: [], desktopSession: "http://127.0.0.1:1234/session",
+    providerSyncPluginDirectory: "/fixture/sync", gatewayQuotaPluginDirectory: "/fixture/quota" });
+  const options = config.plugins?.find(entry => entry.package.endsWith("/quota"))?.options;
+  assert.ok(options);
+  const cleanup = await plugin.setup({
+    options, session: { hook: async (name, callback) => {
+      hooks.set(name, callback);
+      return { dispose: async () => { hooks.delete(name); } };
+    } },
+  });
+  const model = { providerID: "groq", id: "chat" };
+  const request = new Request("https://api.groq.com/openai/v1/chat/completions");
+  const event = { sessionID: "one", model, request };
+  const user = { role: "user" };
+  async function reject(status = 413, code = "rate_limit_exceeded", providerID = "groq") {
+    const response = Response.json({ error: { code, message: "private details" } }, { status });
+    await hooks.get("http.response")?.({ ...event, model: { ...model, providerID }, kind: "primary", response });
+    assert.equal(response.bodyUsed, false);
+  }
+  async function compact(messages = [user], sessionID = "one", target = model) {
+    const attempt: typeof event & { kind: string; response?: Response } = { ...event, sessionID, model: target, kind: "compaction" };
+    await hooks.get("compaction")?.({ ...attempt, messages });
+    await hooks.get("http.request")?.(attempt);
+    return attempt.response;
+  }
+  await reject();
+  assert.equal(await compact([user], "other"), undefined);
+  const denied = await compact();
+  assert.equal(denied?.status, 413);
+  const result = await denied.json();
+  assert.equal(result.error.code, "rate_limit_exceeded");
+  assert.doesNotMatch(JSON.stringify(result), /private details/);
+  assert.equal(await compact(), undefined);
+  for (const status of [400, 429, 500]) {
+    await reject(status);
+    assert.equal(await compact(), undefined);
+  }
+  await reject(413, "context_length_exceeded");
+  assert.equal(await compact(), undefined);
+  await reject(413, "rate_limit_exceeded", "custom");
+  assert.equal(await compact(), undefined);
+  await reject();
+  assert.equal(await compact([user, { role: "assistant" }, user]), undefined);
+  await reject();
+  assert.equal(await compact([user], "one", { ...model, id: "another" }), undefined);
+  await reject();
+  await hooks.get("http.request")?.({ ...event, kind: "primary" });
+  assert.equal(await compact(), undefined);
+  await cleanup();
+  assert.equal(hooks.size, 0);
+});

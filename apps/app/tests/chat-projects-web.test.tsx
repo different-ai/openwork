@@ -39,10 +39,10 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-async function openWeb(runtime: "workspace" | "pending" | "cloud", savedChatHome = true) {
+async function openWeb(runtime: "workspace" | "pending" | "cloud", savedChatHome = true, workspace = folder) {
   window.__OPENWORK_GATEWAY__ = { version: 1 };
   setHostedWebRuntimeSource({ read: () => runtime, subscribe: () => () => undefined });
-  const seen: { projects?: ChatProjects; workspaces: WorkspaceWire[]; created: number } = { workspaces: [folder], created: 0 };
+  const seen: { projects?: ChatProjects; workspaces: WorkspaceWire[]; created: number } = { workspaces: [workspace], created: 0 };
   const client = {
     ...createOpenworkServerClient({ baseUrl: "https://web.example.test", token: "token" }),
     capabilities: async () => ({
@@ -92,4 +92,19 @@ test.each(["pending", "cloud"] as const)("web without a workspace server (%s) do
 test("the flag still turns Projects off on the web", async () => {
   flag = false;
   expect((await openWeb("workspace")).projects).toMatchObject({ available: false, offer: false });
+});
+
+test("Cloud uses its existing chat home through Projects and Classic without creating a folder", async () => {
+  const workspace = { ...home, id: "cloud:org", path: "" };
+  const seen = await openWeb("cloud", true, workspace);
+  expect(seen.projects).toMatchObject({ available: true, active: false, homeId: workspace.id });
+  await act(async () => seen.projects?.switchLayout(true));
+  expect(seen.projects?.active).toBe(true);
+  await act(async () => seen.projects?.switchLayout(false));
+  expect(seen.projects?.active).toBe(false);
+  expect(seen.created).toBe(0);
+  flag = false;
+  await act(async () => root?.unmount());
+  root = undefined;
+  expect((await openWeb("cloud", true, workspace)).projects?.available).toBe(false);
 });

@@ -1,4 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { createHash } from "node:crypto";
+import { mkdir, realpath } from "node:fs/promises";
+import { join } from "node:path";
+import { CLOUD_CHAT_SOURCE_ID } from "@openwork/types/den/computers";
 import { desktopConfigSchema } from "@openwork/types/den/desktop-policies-runtime";
 import { computerRunnerAccessResponseSchema } from "@openwork/types/den/computers";
 import type { ComputerSharingSettings } from "@openwork/types/computer-sharing";
@@ -8,6 +12,60 @@ import { createIncomingSandbox } from "./incoming-sandbox.js";
 import type { RunnerCredential } from "./runner-credential.js";
 import { createRunnerDen } from "./runner-den.js";
 import { incomingFolderGrant } from "./sharing-settings.js";
+
+export async function runEnrolledSandbox(options: {
+  baseUrl: string; proof: string; sources: string[]; id: string; directory: string; signal: AbortSignal; ready(): void;
+}) {
+  const { baseUrl, proof, id, directory, sources, signal } = options;
+  const credential = { baseUrl, token: "enrolled" };
+  const request = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    headers.set("Authorization", `Enrollment ${proof}`);
+    return fetch(input, { ...init, headers, redirect: "error" });
+  };
+  const api = createRunnerDen(credential, request);
+  const workspaceKey = createHash("sha256").update(`${baseUrl}:${id}`).digest("hex");
+  const root = join(directory, "workspaces", workspaceKey);
+  const project = join(root, "project");
+  await mkdir(project, { recursive: true, mode: 0o700 });
+  if (await realpath(project) !== project) throw new Error("Enrollment workspace changed.");
+  const stopped = new AbortController();
+  const active = AbortSignal.any([signal, stopped.signal]);
+  const admit = async () => {
+    const access = computerRunnerAccessResponseSchema.parse(await api("/v1/computer-runners/access", active));
+    return !active.aborted && access.organizationAllows && access.choice === "allow" && access.grants.some(
+      grant => !grant.revokedAt && grant.source.kind === "computer" && sources.includes(grant.source.id));
+  };
+  const cloud = createIncomingSandbox({ configPath: join(root, "cloud", "config.json") }, { admit });
+  const desktop = createIncomingSandbox({ configPath: join(root, "desktop", "config.json") }, {
+    admit, target: { directory: project, excluded: [] },
+  });
+  const runner = createIncomingRunner({
+    fetch: request, available: admit,
+    settings: async (_, assignment) => ({
+      enabled: !active.aborted, workspaceKey,
+      folders: assignment?.source.id === CLOUD_CHAT_SOURCE_ID ? [] : [{ path: "/workspace", access: "edit" }],
+      sources: sources.map(source => ({ kind: "computer", id: source })),
+    }),
+    sandbox: {
+      async stop() { await Promise.all([cloud.stop(), desktop.stop()]); },
+      run: (call, folders, abort, key) => key ? cloud.run(call, folders, abort, key) : desktop.run(call, folders, abort),
+      readPreview: cloud.readPreview,
+    },
+    rejected: () => stopped.abort(), featureOff: () => stopped.abort(),
+  });
+  try {
+    if (!await admit()) throw new Error("Sandbox access was refused.");
+    await api("/v1/computer-runners/commands", active);
+    runner.update(credential);
+    options.ready();
+    if (!active.aborted) await new Promise<void>(resolve => active.addEventListener("abort", () => resolve(), { once: true }));
+    if (!signal.aborted) throw new Error("The computer stopped accepting work.");
+  } finally {
+    runner.close();
+    await Promise.all([cloud.close(), desktop.close()]);
+  }
+}
 
 interface Target {
   directory: string;

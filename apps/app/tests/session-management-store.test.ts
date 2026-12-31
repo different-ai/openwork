@@ -153,3 +153,27 @@ describe("sidebar view", () => {
     }
   });
 });
+
+test("Cloud filing waits for confirmation and keeps project data out of browser storage", async () => {
+  resetStore();
+  const ws = "cloud:org";
+  const groups = [{ id: "grp_one", label: "Private project" }];
+  const { replaceWorkspaceGroups, assignGroup } = useSessionManagementStore.getState();
+  replaceWorkspaceGroups(ws, { groups, assignments: {} });
+  const disconnected = async () => null;
+  const confirmed = Promise.withResolvers<{ groups: typeof groups; assignments: Record<string, string> }>();
+  setSessionGroupSyncHandler({
+    assignGroup: () => confirmed.promise, createGroup: disconnected, renameGroup: disconnected,
+    reorderGroups: disconnected, removeGroup: disconnected,
+  });
+  try {
+    assignGroup(ws, "ses_one", "grp_one");
+    expect(useSessionManagementStore.getState().groupsByWorkspace[ws].assignments).toEqual({});
+    confirmed.resolve({ groups, assignments: { ses_one: "grp_one" } });
+    await confirmed.promise;
+    expect(useSessionManagementStore.getState().groupsByWorkspace[ws].assignments).toEqual({ ses_one: "grp_one" });
+    expect(savedPreferences.get("openwork.react.sessionManagement")).not.toContain("Private project");
+  } finally {
+    setSessionGroupSyncHandler(null);
+  }
+});

@@ -46,6 +46,7 @@ const createSessionBody = z
     documentNavigation: z.boolean().optional(),
     teachingNavigation: z.boolean().optional(),
     sandboxGateway: z.boolean().optional(),
+    driveFolder: z.string().uuid().optional(),
     officeVisualReview: z.boolean().optional(),
     browserRecovery: z.boolean().optional(),
     owner: z.string().min(1).max(200).optional(),

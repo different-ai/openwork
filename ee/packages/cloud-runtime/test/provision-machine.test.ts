@@ -1,4 +1,4 @@
-import { deepEqual, equal, notEqual } from "node:assert/strict"
+import { deepEqual, equal, notEqual, ok, rejects } from "node:assert/strict"
 import { test } from "node:test"
 import type { SandboxSpec } from "@openwork/sandbox"
 import { createFakeProvider } from "@openwork/sandbox/testing"
@@ -28,7 +28,7 @@ function setup(image: { id: string; version: string } | null = { id: "default-im
   }
   const store = createInMemoryRuntimeInstanceStore()
   const runtime = createCloudRuntimeOrchestrator({ provider, store, config, fetch: healthyFetch, logger: { warn() {} } })
-  return { fake, specs, store, runtime }
+  return { fake, provider, specs, store, runtime }
 }
 
 test("a computer with no machine is created on the deployment image and resources", async () => {
@@ -89,4 +89,69 @@ test("a stopped sized computer is replaced on its own size when that size has a 
   deepEqual(specs[1]?.image, next.image)
   deepEqual(specs[1]?.resources, next.resources)
   equal(woken.imageVersion, "large-v2")
+})
+
+async function existingComputer(state: "running" | "archived" | "stopped" | "missing") {
+  const setupResult = setup()
+  const { runtime, fake, store } = setupResult
+  const input = { workerId: "worker-existing", name: "Existing", ...tokens }
+  await runtime.provision(input)
+  const existingInstance = await store.get(input.workerId)
+  ok(existingInstance)
+  const id = existingInstance.sandbox.ref.sandboxId
+  store.imageVersions.set(input.workerId, "older-image")
+  fake.fake.writeVolumeFile(config.sharedVolumeName, `workers/${input.workerId}/data/checkpoints/ckpt-test.tar`)
+  fake.fake.setState(id, state)
+  return { ...setupResult, id, wake: { ...input, existingInstance } }
+}
+
+for (const state of ["stopped", "archived", "running"] as const) {
+  test(`waking the selected computer preserves its image and storage when ${state}`, async () => {
+    const { runtime, fake, store, id, wake } = await existingComputer(state)
+    const woken = await runtime.wake(wake)
+    equal(woken.imageVersion, "older-image")
+    equal(woken.status, "healthy")
+    const current = await store.get(wake.workerId)
+    deepEqual(current?.sandbox, wake.existingInstance.sandbox)
+    deepEqual(current?.storage, wake.existingInstance.storage)
+    equal(store.upserts.length, 1)
+    equal(fake.fake.count("start", id), state === "running" ? 0 : 1)
+    equal(fake.fake.count("stop"), 0)
+    equal(fake.fake.count("create"), 1)
+    equal(fake.fake.count("destroy"), 0)
+  })
+}
+
+test("a failed archived start never replaces the selected computer using its checkpoint", async () => {
+  const { runtime, fake, provider, store, wake } = await existingComputer("archived")
+  provider.start = async () => { throw new Error("archive unavailable") }
+  await rejects(runtime.wake(wake), /archive unavailable/)
+  deepEqual(await store.get(wake.workerId), wake.existingInstance)
+  equal(fake.fake.count("create"), 1)
+  equal(fake.fake.count("destroy"), 0)
+})
+
+test("a wake cannot overwrite a newer storage binding during an archived start", async () => {
+  const { runtime, fake, store, provider, wake } = await existingComputer("archived")
+  const storage = { ...wake.existingInstance.storage, workspaceVolumeId: "new-workspace" }
+  provider.start = async (handle, options) => {
+    await fake.start(handle, options)
+    await store.upsert({ ...wake.existingInstance, storage })
+  }
+  await rejects(runtime.wake(wake), { code: "instance_missing" })
+  deepEqual((await store.get(wake.workerId))?.storage, storage)
+  equal(fake.fake.count("create"), 1)
+  equal(fake.fake.count("destroy"), 0)
+})
+
+test("a missing or substituted computer cannot be woken from a stale selection", async () => {
+  const { runtime, fake, store, wake } = await existingComputer("missing")
+  await rejects(runtime.wake(wake), { code: "instance_missing" })
+  const replacement = fake.fake.seed({ idempotencyKey: "replacement", state: "stopped" })
+  const sandbox = { ...wake.existingInstance.sandbox, ref: { sandboxId: replacement.id } }
+  await store.upsert({ ...wake.existingInstance, sandbox })
+  await rejects(runtime.wake(wake), { code: "instance_missing" })
+  equal(fake.fake.count("start"), 0)
+  equal(fake.fake.count("create"), 1)
+  equal(fake.fake.count("destroy"), 0)
 })

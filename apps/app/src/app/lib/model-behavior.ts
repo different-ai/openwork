@@ -3,6 +3,17 @@ import type { ModelBehaviorOption, ModelOption, ModelRef, PersistentTurn, Provid
 import { t } from "../../i18n";
 import { FAST_DEFAULT_VARIANT, FAST_VARIANT_PREFIX, fastVariantId } from "@openwork/types/cloud-model-fast";
 
+const groqClassifiers = new Set([
+  "meta-llama/llama-prompt-guard-2-22m",
+  "meta-llama/llama-prompt-guard-2-86m",
+  "meta-llama/llama-guard-4-12b",
+  "llama-guard-3-8b",
+]);
+
+export function isGroqClassifier(providerID: string, modelID: string) {
+  return providerID === "groq" && groqClassifiers.has(modelID);
+}
+
 export const persistentUnavailable = "This option is no longer available for this model. Choose another effort before sending.";
 export const isPersistentEffort = (value?: string | null) => value?.startsWith("ow_persist_") === true;
 const reserved = (value: string) => isPersistentEffort(value) || value.startsWith("ow_behavior_");

@@ -19,6 +19,7 @@ export type DenSecretInputProps = DataAttributes & {
   onChange: (value: string) => void;
   id?: string;
   name?: string;
+  form?: string;
   placeholder?: string;
   disabled?: boolean;
   autoFocus?: boolean;

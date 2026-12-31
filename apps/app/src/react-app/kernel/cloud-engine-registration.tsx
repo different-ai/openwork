@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { cloudEngineBaseUrl, cloudEngineFetchFor, cloudEngineScope, registerCloudEngine } from "./cloud-engine";
 import { createDenClient, isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den";
 import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events";
@@ -34,7 +34,7 @@ function readActiveEngine() {
 
 const emptySnapshot = () => null;
 
-function subscribeRegistration() {
+function subscribeRegistration(onRelease?: (scope: string) => void) {
   if (typeof window === "undefined") return () => undefined;
   let lastIdentity: VerifiedDenIdentity | null = null;
 
@@ -60,7 +60,10 @@ function subscribeRegistration() {
     const den = createDenClient({ baseUrl: account.baseUrl, apiBaseUrl: account.apiBaseUrl, token });
     const dispose = registerCloudEngine({ ...engine, isCurrent, den });
     const fetch = cloudEngineFetchFor(baseUrl);
-    if (fetch) setActiveEngine({ engine, identity, fetch, isCurrent, dispose });
+    if (fetch) setActiveEngine({ engine, identity, fetch, isCurrent, dispose() {
+      dispose();
+      onRelease?.(engine.scope);
+    } });
     else dispose();
   };
 
@@ -78,8 +81,9 @@ function subscribeRegistration() {
   };
 }
 
-export function CloudEngineRegistration() {
-  useSyncExternalStore(subscribeRegistration, emptySnapshot, emptySnapshot);
+export function CloudEngineRegistration({ onRelease }: { onRelease?: (scope: string) => void }) {
+  const subscribe = useCallback(() => subscribeRegistration(onRelease), [onRelease]);
+  useSyncExternalStore(subscribe, emptySnapshot, emptySnapshot);
   return null;
 }
 

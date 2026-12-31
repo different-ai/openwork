@@ -244,6 +244,7 @@ function getDashboardPageTitle(pathname: string, orgSlug: string | null, workbot
     return "Home";
   }
 
+  if (pathname === "/dashboard/drive") return "My Drive";
   const dashboardRoot = getOrgDashboardRoute(orgSlug);
 
   if (pathname === dashboardRoot) {

@@ -27,6 +27,7 @@ export const isDelegatedChatId = (id: string) => /^ses_owcloud[a-f0-9]{32}$/.tes
 export const cloudChatSchema = z.object({
   sessionId: cloudChatSessionIdSchema,
   title: z.string(),
+  hasOpenWebCodingTask: z.boolean().optional(),
 })
 export type CloudChat = z.infer<typeof cloudChatSchema>
 export const cloudChatListSchema = z.object({
@@ -252,6 +253,7 @@ export const cloudChatComputersSchema = z.object({
     folder: z.string(),
     kind: z.enum(["member_machine", "local_sandbox", "cloud_sandbox"]).optional(),
     startsWhenNeeded: z.boolean().optional(),
+    workspaceFiles: z.boolean().optional(),
   })),
 }).meta({ ref: "CloudChatComputers" })
 export type CloudChatComputers = z.infer<typeof cloudChatComputersSchema>
@@ -272,6 +274,42 @@ export const cloudChatBindingSchema = z.object({
   folder: z.string().nullable(),
 }).meta({ ref: "CloudChatBinding" })
 export type CloudChatBinding = z.infer<typeof cloudChatBindingSchema>
+
+export function isWebChatComputer(id: string | null | undefined) {
+  return Boolean(id && /^sandbox_[a-f0-9]{64}$/.test(id))
+}
+
+export function availableWebWorkspace(computer: CloudChatComputers["computers"][number]) {
+  return computer.kind === "cloud_sandbox" && computer.online && computer.folder === "/shared" && isWebChatComputer(computer.id)
+}
+
+const workspacePath = z.string().min(1).max(1024)
+const workspaceBytes = z.string().max(16 * 1024 * 1024)
+const workspaceRequest = { revision: cloudChatBindingRevisionSchema }
+export const chatWorkspaceFileRequestSchema = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("list"), ...workspaceRequest }),
+  z.strictObject({ action: z.literal("copy"), ...workspaceRequest, messageId: cloudChatMessageIdSchema,
+    index: z.number().int().min(0).max(CLOUD_CHAT_MAX_FILES - 1) }),
+  z.strictObject({ action: z.literal("read"), ...workspaceRequest, path: workspacePath }),
+  z.strictObject({ action: z.literal("save"), ...workspaceRequest, path: workspacePath, baseUpdatedAt: z.number().nonnegative(),
+    dataBase64: z.string().max(6_666_668).base64() }),
+])
+export type ChatWorkspaceFileRequest = z.infer<typeof chatWorkspaceFileRequestSchema>
+
+export const chatWorkspaceCatalogSchema = z.object({
+  items: z.array(z.object({ path: workspacePath, kind: z.enum(["file", "dir"]), size: z.number(), mtimeMs: z.number(), revision: z.string() })).max(10000),
+  total: z.number(), truncated: z.boolean(), incomplete: z.boolean().optional(), skippedDirectories: z.array(z.string()).optional(),
+})
+export const chatWorkspaceSavedSchema = z.object({
+  ok: z.literal(true), path: workspacePath, bytes: z.number(), updatedAt: z.number(), revision: z.string().optional(),
+})
+export const chatWorkspaceFileResponseSchema = z.discriminatedUnion("action", [
+  chatWorkspaceCatalogSchema.extend({ action: z.literal("list") }),
+  z.object({ action: z.literal("copy"), path: workspacePath, bytes: z.number().int().nonnegative() }),
+  z.object({ action: z.literal("read"), path: workspacePath, updatedAt: z.number(), dataBase64: workspaceBytes }),
+  chatWorkspaceSavedSchema.extend({ action: z.literal("save") }),
+])
+export type ChatWorkspaceFileResponse = z.infer<typeof chatWorkspaceFileResponseSchema>
 
 export const cloudChatSharedFileRequestSchema = z.strictObject({
   path: z.string().min(1).max(1024),

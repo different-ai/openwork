@@ -9,8 +9,12 @@ import {
 import { z } from "zod";
 import type { PersistentModel } from "@openwork/types/den/remote-sessions";
 import type { DenClient } from "@/app/lib/den";
+import { createExtensionHolds } from "./extension-holds";
 import { servicePeers } from "./extension-services";
 import { workspaceHooks } from "./workspace-hooks";
+import { mediaAccess } from "./media-access";
+import { savedConsent } from "./media-memory";
+import { systemAccess } from "./system-access";
 
 const path = "/v1/org/extensions";
 const peers = Object.freeze({ react: React, "react/jsx-runtime": JSX, "react-dom": ReactDOM, "@openwork/ui/modules": modules });
@@ -57,7 +61,7 @@ async function activateBundle(code: string, call: Call, current: Check, signal: 
   }
 }
 
-export function extensionSession(client: Client, organizationId: string, userId: string) {
+export function extensionSession(client: Client, organizationId: string, userId: string, holds = createExtensionHolds()) {
   const pins = new Map<string, ExtensionPin[]>();
   const providers = new Map<string, ExtensionPin[]>();
   const revisions = new Map<string, Map<string, number>>();
@@ -148,6 +152,8 @@ export function extensionSession(client: Client, organizationId: string, userId:
         };
         const host = Object.freeze({
           ...peers,
+          ...(release.media && { "openwork:media": mediaAccess(pin.name, release.media, current, signal, undefined, savedConsent(organizationId, memberId, pin.id, pin.digest)) }),
+          ...(release.systemPermissions && { "openwork:permissions": systemAccess(pin.name, release.systemPermissions, current, signal) }),
           ...(release.workspacePermissions && { "openwork:workspace": workspaceHooks({
             memberId, permissions: release.workspacePermissions, current, send,
           }) }),
@@ -198,7 +204,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
       return { activate, current, call, started: () => started, dispose: () => lifetime.abort() };
     }
 
-    return { organizationId, discover, bind, behavior };
+    return { organizationId, discover, bind, behavior, holds };
   };
 }
 

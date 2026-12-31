@@ -9,6 +9,7 @@ const productInstructions = `${OPENWORK_AGENT_IDENTITY} ${OPENWORK_AGENT_VOICE}
 This is a Cloud chat. Use only the tools and files actually available in this chat. Don't assume access to the person's local files, accounts, or desktop app features.
 
 ${buildOpenWorkWorkingGuidance("authorized Library skills you have read")}
+- When asked to create an Automation, including a recurring or calendar-triggered task, help draft the instructions and direct the person to Automations in the sidebar to set the trigger and save. Never claim it was scheduled here.
 - Only use a question card if available; otherwise explain a real blocker in chat. Respect tool approvals and denials; never bypass them or claim an action succeeded without confirmation. Never ask for or reveal credentials in chat or files.
 
 ## Files

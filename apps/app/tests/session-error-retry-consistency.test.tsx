@@ -107,6 +107,8 @@ const fixtures = {
   "aborted": [named("MessageAbortedError"), "status"],
   "provider-timeout": [named("TimeoutError"), "status"],
   "provider-incomplete": ["stream idle timeout", "status"],
+  "provider-request-rejected": [apiError(400), "alert", "Change model"],
+  "provider-request-too-large": [apiError(413), "alert", "Change model"],
   "provider-payment-required": [apiError(402), "alert", "Change model"],
   "provider-unavailable": [apiError(503), "alert", "Change model"],
   "provider-access-denied": [apiError(403), "alert", "Change model"],
@@ -137,12 +139,88 @@ const fixtures = {
 } as const satisfies Record<OpencodeSessionErrorKind, readonly [error: unknown, role: "alert" | "status", action?: string]>;
 
 const selector = '[data-testid="session-error-resume"]';
+
+const partial: UIMessage = {
+  id: "reply", role: "assistant", metadata: { opencode: { parentID: userMessage.id } },
+  parts: [{ type: "text", text: "First paragraph of the draft" }],
+};
+const step: UIMessage = {
+  ...partial, id: "step",
+  parts: [{ type: "dynamic-tool", toolName: "write", toolCallId: "call", state: "output-available", input: {}, output: "private result" }],
+};
+
+test("a failed reply keeps the partial answer and continues it only on request", async () => {
+  const resumed: string[] = [];
+  const error = createSessionErrorUIMessage(partial.id, presentOpencodeSessionError(named("TimeoutError")));
+  const host = await render(transcript([partial, error], { onResume: prompt => resumed.push(prompt) }));
+  expect(host.textContent).toContain("First paragraph of the draft");
+  expect(host.textContent).toContain("The partial reply is still here");
+  expect(host.textContent).not.toContain("before a response began");
+  expect(resumed).toEqual([]);
+  await act(async () => host.querySelector<HTMLButtonElement>(selector)?.click());
+  expect(resumed).toHaveLength(1);
+  expect(resumed[0]).toContain("continue from the last unfinished point");
+  expect(resumed[0]).toContain("do not repeat side effects");
+  expect(resumed[0]).not.toContain("First paragraph");
+});
+
+test("tool activity takes priority over partial text and asks for verification before resuming", async () => {
+  const resumed: string[] = [];
+  const error = createSessionErrorUIMessage(partial.id, presentOpencodeSessionError("stream idle timeout"));
+  const host = await render(transcript([step, partial, error], { onResume: prompt => resumed.push(prompt) }));
+  expect(host.textContent).toContain("First paragraph of the draft");
+  expect(host.textContent).toContain("Some actions may have taken effect");
+  expect(resumed).toEqual([]);
+  await act(async () => host.querySelector<HTMLButtonElement>(selector)?.click());
+  expect(resumed).toHaveLength(1);
+  expect(resumed[0]).toContain("check the tool results");
+  expect(resumed[0]).toContain("ask me before taking that action");
+  expect(resumed[0]).toContain("do not repeat side effects");
+  expect(resumed[0]).not.toMatch(/private result|First paragraph|user-1/);
+});
+
+test("a failure without status uses the linked turn and leaves retry under user control", async () => {
+  const resumed: string[] = [];
+  const display = presentOpencodeSessionError(named("UnknownError"));
+  const messages = [step, createSessionErrorUIMessage(userMessage.id, display)];
+  for (const options of [{ readOnly: true }, { status: "retrying" as const }]) {
+    const host = await render(transcript(messages, { ...options, onResume: prompt => resumed.push(prompt) }));
+    expect(host.querySelector(selector)).toBeNull();
+  }
+  const host = await render(transcript(messages, { onResume: prompt => resumed.push(prompt) }));
+  expect(host.textContent).toContain("Some actions may have taken effect");
+  expect(resumed).toEqual([]);
+  await act(async () => host.querySelector<HTMLButtonElement>(selector)?.click());
+  expect(resumed).toHaveLength(1);
+  expect(resumed[0]).toContain("check the tool results");
+});
+
+test("recovery ignores unrelated output, hidden reasoning, and protected account failures", async () => {
+  const later = { ...userMessage, id: "later" };
+  const empty: UIMessage = { ...partial, id: "empty", metadata: { opencode: { parentID: later.id } },
+    parts: [{ type: "reasoning", text: "hidden" }, { type: "text", text: "  " }] };
+  const unrelated = [step, partial, later, { ...step, id: "late-step" }, empty];
+  const cases: [UIMessage[], UIMessage, unknown][] = [
+    [unrelated, empty, "stream idle timeout"], [unrelated, partial, named("TimeoutError")],
+    [[step], step, apiError(401)], [[step], step, apiError(402)],
+  ];
+  for (const [messages, reply, cause] of cases) {
+    const resumed: string[] = [];
+    const display = presentOpencodeSessionError(cause);
+    const host = await render(transcript([...messages, createSessionErrorUIMessage(reply.id, display)], { onResume: prompt => resumed.push(prompt) }));
+    expect(host.textContent).not.toMatch(/The partial reply is still here|Some actions may have taken effect/);
+    await act(async () => host.querySelector<HTMLButtonElement>(selector)?.click());
+    expect(resumed).toEqual([interruptedTaskRecoveryPrompt]);
+  }
+});
+
 for (const [kind, fixture] of Object.entries(fixtures)) {
   test(`${kind} keeps its retry policy, severity, and remediation`, async () => {
     const [error, role, action] = fixture;
     const display = kind === "provider-budget-exceeded" ? classifyManagedBudget(error) : presentOpencodeSessionError(error);
     expect(display.kind).toBe(kind);
-    const resendOnly = kind === "session-group-assignment" || kind === "provider-budget-exceeded";
+    const resendOnly = kind === "provider-request-rejected" || kind === "provider-request-too-large"
+      || kind === "session-group-assignment" || kind === "provider-budget-exceeded";
     expect(display.recoveryPrompt).toBe(resendOnly ? null : interruptedTaskRecoveryPrompt);
     const resumed: string[] = [];
     const container = await render(transcript([createSessionErrorUIMessage("turn", display)], { onResume: (prompt) => resumed.push(prompt) }));
@@ -162,6 +240,23 @@ for (const [kind, fixture] of Object.entries(fixtures)) {
     expect(resumed).toEqual(resendOnly ? [] : [interruptedTaskRecoveryPrompt]);
   });
 }
+
+test("native and wrapped request failures explain how to change the next send", async () => {
+  const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");
+  for (const status of [400, 413]) {
+    for (const error of [new Error(`Provider request failed with HTTP ${status}: private detail`),
+      mapV2SessionError({ response: { status }, message: "private detail" })]) {
+      const display = presentOpencodeSessionError(error);
+      expect(display.kind).toBe(status === 413 ? "provider-request-too-large" : "provider-request-rejected");
+      expect(display.description).toContain(status === 413 ? "chat history" : "Edit");
+      const container = await render(transcript([createSessionErrorUIMessage("turn", display)]));
+      expect(container.textContent).not.toContain("private detail");
+      expect(container.textContent).toContain("Change model");
+      expect(container.querySelector(selector)).toBeNull();
+    }
+    expect(presentOpencodeSessionError({ status, message: "Workspace operation" }).kind).toBe("generic");
+  }
+});
 
 test("wrapped and native payment failures offer a model switch without exposing provider text", async () => {
   const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");
@@ -437,4 +532,20 @@ test("a verified managed Gateway denial requires transport evidence in V1 and V2
   expect(classifyManagedBudget(mapV2SessionError({ ...native, request: { url: gatewayUrl }, responseUrl: gatewayUrl })).kind).toBe("provider-budget-exceeded");
   expect(classifyManagedBudget(mapV2SessionError(native)).kind).toBe("rate-limited");
   expect(classifyManagedBudget({ ...providerBudgetError, data: { ...providerBudgetError.data, metadata: {} } }).kind).toBe("rate-limited");
+});
+
+test("personal key, billing and model failures offer a test and a model switch without resending", async () => {
+  const { ProviderTestContext } = await import("../src/components/chat/task-recovery");
+  let opened = 0;
+  for (const code of [401, 402, 403]) {
+    const display = presentOpencodeSessionError(apiError(code, "Provider refused"));
+    const container = await render(<ProviderTestContext.Provider value={() => { opened++; }}>
+      {transcript([createSessionErrorUIMessage("turn", display)], { onResume: () => { throw new Error("Unexpected retry"); } })}
+    </ProviderTestContext.Provider>);
+    expect(container.textContent).toContain("Test connection");
+    expect(container.textContent).toContain("Change model");
+    expect(container.querySelector(selector)).toBeNull();
+    await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "Test connection")?.click());
+  }
+  expect(opened).toBe(3);
 });

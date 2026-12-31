@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { MoreHorizontal } from "lucide-react";
+import { ArrowUpRight, MoreHorizontal } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
@@ -20,7 +20,13 @@ export function LibraryRowMenu(props: {
   canEdit: boolean;
   canDuplicate: boolean;
   shared: boolean;
-  onAction: (action: LibraryRowMenuAction) => void;
+  readOnly?: boolean;
+  onShare?: () => void;
+  onCopyLink?: () => void;
+  onCheck?: () => void;
+  onOpenInDen?: () => void;
+  detail?: boolean;
+  onAction?: (action: LibraryRowMenuAction) => void;
 }) {
   return (
     <PublicPart path="library.inventory.entry.menu" value={{ canEdit: props.canEdit, canDuplicate: props.canDuplicate, shared: props.shared }}>
@@ -44,36 +50,57 @@ export function LibraryRowMenu(props: {
         </PublicPart>
         <DropdownMenuContent align="end" className="min-w-40">
           <DropdownMenuGroup>
-            <PublicPart path="library.inventory.entry.menu.open" value={{ label: t("extensions.row_menu_open") }}>
-              {({ label }) => <DropdownMenuItem onClick={() => props.onAction("open")}>{label}</DropdownMenuItem>}
-            </PublicPart>
+            {!props.detail && (
+              <PublicPart path="library.inventory.entry.menu.open" value={{ label: t("extensions.row_menu_open") }}>
+                {({ label }) => <DropdownMenuItem onClick={() => props.onAction?.("open")}>{label}</DropdownMenuItem>}
+              </PublicPart>
+            )}
             {props.canEdit ? (
               <PublicPart path="library.inventory.entry.menu.edit" value={{ label: t("extensions.row_menu_edit") }}>
-                {({ label }) => <DropdownMenuItem onClick={() => props.onAction("edit")}>{label}</DropdownMenuItem>}
+                {({ label }) => <DropdownMenuItem onClick={() => props.onAction?.("edit")}>{label}</DropdownMenuItem>}
               </PublicPart>
             ) : null}
-            <PublicPart path="library.inventory.entry.menu.share" value={{ label: t("extensions.row_menu_share") }}>
-              {({ label }) => <DropdownMenuItem onClick={() => props.onAction("share")}>{label}</DropdownMenuItem>}
-            </PublicPart>
+            {(!props.readOnly || props.onShare) && (
+              <PublicPart path="library.inventory.entry.menu.share" value={{ label: t("extensions.row_menu_share") }}>
+                {({ label }) => <DropdownMenuItem onClick={() => props.onShare ? props.onShare() : props.onAction?.("share")}>{label}</DropdownMenuItem>}
+              </PublicPart>
+            )}
+            {props.onCopyLink && (
+              <PublicPart path="library.inventory.entry.menu.copyLink" value={{ label: t("file_actions.copy_link") }}>
+                {({ label }) => <DropdownMenuItem onClick={props.onCopyLink}>{label}</DropdownMenuItem>}
+              </PublicPart>
+            )}
+            {props.onCheck && (
+              <PublicPart path="library.setup.verify" value={{ location: "detail", busy: false, disabled: false }}>
+                <DropdownMenuItem onClick={props.onCheck}>Check again</DropdownMenuItem>
+              </PublicPart>
+            )}
+            {props.onOpenInDen && (
+              <PublicPart path="library.detail.openInDen" value={{ label: t("extensions.open_in_den"), Icon: ArrowUpRight }}>
+                {({ label, Icon }) => <DropdownMenuItem onClick={props.onOpenInDen}>{label}<Icon size={13} /></DropdownMenuItem>}
+              </PublicPart>
+            )}
             {props.canDuplicate ? (
               <PublicPart path="library.inventory.entry.menu.duplicate" value={{}}>
-                <DropdownMenuItem onClick={() => props.onAction("duplicate")}>{t("extensions.row_menu_duplicate")}</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => props.onAction?.("duplicate")}>{t("extensions.row_menu_duplicate")}</DropdownMenuItem>
               </PublicPart>
             ) : null}
           </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuGroup>
-            {props.shared ? (
-              <PublicPart path="library.inventory.entry.menu.stopSharing" value={{}}>
-                <DropdownMenuItem onClick={() => props.onAction("stop_sharing")}>{t("extensions.row_menu_stop_sharing")}</DropdownMenuItem>
+          {!props.readOnly && <>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              {props.shared ? (
+                <PublicPart path="library.inventory.entry.menu.stopSharing" value={{}}>
+                  <DropdownMenuItem onClick={() => props.onAction?.("stop_sharing")}>{t("extensions.row_menu_stop_sharing")}</DropdownMenuItem>
+                </PublicPart>
+              ) : null}
+              <PublicPart path="library.inventory.entry.menu.delete" value={{}}>
+                <DropdownMenuItem variant="destructive" onClick={() => props.onAction?.("delete")}>
+                  {t("extensions.row_menu_delete")}
+                </DropdownMenuItem>
               </PublicPart>
-            ) : null}
-            <PublicPart path="library.inventory.entry.menu.delete" value={{}}>
-              <DropdownMenuItem variant="destructive" onClick={() => props.onAction("delete")}>
-                {t("extensions.row_menu_delete")}
-              </DropdownMenuItem>
-            </PublicPart>
-          </DropdownMenuGroup>
+            </DropdownMenuGroup>
+          </>}
         </DropdownMenuContent>
       </DropdownMenu>
     </PublicPart>

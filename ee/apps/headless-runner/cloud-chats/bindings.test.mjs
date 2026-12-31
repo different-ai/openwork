@@ -386,11 +386,14 @@ test("a registered dispatch denial is replayed without retrying or switching to 
 for (const suffix of ["", "_ext"]) test(`a ${suffix ? "provider" : "member"} sandbox requires explicit selection, survives reopen and never falls back on revocation`, async t => {
   const { store, den, select, open, executes } = fixture(t, denEnv)
   const id = `sandbox_${"b".repeat(64)}${suffix}`
-  den.computers.push({ id, label: "Cloud (Daytona)", kind: "cloud_sandbox", folder: "/shared", online: true })
+  const workspace = { id, label: "Cloud (Daytona)", kind: "cloud_sandbox", folder: "/shared", online: true, startsWhenNeeded: true }
+  den.computers.push(workspace)
+  assert.deepEqual((await store.list()).computers.find(row => row.id === id), workspace)
   assert.equal((await store.target(session)).binding.computerId, null)
   const binding = await select(id)
   assert.deepEqual(await open().get(session), binding)
-  await store.run(session, binding.revision, call, undefined, "sandbox-call")
+  assert.deepEqual(executes(), [])
+  await open().run(session, binding.revision, call, undefined, "sandbox-call")
   assert.equal(executes()[0].body.computerId, id)
   den.computers.pop()
   await assert.rejects(open().run(session, binding.revision, call, undefined, "another"), notAllowed)

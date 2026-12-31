@@ -6,6 +6,7 @@ import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "@/app/types";
 import { snapshotToUIMessages } from "../sync/usechat-adapter";
 import { applyRevertCursor } from "../sync/transcript-reconcile";
 import { applyHistorySourceChanges, reconcileHistoryRead, type LatestSessionHistory } from "./session-render-state";
+import { rememberHistoryPage } from "./history-page-cache";
 import type { OpeningHistoryWindow } from "./session-history";
 import { getSessionScrollState, useSessionScrollStore, type SessionHistoryPagePosition, type SessionScrollState } from "./scroll-store";
 
@@ -86,6 +87,7 @@ export function mergeSessionHistoryPages(pages: readonly Page[], keep: (id: stri
 
 export async function readSessionHistoryPage(client: QueryClient, input: {
   queryKey: readonly unknown[];
+  ownerKey: readonly unknown[];
   signal: AbortSignal;
   sessionId: string;
   read: (signal: AbortSignal) => Promise<OpenworkSessionHistory>;
@@ -114,6 +116,7 @@ export async function readSessionHistoryPage(client: QueryClient, input: {
     });
     input.signal.throwIfAborted();
     if (client.getQueryData<{ snapshot?: OpenworkSessionHistory }>(input.queryKey)?.snapshot !== result.snapshot) throw new CancelledError();
+    rememberHistoryPage(client, input.queryKey, input.ownerKey, result.snapshot);
     return result.snapshot;
   } finally { input.signal.removeEventListener("abort", cancel); }
 }
@@ -305,7 +308,7 @@ export function useSessionHistoryPages(input: {
       const queryKey = [...pageKey, before, limit];
       let readSignal: AbortSignal | undefined;
       const snapshot = await readSessionHistoryPage(client, {
-        queryKey, signal: controller.signal, sessionId: input.sessionId,
+        queryKey, ownerKey: historyKey, signal: controller.signal, sessionId: input.sessionId,
         read: (signal) => {
           readSignal = signal;
           return input.readSnapshot(signal, { limit, ...(before === null ? {} : { before }) }, options);

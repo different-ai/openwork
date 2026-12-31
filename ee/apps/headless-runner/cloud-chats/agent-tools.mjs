@@ -135,6 +135,15 @@ function display(value) {
 }
 
 function toolDetail(tool, args, skillName) {
+  if (tool.name === "use_personal_drive") {
+    if (typeof args.path !== "string" || (!args.path && args.action !== "list")) throw new Error("Choose a path in My Drive.")
+    const path = display(args.path)
+    if (args.action === "list") return path ? `List files in My Drive: ${path}` : "List files in My Drive"
+    if (args.action === "mkdir") return `Create folder in My Drive: ${path}`
+    if (args.action === "download") return `Read file from My Drive: ${path}`
+    if (args.action === "upload") return args.expectedVersion ? `Replace file in My Drive: ${path}` : `Save file to My Drive: ${path}`
+    throw new Error("Choose a My Drive action.")
+  }
   if (tool.name === "create_skill" || tool.name === "update_skill") {
     const create = tool.name === "create_skill"
     const target = create ? args.pluginName : skillName
@@ -168,8 +177,9 @@ export async function assertAgentToolPermission(ctx, assertion, { signal }) {
 }
 
 export function createAgentTools(env, owner, storage, fetcher = globalThis.fetch) {
-  const headers = callbackHeaders(env, owner)
-  if (!headers) return null
+  const auth = callbackHeaders(env, owner)
+  if (!auth) return null
+  const headers = { ...auth, "x-openwork-chat-drive": "1" }
   const base = `${new URL(env.OPENWORK_CHAT_DEN_URL).origin}/v1/internal/cloud-chats/agent`
   const snapshotKey = `cloud-chat:agent-manifest:${owner}`
   const library = cloudAgentHost(env, owner, { fetcher })

@@ -76,9 +76,10 @@ export async function configureProvider(
   modelId: string,
   opencode: Record<string, unknown>,
   engine = resolveEvalEngine(),
+  selection: "select" | "catalog-only" = "select",
 ): Promise<void> {
   // TODO(primitive): configure a workspace provider and select its model.
-  const result = await seed.evalIn(app, browserScript(async (workspaceId, providerId, modelId, defaultModel, opencodeJson, engine) => {
+  const result = await seed.evalIn(app, browserScript(async (workspaceId, providerId, modelId, defaultModel, opencodeJson, engine, selection) => {
     const port = localStorage.getItem("openwork.server.port");
     const token = localStorage.getItem("openwork.server.token");
     if (!port || !token) return "missing local server credentials";
@@ -116,6 +117,7 @@ export async function configureProvider(
       const reloaded = await request("/workspace/" + encodeURIComponent(workspaceId) + "/engine/reload", { method: "POST" });
       if (reloaded !== "ok") return reloaded;
     }
+    if (selection === "catalog-only") return "ok";
     const raw = localStorage.getItem("openwork.preferences");
     let preferences: Record<string, unknown> = {};
     try { preferences = raw ? JSON.parse(raw) : {}; } catch { preferences = {}; }
@@ -129,7 +131,7 @@ export async function configureProvider(
     localStorage.setItem("openwork.defaultModel", defaultModel);
     localStorage.removeItem("openwork.sessionModels." + workspaceId);
     return "ok";
-  }, [workspaceId, providerId, modelId, `${providerId}/${modelId}`, JSON.stringify(opencode), engine]), { awaitPromise: true, timeoutMs: 120_000 });
+  }, [workspaceId, providerId, modelId, `${providerId}/${modelId}`, JSON.stringify(opencode), engine, selection]), { awaitPromise: true, timeoutMs: 120_000 });
   if (result !== "ok") throw new Error(`Provider configuration failed: ${String(result)}`);
   // Wait for navigation before starting the model-readiness evaluation;
   // scheduling location.reload() can run that evaluation in the old document.
@@ -138,6 +140,7 @@ export async function configureProvider(
   // retain foreground focus across reload, so activate the configured target
   // before observing its model picker, just as a person opening the app does.
   await app.client.send("Page.bringToFront");
+  if (selection === "catalog-only") return;
   // The display name the app gives the configured model once its provider list
   // contains it; a fixture provider declares it in opencode.json, a live one is
   // read from the engine catalog.

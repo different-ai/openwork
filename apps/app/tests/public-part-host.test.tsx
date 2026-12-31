@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { StrictMode, act, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { compose, createPartHost, PublicPart, PublicParts, useModuleServices, usePartRef, usePrimitives, type ComponentServices, type UI } from "@openwork/ui/modules";
+import { compose, createPartHost, PublicPart, PublicParts, useFloatingSurface, useModuleServices, usePartRef, usePrimitives, type ComponentServices, type UI } from "@openwork/ui/modules";
 import { inspectPresentation } from "../src/react-app/kernel/modules/presentation";
 
 const needsDom = !GlobalRegistrator.isRegistered && typeof document === "undefined";
@@ -340,4 +340,52 @@ test("report the original finite appearance per instance and keep dynamic values
     expect(observations("tools.group")).toEqual([{ results: "hideSuccessfulReads" }]);
     expect(host.samples("chat.reply.prose", 1)).toEqual([]);
   } finally { await close(); }
+});
+
+
+test("the host chooses whether to float a view and releases it on unmount", async () => {
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  const target = document.createElement("div");
+  const panels: ReturnType<typeof useFloatingSurface>[] = [];
+  const closed: (() => void)[] = [];
+  const options = { title: "Progress", width: 360, height: 140 };
+  let released = 0;
+  function Control() {
+    const panel = useFloatingSurface();
+    panels.push(panel);
+    return <span>{panel.container ? "Floating" : "Inline"}</span>;
+  }
+  function latest() {
+    const panel = panels.at(-1);
+    if (!panel) throw new Error("Missing controls");
+    return panel;
+  }
+  await act(async () => root.render(<Control />));
+  expect(latest().supported).toBe(false);
+  expect(latest().open(options)).toBe(false);
+  await act(async () => root.render(<PublicParts environment={{ host: createPartHost(), primitives: {
+    Button: () => null, Badge: () => null,
+    openSurface(size, onClosed) {
+      expect(size).toEqual(options);
+      closed.push(onClosed);
+      return { container: target, close() { released++; } };
+    },
+  } }}><Control /></PublicParts>));
+  const panel = latest();
+  expect(panel.supported).toBe(true);
+  await act(async () => { panel.open(options); panel.open(options); });
+  expect(closed).toHaveLength(1);
+  expect(element.textContent).toBe("Floating");
+  expect(latest().container === target).toBe(true);
+  await act(async () => closed[0]());
+  expect(element.textContent).toBe("Inline");
+  await act(async () => { panel.open(options); closed[0](); });
+  expect(element.textContent).toBe("Floating");
+  await act(async () => { panel.close(); panel.close(); });
+  expect(released).toBe(1);
+  await act(async () => { panel.open(options); });
+  await act(async () => root.unmount());
+  expect(released).toBe(2);
+  expect(panel.open(options)).toBe(false);
 });

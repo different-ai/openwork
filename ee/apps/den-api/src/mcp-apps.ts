@@ -1,6 +1,6 @@
 import { PerformanceObserver } from "node:perf_hooks";
 import { timeMcpApp } from "@openwork/types/mcp-app-timing";
-import { createHash } from "node:crypto"
+import { digest, sourceDigest } from "./mcp-app-integrity.js"
 import { and, desc, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
 import { ConfigObjectTable, ConfigObjectVersionTable, PluginConfigObjectTable, PluginTable, PublicMcpAppNameTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
@@ -32,7 +32,10 @@ import {
 } from "@openwork/types/mcp-app"
 import { db } from "./db.js"
 import { env } from "./env.js"
-import { artifactStorageSupported } from "./mcp-app-storage/index.js"
+import { commitArtifactRevision, loadDriveArtifact, recoverDriveCatalog } from "./drives/artifact-package.js"
+import { DriveError } from "./drives/model.js"
+import { driveStorage } from "./drives/artifact-storage.js"
+import { artifactStorageSupported, getMcpAppStorageHosts } from "./mcp-app-storage/index.js"
 import { withPrimaryReads } from "./read-routing.js"
 import { buildGeneratedMcpApp, type GeneratedArtifactViewBuildResult } from "./generated-artifact-view-builder.js"
 import type { McpMemberIdentity } from "./mcp/external-capabilities.js"
@@ -52,7 +55,7 @@ import {
 } from "./routes/org/plugin-system/store.js"
 
 export class McpAppError extends Error {
-  constructor(readonly status: 400 | 404 | 409 | 413 | 422, readonly code: string, message: string) {
+  constructor(readonly status: 400 | 404 | 409 | 413 | 422 | 503, readonly code: string, message: string) {
     super(message)
     this.name = "McpAppError"
   }
@@ -70,6 +73,13 @@ function notFound(): never {
   throw new McpAppError(404, "mcp_app_not_found", "Artifact or revision is not available.")
 }
 
+function appError(error: unknown): never {
+  if (!(error instanceof DriveError)) throw error
+  if (error.status === 404 || error.status === 403) return notFound()
+  if (error.status === 409) throw new McpAppError(409, "mcp_app_drive_conflict", error.message)
+  throw new McpAppError(error.status, "mcp_app_drive_unavailable", error.message)
+}
+
 function appId(value: string) {
   try {
     return normalizeDenTypeId("configObject", value)
@@ -84,16 +94,6 @@ function revisionId(value: string) {
   } catch {
     return notFound()
   }
-}
-
-function digest(value: string): string {
-  return `sha256:${createHash("sha256").update(value).digest("hex")}`
-}
-
-function sourceDigest(input: { compilerVersion: string; reactSource: string; cssSource: string; title: string; description: string | null }): string {
-  return digest(JSON.stringify([
-    "mcp-app", input.compilerVersion, input.reactSource, input.cssSource, input.title, input.description,
-  ]))
 }
 
 function compiledRevision(row: Revision): McpAppCompiledRevision | null {
@@ -130,10 +130,11 @@ async function editableApp(context: PluginArchActorContext, id: DenTypeId<"confi
   const row = await activeApp(organizationId, id)
   if (!row) return notFound()
   await requireEditor(context, row.id)
-  const version = await latestRevision(organizationId, row.id)
-  const payload = version && compiledRevision(version)
+  const drive = await loadDriveArtifact({ organizationId, appId: row.id }).catch(appError)
+  const version = drive?.version ?? await latestRevision(organizationId, row.id)
+  const payload = drive?.manifest.app ?? (version && compiledRevision(version))
   if (!version || !payload) return notFound()
-  return { row, version, payload }
+  return { row, version, payload, drive }
 }
 
 async function editablePlugin(context: PluginArchActorContext, id: string) {
@@ -335,11 +336,11 @@ type McpAppWriteInput<TInput> = TInput & {
 }
 
 export function createMcpApp(input: McpAppWriteInput<CreateMcpAppInput>): Promise<McpAppSummary> {
-  return withPrimaryReads(() => createMcpAppOnPrimary(input))
+  return withPrimaryReads(() => createMcpAppOnPrimary(input)).catch(appError)
 }
 
 export function updateMcpApp(input: McpAppWriteInput<UpdateMcpAppInput>): Promise<McpAppSummary> {
-  return withPrimaryReads(() => updateMcpAppOnPrimary(input))
+  return withPrimaryReads(() => updateMcpAppOnPrimary(input)).catch(appError)
 }
 
 async function createMcpAppOnPrimary({ context, resolveTools, ...source }: McpAppWriteInput<CreateMcpAppInput>): Promise<McpAppSummary> {
@@ -425,7 +426,14 @@ async function updateMcpAppOnPrimary({ context, resolveTools, ...source }: McpAp
   await requireEditor(context, id)
   await addWorkflows(context, pluginId, workflows)
   const organizationId = context.organizationContext.organization.id
-  const updated = await db.transaction(async (tx) => {
+  const now = new Date(Math.max(Date.now(), current.version.createdAt.getTime() + 1))
+  const newRevisionId = createDenTypeId("configObjectVersion")
+  const revision = {
+    id: newRevisionId, configObjectId: id, organizationId, createdAt: now,
+    createdByOrgMembershipId: context.organizationContext.currentMember.id,
+    normalizedPayloadJson: compiled.payload, rawSourceText: compiled.rawSourceText,
+  }
+  const updated = await commitArtifactRevision(current.drive, revision, async tx => {
     const [locked] = await tx.select().from(ConfigObjectTable).where(and(
       eq(ConfigObjectTable.organizationId, organizationId),
       eq(ConfigObjectTable.id, id),
@@ -435,18 +443,10 @@ async function updateMcpAppOnPrimary({ context, resolveTools, ...source }: McpAp
     if (!latest || latest.id !== expectedId || !compiledRevision(latest)) {
       throw new McpAppError(409, "mcp_app_revision_conflict", "This artifact has changed. Read it again before updating.")
     }
-    const now = new Date(Math.max(Date.now(), latest.createdAt.getTime() + 1))
-    const newRevisionId = createDenTypeId("configObjectVersion")
     await tx.insert(ConfigObjectVersionTable).values({
-      id: newRevisionId,
-      configObjectId: id,
-      organizationId,
-      createdAt: now,
-      createdByOrgMembershipId: context.organizationContext.currentMember.id,
+      ...revision,
       createdVia: "cloud",
       isDeletedVersion: false,
-      normalizedPayloadJson: compiled.payload,
-      rawSourceText: compiled.rawSourceText,
       schemaVersion: MCP_APP_CONFIG_SCHEMA_VERSION,
       connectorSyncEventId: null,
       sourceRevisionRef: null,
@@ -489,13 +489,31 @@ export function changeMcpAppPublicSharing(input: {
     if (!await activeApp(organizationId, id)) return notFound()
     await requirePluginArchResourceRole({ context: input.context, resourceId: id, resourceKind: "config_object", role: "manager" })
     const change = input.change
-    if (!change) {
-      const version = await latestRevision(organizationId, id)
-      const payload = version && compiledRevision(version)
-      if (!version || !payload) return notFound()
-      return publicSharingState(version.id, id, payload)
+    const drive = await loadDriveArtifact({ organizationId, appId: id })
+    const version = drive?.version ?? await latestRevision(organizationId, id)
+    const payload = drive?.manifest.app ?? (version && compiledRevision(version))
+    if (!version || !payload) return notFound()
+    if (!change) return publicSharingState(version.id, id, payload)
+    const conflict = () => new McpAppError(409, "mcp_app_revision_conflict", "This artifact has changed. Review the latest version before changing its public link.")
+    if (version.id !== change.expectedRevisionId) throw conflict()
+    if (change.public) {
+      await requirePublishable(payload.tools, payload.storage)
+      if (digest(payload.html) !== payload.resourceDigest || Buffer.byteLength(payload.html) !== payload.htmlBytes) {
+        throw new McpAppError(422, "mcp_app_digest_mismatch", "The artifact revision failed its integrity check.")
+      }
     }
-    return db.transaction(async (tx) => {
+    if ((payload.public === true) === change.public) return publicSharingState(version.id, id, payload)
+    const next: McpAppCompiledRevision = { ...payload }
+    if (change.public) next.public = true
+    else delete next.public
+    const nextId = createDenTypeId("configObjectVersion")
+    const now = new Date(Math.max(Date.now(), version.createdAt.getTime() + 1))
+    const revision = {
+      id: nextId, configObjectId: id, organizationId, createdAt: now,
+      createdByOrgMembershipId: input.context.organizationContext.currentMember.id,
+      normalizedPayloadJson: next, rawSourceText: version.rawSourceText,
+    }
+    return commitArtifactRevision(drive, revision, async tx => {
       const [locked] = await tx.select({ id: ConfigObjectTable.id }).from(ConfigObjectTable).where(and(
         eq(ConfigObjectTable.organizationId, organizationId),
         eq(ConfigObjectTable.id, id),
@@ -505,33 +523,12 @@ export function changeMcpAppPublicSharing(input: {
       )).limit(1).for("update")
       if (!locked) return notFound()
       const latest = await latestRevision(organizationId, id, tx)
-      const payload = latest && compiledRevision(latest)
-      if (!latest || !payload) return notFound()
-      if (latest.id !== change.expectedRevisionId) {
-        throw new McpAppError(409, "mcp_app_revision_conflict", "This artifact has changed. Review the latest version before changing its public link.")
-      }
-      if (change.public) {
-        await requirePublishable(payload.tools, payload.storage)
-        if (digest(payload.html) !== payload.resourceDigest || Buffer.byteLength(payload.html) !== payload.htmlBytes) {
-          throw new McpAppError(422, "mcp_app_digest_mismatch", "The artifact revision failed its integrity check.")
-        }
-      }
-      if ((payload.public === true) === change.public) return publicSharingState(latest.id, id, payload)
-      const next: McpAppCompiledRevision = { ...payload }
-      if (change.public) next.public = true
-      else delete next.public
-      const nextId = createDenTypeId("configObjectVersion")
-      const now = new Date(Math.max(Date.now(), latest.createdAt.getTime() + 1))
+      if (!latest || !compiledRevision(latest)) return notFound()
+      if (latest.id !== version.id) throw conflict()
       await tx.insert(ConfigObjectVersionTable).values({
-        id: nextId,
-        configObjectId: id,
-        organizationId,
-        createdAt: now,
-        createdByOrgMembershipId: input.context.organizationContext.currentMember.id,
+        ...revision,
         createdVia: "cloud",
         isDeletedVersion: false,
-        normalizedPayloadJson: next,
-        rawSourceText: latest.rawSourceText,
         schemaVersion: MCP_APP_CONFIG_SCHEMA_VERSION,
         connectorSyncEventId: null,
         sourceRevisionRef: null,
@@ -542,7 +539,7 @@ export function changeMcpAppPublicSharing(input: {
       ))
       return publicSharingState(nextId, id, next)
     })
-  })
+  }).catch(appError)
 }
 
 export async function readMcpApp(input: { context: PluginArchActorContext; appId: string }): Promise<ReadMcpAppOutput> {
@@ -570,7 +567,9 @@ async function accessibleAppPlugin(input: McpAppAccessInput & { appId: string })
 
 async function latestAuthoredApps(organizationId: DenTypeId<"organization">, ids: DenTypeId<"configObject">[]) {
   if (ids.length === 0) return []
-  const rows = await db.select({ id: ConfigObjectTable.id, title: ConfigObjectTable.title, description: ConfigObjectTable.description })
+  const rows = await db.select({
+    id: ConfigObjectTable.id, title: ConfigObjectTable.title, description: ConfigObjectTable.description, updatedAt: ConfigObjectTable.updatedAt,
+  })
     .from(ConfigObjectTable).where(and(
       eq(ConfigObjectTable.organizationId, organizationId),
       inArray(ConfigObjectTable.id, ids),
@@ -581,6 +580,7 @@ async function latestAuthoredApps(organizationId: DenTypeId<"organization">, ids
   const versions = rows.length === 0 ? [] : await db.select({
     id: ConfigObjectVersionTable.id,
     configObjectId: ConfigObjectVersionTable.configObjectId,
+    createdAt: ConfigObjectVersionTable.createdAt,
     schemaVersion: ConfigObjectVersionTable.schemaVersion,
     isDeletedVersion: ConfigObjectVersionTable.isDeletedVersion,
   }).from(ConfigObjectVersionTable).where(and(
@@ -589,6 +589,14 @@ async function latestAuthoredApps(organizationId: DenTypeId<"organization">, ids
   )).orderBy(desc(ConfigObjectVersionTable.createdAt), desc(ConfigObjectVersionTable.id))
   const latest = new Map<string, (typeof versions)[number]>()
   for (const version of versions) if (!latest.has(version.configObjectId)) latest.set(version.configObjectId, version)
+  const candidates = rows.filter(row => {
+    const version = latest.get(row.id)
+    return !version || !version.isDeletedVersion && (version.schemaVersion !== MCP_APP_CONFIG_SCHEMA_VERSION || version.createdAt < row.updatedAt)
+  })
+  for (const [id, revision] of await recoverDriveCatalog(organizationId, candidates.map(row => row.id))) {
+    if (revision) latest.set(id, revision)
+    else latest.delete(id)
+  }
   return rows.flatMap((row) => {
     const version = latest.get(row.id)
     if (!version || version.isDeletedVersion || version.schemaVersion !== MCP_APP_CONFIG_SCHEMA_VERSION) return []
@@ -692,9 +700,14 @@ async function accessibleRevisionUncached(input: McpAppAccessInput & { appId: st
   ])
   if (!pluginId) return notFound()
   if (!active) return notFound()
+  const drive = await loadDriveArtifact({ organizationId, appId: id }).catch(appError)
+  if (drive) {
+    const content: RevisionContent = { payload: drive.manifest.app, bytes: drive.source.sizeBytes, intact: true }
+    return { id, pluginId, organizationId, currentRevisionId: drive.version.id, content, drive }
+  }
   const content = head && await revisionContent(organizationId, id, head)
   if (!head || !content) return notFound()
-  return { id, pluginId, organizationId, currentRevisionId: head.id, content }
+  return { id, pluginId, organizationId, currentRevisionId: head.id, content, drive }
 }
 
 const requestRevisions = new WeakMap<object, Map<string, ReturnType<typeof accessibleRevisionUncached>>>()
@@ -730,7 +743,7 @@ export async function mcpAppShareLink(input: McpAppAccessInput & { appId: string
 
 export async function loadMcpAppResource(input: McpAppAccessInput & { appId: string; revisionId: string }): Promise<McpAppResource> {
   const versionId = revisionId(input.revisionId)
-  const { id, pluginId, organizationId, currentRevisionId, content: current } = await accessibleRevision(input)
+  const { id, pluginId, organizationId, currentRevisionId, content: current, drive } = await accessibleRevision(input)
   let content: RevisionContent | null = current
   if (currentRevisionId !== versionId) {
     const [head] = await db.select(revisionHeadColumns).from(ConfigObjectVersionTable).where(and(
@@ -745,6 +758,11 @@ export async function loadMcpAppResource(input: McpAppAccessInput & { appId: str
   content.intact ??= digest(payload.html) === payload.resourceDigest && Buffer.byteLength(payload.html) === payload.htmlBytes
   if (!content.intact) {
     throw new McpAppError(422, "mcp_app_digest_mismatch", "The artifact revision failed its integrity check.")
+  }
+  if (drive && current.payload.storage && currentRevisionId === versionId) {
+    const ref = { organizationId, appId: id }
+    const storage = await driveStorage(ref, getMcpAppStorageHosts(), versionId, drive)
+    await storage?.backend.query(ref, { sql: "SELECT 1" })
   }
   return {
     app: summarizeMcpAppRevision({ appId: id, revisionId: versionId, pluginId, payload }),
@@ -766,7 +784,10 @@ async function appIdForPublicPath(appIdOrName: string): Promise<DenTypeId<"confi
 }
 
 export function loadPublicMcpApp(input: { appIdOrName: string }): Promise<McpAppResource | null> {
-  return withPrimaryReads(() => loadPublicMcpAppOnPrimary(input))
+  return withPrimaryReads(() => loadPublicMcpAppOnPrimary(input)).catch(error => {
+    if (error instanceof DriveError) return null
+    throw error
+  })
 }
 
 async function loadPublicMcpAppOnPrimary(input: { appIdOrName: string }): Promise<McpAppResource | null> {
@@ -780,8 +801,10 @@ async function loadPublicMcpAppOnPrimary(input: { appIdOrName: string }): Promis
     isNull(ConfigObjectTable.deletedAt),
   )).limit(1)
   if (!app) return null
-  const head = await latestRevisionHead(app.organizationId, id)
-  const content = head ? await revisionContent(app.organizationId, id, head) : null
+  const drive = await loadDriveArtifact({ organizationId: app.organizationId, appId: id })
+  const head = drive?.version ?? await latestRevisionHead(app.organizationId, id)
+  const content: RevisionContent | null = drive ? { payload: drive.manifest.app, bytes: drive.source.sizeBytes, intact: true }
+    : head ? await revisionContent(app.organizationId, id, head) : null
   if (!head || !content) return null
   const { payload } = content
   if (payload.public !== true || payload.tools.length > 0 || payload.storage) return null

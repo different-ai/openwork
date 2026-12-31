@@ -1,7 +1,7 @@
 import { Link } from "react-router";
 import { Button, buttonVariants } from "@/components/ui/button";
 import type { DispatchAction } from "@/components/chat/message-list-provider";
-import { TaskRecovery } from "@/components/chat/task-recovery";
+import { ProviderRecoveryActions, TaskRecovery, useProviderTest } from "@/components/chat/task-recovery";
 import { presentOpencodeSessionError, sessionErrorAction, sessionErrorRemediationFirst, type OpencodeSessionErrorPresentation } from "../sync/session-error";
 
 export type SessionErrorCardError = {
@@ -22,13 +22,14 @@ export function SessionErrorCard({ error, developerMode, onDismiss, onRetry, ret
   dispatchAction?: (action: DispatchAction) => void;
 }) {
   const presentation = error.presentation ?? presentOpencodeSessionError(error.message);
+  const test = useProviderTest(error.kind === "model-not-found" ? "model-unavailable" : presentation.kind);
   const action = sessionErrorAction(presentation);
   const changeModel = onOpenModelPicker ? () => { onOpenModelPicker(); if (!onRetry) onDismiss(); } : undefined;
   const onAction = action?.target === "model" ? changeModel
     : action && dispatchAction ? () => dispatchAction(action.request) : undefined;
   const remediationFirst = error.kind === "model-not-found" || sessionErrorRemediationFirst(presentation.kind);
   const providerBudget = presentation.kind === "provider-budget-exceeded";
-  const remedy = error.kind === "model-not-found" && changeModel ? <>
+  const remedy = test ? <ProviderRecoveryActions test={test} change={changeModel} /> : error.kind === "model-not-found" && changeModel ? <>
     {onChangeModel && error.suggestions?.map((suggestion) => <Button key={`${suggestion.providerID}/${suggestion.modelID}`} variant="ghost" size="xs"
       onClick={() => { onChangeModel(suggestion); if (!onRetry) onDismiss(); }}>Use {suggestion.providerID}/{suggestion.modelID}</Button>)}
     <Button variant="ghost" size="xs" onClick={changeModel}>Change model</Button>
@@ -37,7 +38,7 @@ export function SessionErrorCard({ error, developerMode, onDismiss, onRetry, ret
   return (
     <TaskRecovery testId="session-error-card" title={presentation.title}
       description={presentation.description} technicalDetails={developerMode ? presentation.technicalDetails : null}
-      onRetry={providerBudget ? undefined : onRetry} retryLabel={retryLabel} retryTestId="session-error-resume"
+      onRetry={providerBudget || (test && retryLabel !== "Send anyway") ? undefined : onRetry} retryLabel={retryLabel} retryTestId="session-error-resume"
       beforeRetry={remediationFirst ? <>
         {providerBudget ? <Link to="/settings/usage" className={buttonVariants({ variant: "ghost", size: "xs" })}>See usage</Link> : null}
         {remedy}

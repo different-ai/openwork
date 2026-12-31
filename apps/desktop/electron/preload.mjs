@@ -206,8 +206,29 @@ function openDesktopFetchStream(url, init, notify) {
   return { pull: () => { if (!closed) port1.postMessage("pull"); }, cancel };
 }
 
+function pickApplicationAudio(notify) {
+  if (!navigator.userActivation.isActive || !document.hasFocus()) throw new Error("Choose an app from the main window.");
+  const { port1, port2 } = new MessageChannel();
+  let closed = false;
+  const cancel = () => { closed = true; port1.close(); };
+  port1.onmessage = ({ data }) => {
+    if (closed) return;
+    try {
+      notify(data);
+      if (data instanceof ArrayBuffer) port1.postMessage("next");
+      else if (data !== "ready") cancel();
+    } catch { cancel(); }
+  };
+  const disconnected = () => { if (!closed) { cancel(); notify("failed"); } };
+  port1.addEventListener("close", disconnected);
+  port1.onmessageerror = disconnected;
+  ipcRenderer.postMessage("openwork:media:application-audio", null, [port2]);
+  return cancel;
+}
+
 contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
-  ...(process.isMainFrame ? { openFetchStream: openDesktopFetchStream } : {}),
+  ...(process.isMainFrame && process.platform === "darwin" && ipcRenderer.sendSync("openwork:media:application-available") === true ? { pickApplicationAudio } : {}),
+  ...(process.isMainFrame ? { requestCamera: enable => ipcRenderer.invoke("openwork:media:camera", enable), openFetchStream: openDesktopFetchStream, floatingSurfaces: process.platform === "darwin" } : {}),
   invokeDesktop(command, ...args) {
     return ipcRenderer.invoke("openwork:desktop", command, ...args);
   },

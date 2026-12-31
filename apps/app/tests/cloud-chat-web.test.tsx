@@ -1,3 +1,4 @@
+import { setHostedWebRuntimeSource } from "../src/react-app/kernel/hosted-web-runtime"
 import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -17,7 +18,8 @@ import { clearPersistedRemoteThreads } from "../src/react-app/domains/session/re
 import { useComposerStateStore } from "../src/react-app/domains/session/surface/composer-state-store"
 import { t } from "../src/i18n"
 import { cloudSessionDraftScope } from "../src/react-app/domains/session/sync/draft-store"
-import { CloudChatWeb } from "../src/react-app/shell/cloud-chat-web"
+import { clearSignInReturnTarget, recordSignInReturnTarget } from "../src/app/lib/den-sign-in-return"
+import { CloudChatWeb, cloudChatWebLocation } from "../src/react-app/shell/cloud-chat-web"
 import { ShellConfigProvider } from "../src/react-app/shell/shell-config"
 
 const ownsDom = !GlobalRegistrator.isRegistered
@@ -68,6 +70,10 @@ async function settle(condition: () => boolean) {
   expect(condition()).toBe(true)
 }
 
+function ChatEntry() {
+  return useLocation().pathname === "/cloud-chats" ? <CloudChatWeb /> : null
+}
+
 function fixture() {
   const settings = { ...den.readDenSettings(), authToken: "test", activeOrgId: identity.organizationId }
   const client = den.createDenClient({ baseUrl: "http://localhost", token: "test" })
@@ -112,7 +118,7 @@ function fixture() {
           <DenAuthContext.Provider value={{ verifiedIdentity: account, user: null, status: "signed_in", isSignedIn: true, error: null, refresh: async () => {} }}>
             <PlatformProvider value={createDefaultPlatform()}>
               <MemoryRouter key={routerKey} initialEntries={[path]}>
-                <DesktopConfigProvider><LocalProvider><ShellConfigProvider><TooltipProvider><CloudChatWeb /></TooltipProvider></ShellConfigProvider></LocalProvider></DesktopConfigProvider>
+                <DesktopConfigProvider><LocalProvider><ShellConfigProvider><TooltipProvider><ChatEntry /></TooltipProvider></ShellConfigProvider></LocalProvider></DesktopConfigProvider>
                 <TestLocation />
               </MemoryRouter>
             </PlatformProvider>
@@ -364,6 +370,103 @@ test("reopening a verified Cloud chat shows its transcript while refreshing and 
     expect(view.main()?.textContent).toContain("Opening chat")
     expect(surface()).toBeNull()
     expect(view.main()?.textContent).not.toContain(updatedText)
+  } finally {
+    await view.cleanup()
+  }
+})
+
+function hostedFixture() {
+  const view = fixture()
+  window.__OPENWORK_GATEWAY__ = { version: 1 }
+  setHostedWebRuntimeSource({ read: () => "cloud", subscribe: () => () => undefined })
+  spyOn(view.client, "getOrgFeatures").mockResolvedValue({ cloudChats: true, chatAndProjects: true })
+  return view
+}
+
+afterEach(() => {
+  setHostedWebRuntimeSource(null)
+  Reflect.deleteProperty(window, "__OPENWORK_GATEWAY__")
+  clearSignInReturnTarget()
+})
+
+test.each([
+  ["/cloud-chats", "/workspace/cloud%3Aorg_web_chat/session"],
+  [chatPath, `/workspace/cloud%3Aorg_web_chat/session/${sessionId}`],
+])("hosted Projects opens %s in the shared sidebar", async (path, target) => {
+  const view = hostedFixture()
+  try {
+    await view.mount(path)
+    await settle(() => view.location() === target)
+    expect(view.action).not.toHaveBeenCalled()
+  } finally {
+    await view.cleanup()
+  }
+})
+
+test("a sign-in return carries the chat and drops the grant from the shared route", async () => {
+  const view = hostedFixture()
+  try {
+    recordSignInReturnTarget({ path: chatPath })
+    const entry = cloudChatWebLocation({ pathname: "/signin", search: "?grant=test" })
+    expect(entry).toEqual({ pathname: "/cloud-chats", search: `?chat=${sessionId}&grant=test` })
+    await view.mount(`${entry?.pathname}${entry?.search}`)
+    await settle(() => view.location() === `/workspace/cloud%3Aorg_web_chat/session/${sessionId}`)
+  } finally {
+    await view.cleanup()
+  }
+})
+
+test("Projects respects assigned Web access before opening the shared route", async () => {
+  const view = hostedFixture()
+  try {
+    const access = spyOn(view.client, "getOpenWorkWebAccess").mockResolvedValue({ hasAccess: true, memberHasAccess: false, accessSource: "complimentary" })
+    await view.mount(chatPath)
+    await settle(() => access.mock.calls.length > 0 && Boolean(view.host.querySelector("button")))
+    expect(view.location()).toBe(chatPath)
+    expect(view.action).not.toHaveBeenCalled()
+  } finally {
+    await view.cleanup()
+  }
+})
+
+test("with Projects enabled, a task stays in its task view and New session opens the shared sidebar", async () => {
+  const view = hostedFixture()
+  try {
+    view.listSessions.mockResolvedValue(memberSessions)
+    view.action.mockResolvedValue(taskTranscript)
+    await view.mount(taskPath)
+    await settle(() => Boolean(view.main()?.textContent?.includes(taskText)))
+    expect(view.location()).toBe(taskPath)
+    await view.click("New session")
+    await settle(() => view.location() === "/workspace/cloud%3Aorg_web_chat/session")
+    await view.back()
+    await settle(() => view.location() === taskPath)
+  } finally {
+    await view.cleanup()
+  }
+})
+
+test("a hosted link waits for the Cloud decision before opening the shared route", async () => {
+  const view = hostedFixture()
+  let runtime: "pending" | "cloud" = "pending"
+  const listeners = new Set<() => void>()
+  setHostedWebRuntimeSource({
+    read: () => runtime,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  })
+  try {
+    await view.mount(chatPath)
+    await settle(() => listeners.size > 0)
+    expect(view.location()).toBe(chatPath)
+    expect(view.action).not.toHaveBeenCalled()
+    await act(async () => {
+      runtime = "cloud"
+      listeners.forEach(listener => listener())
+    })
+    await settle(() => view.location() === `/workspace/cloud%3Aorg_web_chat/session/${sessionId}`)
   } finally {
     await view.cleanup()
   }

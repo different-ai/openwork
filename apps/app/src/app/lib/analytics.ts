@@ -31,6 +31,7 @@ type QueuedEvent = {
 const legacyQueue: QueuedEvent[] = [];
 let consentEpoch = 0;
 let failedTurns = new WeakMap<object, string>();
+const pendingRetries = new Map<string, { previous_turn_id: string; recovery_action: "draft" | "resume" }>();
 let initialized = false;
 let launch: ReturnType<typeof recordAnalyticsLaunch> | undefined;
 let sessionId: string | undefined;
@@ -79,6 +80,7 @@ export function syncAnalyticsPreference(enabled = isAnalyticsEnabled()) {
   if (!send) {
     consentEpoch += 1;
     failedTurns = new WeakMap();
+    pendingRetries.clear();
     legacyQueue.length = 0;
     if (!enabled || !telemetryAllowedForInstall()) clearFirstTaskFunnel();
   }
@@ -376,6 +378,11 @@ export function rememberFailedTurn(source: object, turnId: string) {
 export function captureTaskRetry(source: object, turnId: string, kind: "draft" | "resume") {
   const previous = failedTurns.get(source);
   if (!previous || previous === turnId || !isAnalyticsEnabled()) return;
+  if (pendingRetries.size >= 256) {
+    const oldest = pendingRetries.keys().next();
+    if (!oldest.done) pendingRetries.delete(oldest.value);
+  }
+  pendingRetries.set(turnId, { previous_turn_id: previous, recovery_action: kind });
   captureTaskTurnEvent("task_turn_retry", { turn_id: turnId, previous_turn_id: previous, retry_kind: kind });
 }
 
@@ -387,8 +394,18 @@ export function captureTaskTurnEvent(event: string, properties: AnalyticsPropert
     attempt.turns.add(turn);
   }
   const correlated = eligible && attempt.turns.has(turn);
-  if (attempt && typeof turn === "string" && (event === "task_send_failed" || event.startsWith("task_run_"))) {
-    attempt.turns.delete(turn);
+  if (typeof turn === "string" && (event === "task_send_failed" || event.startsWith("task_run_"))) {
+    attempt?.turns.delete(turn);
+    const retry = pendingRetries.get(turn);
+    pendingRetries.delete(turn);
+    if (retry && isAnalyticsEnabled()) {
+      const textMs = properties.time_to_own_text_ms;
+      const recovery_outcome = event === "task_run_completed"
+        ? typeof textMs !== "number" ? "no_matching_text" : textMs <= 300_000 ? "answered" : "answered_late"
+        : event === "task_send_failed" || event === "task_run_errored" ? "failed_again"
+        : event === "task_run_abandoned" ? "abandoned" : "stopped";
+      properties = { ...properties, ...retry, recovery_outcome };
+    }
   }
   captureAnalyticsEvent(event, correlated ? { ...properties, attempt_id: attempt.id } : properties);
   if (event === "task_message_sent" && properties.origin === "composer" && typeof turn === "string" && isAnalyticsEnabled()) {

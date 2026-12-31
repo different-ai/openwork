@@ -10,6 +10,7 @@ import { glyph, SourceButton, SourceContext, SourceProblem, type SourceUI } from
 import { loadReviewedClient } from "@/react-app/kernel/modules/activation";
 import { InstalledBehavior, InstalledBehaviors } from "@/react-app/kernel/modules/installed-behavior";
 import { useLocalUiData } from "@/react-app/kernel/modules/local-ui-data";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { useInstalledExtensions } from "@/react-app/kernel/modules/use-installed-extensions";
 import { compositionStore, recordingStore } from "@/react-app/kernel/modules/composition-store";
 import { CompositionReview, type Draft } from "@/react-app/kernel/modules/composition-review";
@@ -19,6 +20,7 @@ import { moduleInstance, useModules } from "@/react-app/kernel/modules/runtime";
 import { inspectionBranch } from "@/react-app/kernel/modules/inspection";
 import { inspectPresentation } from "@/react-app/kernel/modules/presentation";
 import { availableServices, bindServices } from "@/react-app/kernel/modules/services";
+import { extensionSurfaceHost } from "@/react-app/infra/extension-surface";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,7 +30,7 @@ import { organizationModuleRoute, workspaceSessionRoute } from "../workspace-rou
 import { useControlActions, type OpenworkControlAction } from "./control-provider";
 import { useModuleUiControlSurface } from "./use-ui-control-mailbox";
 
-const primitives = { Button: SourceButton, Badge };
+const primitives = { Button: SourceButton, Badge, openSurface: extensionSurfaceHost() };
 const observedElements = new Set<unknown>([Button, Input, Textarea]);
 const inspectArgs = z.strictObject({ path: z.string().trim().min(1).max(256).optional() }).optional();
 const change = z.strictObject({
@@ -231,6 +233,7 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
       return {
         ...resolved.report.state, services: { [source]: resolved.report.state.services?.[source] ?? [] }, Button: SourceButton,
         ...access(source),
+        ...(lifetime && { hold: () => lifetime.hold(source) }),
         close: () => { if (current() && (!lifetime || lifetime.active(source))) navigate(backToChat); },
         reportRecording: live => {
           if (!current()) return;
@@ -329,7 +332,10 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
     <SourceProblem.Provider value={problem}>
       <InstalledBehavior.Provider value={persistent}>
         <InstalledBehaviors.Provider value={behaviors}>
-          <PublicParts environment={environment} plan={resolved?.parts} recording={recording}>{children}</PublicParts>
+          <PublicParts environment={environment} plan={resolved?.parts} recording={recording}>
+            {children}
+            {ui && <PublicPart key={ui.instance} path="app.session" value={{}}>{null}</PublicPart>}
+          </PublicParts>
         </InstalledBehaviors.Provider>
       </InstalledBehavior.Provider>
     </SourceProblem.Provider>

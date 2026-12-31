@@ -23,6 +23,7 @@ export function cloudWorkspaceConnection(settings: DenSettings): CloudWorkspaceC
       displayName: "Cloud",
       displayNameResolved: "Cloud",
       path: "",
+      chatHome: true,
       preset: "starter",
       workspaceType: "local",
     },

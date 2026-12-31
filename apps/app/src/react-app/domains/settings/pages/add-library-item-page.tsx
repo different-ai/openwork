@@ -44,6 +44,8 @@ export const librarySecretFieldClass = [
 ].join(" ");
 
 export type AddLibraryItemPageProps = {
+  dialog?: boolean;
+  onBack?: () => void;
   kind: LibraryAuthorableKind;
   busy?: boolean;
   cloud?: boolean;
@@ -73,7 +75,7 @@ function titleForKind(kind: LibraryAuthorableKind) {
 
 type McpCheckState =
   | { status: "checking" }
-  | { status: "done"; checks: McpServerCheck[]; discovery: DenMcpDiscovery }
+  | { status: "done"; checks: McpServerCheck[]; discovery: DenMcpDiscovery; settled: boolean }
   | { status: "unavailable" };
 
 const mcpCheckWords = () => ({
@@ -310,7 +312,7 @@ export function AddLibraryItemPage(props: AddLibraryItemPageProps) {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [mcpCheck, setMcpCheck] = useState<McpCheckState | null>(null);
-  const [checksSettled, setChecksSettled] = useState(false);
+  const checksSettled = mcpCheck?.status === "unavailable" || (mcpCheck?.status === "done" && mcpCheck.settled);
   const configureConnections = props.cloud === true && props.canConfigureMcpConnections === true;
   const personalConnection = kind === "mcp" && props.cloud === true && !configureConnections && props.addsPersonalConnection === true;
   const presets = props.connectorPresets ?? [];
@@ -330,7 +332,6 @@ export function AddLibraryItemPage(props: AddLibraryItemPageProps) {
     setError(null);
     setSubmitting(false);
     setMcpCheck(null);
-    setChecksSettled(false);
   }, [kind]);
 
   useEffect(() => {
@@ -364,6 +365,10 @@ export function AddLibraryItemPage(props: AddLibraryItemPageProps) {
     if (kind === "mcp") {
       if (!instructions.trim()) {
         setError(t("extensions.add_mcp_url_required"));
+        return;
+      }
+      if (!URL.canParse(instructions.trim()) || !/^https:\/\//i.test(instructions.trim())) {
+        setError(t("extensions.add_mcp_url_invalid"));
         return;
       }
       if (needsApiKey) {
@@ -405,15 +410,21 @@ export function AddLibraryItemPage(props: AddLibraryItemPageProps) {
   };
 
   const runMcpCheck = async (check: (url: string) => Promise<DenMcpDiscovery>, url: string) => {
-    setChecksSettled(false);
-    setMcpCheck({ status: "checking" });
+    const request: McpCheckState = { status: "checking" };
+    setMcpCheck(request);
     try {
       const discovery = await check(url);
-      setMcpCheck({ status: "done", discovery, checks: mcpServerChecks(discovery, mcpCheckWords()) });
+      const checks = mcpServerChecks(discovery, mcpCheckWords());
+      setMcpCheck(current => current === request ? { status: "done", discovery, checks, settled: false } : current);
     } catch {
-      setMcpCheck({ status: "unavailable" });
-      setChecksSettled(true);
+      setMcpCheck(current => current === request ? { status: "unavailable" } : current);
     }
+  };
+
+  const editAddress = () => {
+    pendingApiKey.current = "";
+    setMcpCheck(null);
+    setError(null);
   };
 
   const create = async (withConnection: LibraryMcpConnectionForm) => {
@@ -479,17 +490,19 @@ export function AddLibraryItemPage(props: AddLibraryItemPageProps) {
           : t("extensions.mcp_check_done", { name: serverName });
     return (
       <LibraryPage
+        dialog={props.dialog}
         title={titleForKind(kind)}
         crumbs={props.crumbs ?? [{ label: titleForKind(kind) }]}
         testId="library-create-page"
         backDisabled={busy}
-        onBack={handleClose}
+        onDismiss={handleClose}
+        onBack={editAddress}
         footerNote={t("extensions.add_page_just_me_note")}
         actions={(
           <>
             <PublicPart path="library.create.check.edit" value={{ label: t("extensions.mcp_check_edit"), disabled: busy }}>
               {({ label }) => (
-                <Button type="button" variant="outline" disabled={busy} onClick={() => { pendingApiKey.current = ""; setMcpCheck(null); setChecksSettled(false); }}>
+                <Button type="button" variant="outline" disabled={busy} onClick={editAddress}>
                   {label}
                 </Button>
               )}
@@ -518,7 +531,9 @@ export function AddLibraryItemPage(props: AddLibraryItemPageProps) {
           </div>
         </PublicPart>
         {mcpCheck.status === "unavailable" ? null : (
-          <McpServerCheckList checks={checks} onSettled={() => setChecksSettled(true)} />
+          <McpServerCheckList checks={checks} onSettled={() => setMcpCheck(current =>
+            current === mcpCheck && current.status === "done" ? { ...current, settled: true } : current
+          )} />
         )}
         {error ? (
           <div role="alert" className="rounded-2xl border border-red-6 bg-red-2 px-4 py-3 text-sm text-red-11">
@@ -531,11 +546,13 @@ export function AddLibraryItemPage(props: AddLibraryItemPageProps) {
 
   return (
     <LibraryPage
+      dialog={props.dialog}
       title={titleForKind(kind)}
       crumbs={props.crumbs ?? [{ label: titleForKind(kind) }]}
       testId="library-create-page"
       backDisabled={busy}
-      onBack={handleClose}
+      onDismiss={handleClose}
+      onBack={props.onBack ?? handleClose}
       footerNote={t("extensions.add_page_just_me_note")}
       actions={(
         <>

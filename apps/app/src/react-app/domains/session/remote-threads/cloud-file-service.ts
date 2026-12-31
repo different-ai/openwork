@@ -1,5 +1,6 @@
 import { useMemo } from "react"
-import { CLOUD_CHAT_MANAGED_COMPUTER_ID, cloudChatSandboxIdSchema } from "@openwork/types/den/remote-sessions"
+import { CLOUD_CHAT_MANAGED_COMPUTER_ID, cloudChatSandboxIdSchema, isWebChatComputer } from "@openwork/types/den/remote-sessions"
+import { arrayBufferToBase64 } from "@/app/lib/openwork-server"
 import { DenApiError, type DenClient } from "@/app/lib/den"
 import type { ArtifactFileService } from "../artifacts/artifact-file-service"
 import { isTextContent } from "../artifacts/artifact-panel"
@@ -7,8 +8,9 @@ import { classifyOpenTarget } from "../artifacts/open-target"
 import { useCloudChatComputerSelection } from "./cloud-chat-computer-picker"
 
 export type CloudFileSource = {
-  target: { client: Pick<DenClient, "readCloudChatFile" | "readCloudChatFileBytes">; org: string; sessionId: string } | null
+  target: { client: Pick<DenClient, "readCloudChatFile" | "readCloudChatFileBytes"> & Partial<Pick<DenClient, "cloudWorkspaceFile">>; org: string; sessionId: string } | null
   binding: { data?: Selected | null }
+  workspaceRevision?: string | null
   refreshBinding?: () => Promise<{ data?: Selected | null }>
 }
 
@@ -40,13 +42,19 @@ function explain(error: unknown): never {
 }
 
 export function useCloudFileService(sessionId: string | null, organizationId: string) {
-  const { target, binding, refreshBinding } = useCloudChatComputerSelection(sessionId, organizationId)
-  const computerId = binding.data?.computerId ?? null
-  const revision = binding.data?.revision ?? null
-  return useMemo(() => target ? cloudFileService({ target, binding: { data: { computerId, revision } }, refreshBinding }) : null, [target, computerId, revision, refreshBinding])
+  return useSelectedComputerFiles(useCloudChatComputerSelection(sessionId, organizationId))
 }
 
-export function cloudFileService({ target, binding, refreshBinding }: CloudFileSource): ArtifactFileService {
+export function useSelectedComputerFiles({ target, binding, workspaceRevision, refreshBinding }: CloudFileSource) {
+  const { client, org, sessionId } = target ?? {}
+  const computerId = binding.data?.computerId ?? null
+  const revision = binding.data?.revision ?? null
+  return useMemo(() => client && org && sessionId ? cloudFileService({
+    target: { client, org, sessionId }, binding: { data: { computerId, revision } }, workspaceRevision, refreshBinding,
+  }) : null, [client, org, sessionId, computerId, revision, workspaceRevision, refreshBinding])
+}
+
+export function cloudFileService({ target, binding, workspaceRevision, refreshBinding }: CloudFileSource): ArtifactFileService {
   const revision = binding.data?.computerId ? binding.data.revision : null
   const filename = (path: string) => path.split(/[/\\]/).pop() ?? null
   const selected = async () => {
@@ -62,11 +70,44 @@ export function cloudFileService({ target, binding, refreshBinding }: CloudFileS
     const file = await client.readCloudChatFile(org, sessionId, { path, revision }).catch(explain)
     return { path: file.path, content: file.content, data: new TextEncoder().encode(file.content) }
   }
+  const workspace = target?.client.cloudWorkspaceFile
+  const editable = workspace && target && revision && workspaceRevision === revision && isWebChatComputer(binding.data?.computerId)
+  async function read(path: string) {
+    if (!workspace || !target || !revision) throw new Error(noComputer)
+    const result = await workspace(target.org, target.sessionId, { action: "read", revision, path }).catch(explain)
+    if (result.action !== "read") throw new Error(unreadable)
+    const data = Uint8Array.from(atob(result.dataBase64), char => char.charCodeAt(0))
+    return { data, updatedAt: result.updatedAt }
+  }
+  async function save(path: string, data: ArrayBuffer, baseUpdatedAt?: number | null, scope?: string) {
+    if (scope === "conversation") throw new Error(viewOnly)
+    if (!editable) throw new Error(viewOnly)
+    if (baseUpdatedAt == null) throw new Error("Reopen this file before saving changes.")
+    if (data.byteLength > 5_000_000) throw new Error("This file is too large to save.")
+    const result = await workspace(target.org, target.sessionId, { action: "save", revision, path, baseUpdatedAt,
+      dataBase64: arrayBufferToBase64(data) }).catch(explain)
+    if (result.action !== "save") throw new Error("Couldn’t confirm the saved file.")
+    return result
+  }
   return {
     revision,
+    ...(editable ? {
+      editable: true,
+      listWorkspaceFiles: async () => {
+        const result = await workspace(target.org, target.sessionId, { action: "list", revision }).catch(explain)
+        if (result.action !== "list") throw new Error(unreadable)
+        return result
+      },
+    } : {}),
     retry: false,
     plainErrors: true,
     readWorkspaceFile: async (_workspaceId, path) => {
+      if (editable) {
+        const { data, updatedAt } = await read(path)
+        const content = decoded(data.buffer)
+        if (content === null || content.includes("\0")) throw new Error(notText)
+        return { path, content, bytes: data.byteLength, updatedAt }
+      }
       const chat = await selected()
       if (!chat.sandbox) {
         const file = await text(chat, path)
@@ -79,12 +120,16 @@ export function cloudFileService({ target, binding, refreshBinding }: CloudFileS
       return { path, content, bytes: data.byteLength, updatedAt: Date.now() }
     },
     downloadWorkspaceFile: async (_workspaceId, path) => {
+      if (editable) {
+        const { data, updatedAt } = await read(path)
+        return { data: data.buffer, contentType: "application/octet-stream", filename: filename(path), updatedAt }
+      }
       const chat = await selected()
       if (chat.sandbox || chat.desktop) return { ...await bytes(chat, path), filename: filename(path) }
       const file = await text(chat, path)
       return { data: file.data.buffer, contentType: "text/plain;charset=utf-8", filename: filename(file.path) }
     },
-    writeWorkspaceFile: async () => { throw new Error(viewOnly) },
-    writeWorkspaceBinaryFile: async () => { throw new Error(viewOnly) },
+    writeWorkspaceFile: async (_id, input) => save(input.path, new TextEncoder().encode(input.content).buffer, input.baseUpdatedAt, input.fileScope),
+    writeWorkspaceBinaryFile: async (_id, input) => save(input.path, input.data, input.baseUpdatedAt, input.fileScope),
   }
 }

@@ -87,7 +87,9 @@ mac:
   signIgnore:
     - "/@superradcompany/microsandbox-darwin-arm64/bin/msb$"
   extendInfo:
+    NSCameraUsageDescription: OpenWork shares live video with a connected app when you allow camera access.
     NSMicrophoneUsageDescription: OpenWork uses the microphone when you allow a page to access audio input.
+    NSAudioCaptureUsageDescription: OpenWork shares audio from the application you select with the extension you approve.
     NSAppleEventsUsageDescription: OpenWork controls this app with a script when you approve a computer use task.
     NSSpeechRecognitionUsageDescription: OpenWork turns your speech into text on this Mac when you dictate a message.
     NSBluetoothAlwaysUsageDescription: OpenWork uses Bluetooth to check that your phone is nearby when you sign in to a site, or save a passkey, with your phone.

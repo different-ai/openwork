@@ -1,4 +1,4 @@
-const DEFAULT_START_MS = 60_000;
+export const DEFAULT_START_MS = 60_000;
 const MAX_CONFIGURED_START_MS = 300_000;
 
 export function engineSpawnTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {

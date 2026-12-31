@@ -68,8 +68,10 @@ export function kindLabel(taxonomy: ExtensionTaxonomy) {
 }
 
 export function LibrarySharePage(props: {
+  dialog?: boolean;
   name: string;
   description: string | null;
+  instructions?: string;
   taxonomy: ExtensionTaxonomy;
   icon: ReactNode;
   directory: DenLibraryOrgDirectory | null;
@@ -109,6 +111,7 @@ export function LibrarySharePage(props: {
 
   return (
     <LibraryPage
+      dialog={props.dialog}
       title={props.name}
       subtitle={[kindLabel(props.taxonomy), props.description?.trim()].filter(Boolean).join(" · ")}
       icon={props.icon}
@@ -143,6 +146,12 @@ export function LibrarySharePage(props: {
         </>
       )}
     >
+      {props.instructions && <PublicPart path="library.share.preview" value={{}}>
+        <details className="mb-4 rounded-lg border border-border p-3 text-sm">
+          <summary className="cursor-pointer">Review instructions</summary>
+          <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-xs">{props.instructions}</pre>
+        </details>
+      </PublicPart>}
       <section aria-labelledby="library-share-who" className="flex flex-col">
         <PublicPart path="library.share.heading" value={{ label: t("extensions.share_who_can_use") }}>
           {({ label }) => (
@@ -187,7 +196,7 @@ export function LibrarySharePage(props: {
           <Info size={15} className="mt-0.5 shrink-0" />
           <span>
             {whatTheyGet(props.taxonomy)}
-            {shared && directory ? ` ${t("extensions.share_people_count", { count: String(libraryAudiencePeopleCount(audience, directory)) })}` : ""}
+            {shared && directory && libraryAudiencePeopleCount(audience, directory) > 1 ? ` ${t("extensions.share_people_count", { count: String(libraryAudiencePeopleCount(audience, directory)) })}` : ""}
           </span>
         </p>
       </PublicPart>
