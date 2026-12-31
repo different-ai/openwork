@@ -75,6 +75,8 @@ export type Parts = {
   "library.edit.save": { shared: boolean; disabled: boolean }
 
   /** @preserve */
+  "library.share.preview": {}
+  /** @preserve */
   "library.share.heading": { label: string }
   /** @preserve */
   "library.share.everyone": { selected: boolean; disabled: boolean }

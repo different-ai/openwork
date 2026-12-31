@@ -5,11 +5,9 @@ type Scope = "device" | "organization"
 export type Parts = {
   "settings.providers.heading": { label: string }
   /** @preserve */
+  "settings.providers.cloud.disclosure": { modelCount: number }
+  /** @preserve */
   "settings.providers.connect": { label: string; disabled: boolean; locked: boolean }
-  /** @preserve */
-  "settings.providers.scope": { scope: Scope }
-  /** @preserve */
-  "settings.providers.scope.choice": { scope: Scope; label: string }
   /** @preserve */
   "settings.providers.section": { scope: Scope; audience: boolean }
   "settings.providers.section.heading": { scope: Scope; audience: boolean }

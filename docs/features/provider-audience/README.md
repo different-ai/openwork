@@ -1,6 +1,8 @@
 # Choose who can use an AI provider
 
-On Cloud and self-hosted deployments, open Settings → AI Providers or choose Add a provider from the model picker in chat. Both open the same searchable list. Signed in, Personal and Organization are tabs, and settings opens the picker on the tab you were viewing. Signed out, only personal providers are listed, with a link to sign in and add one for your organization. Personal connections do not require an OpenWork account. Organization overrides apply only after sign-in.
+Settings → AI Providers shows personal and organization connections together. In Cloud chats on the web, expand an organization provider to see its available models.
+
+In a workspace, Add provider in Settings and Add a provider in the chat model picker open the same searchable list. Signed in, the picker has Personal and Organization tabs. Signed out, only personal providers are listed, with a link to sign in and add one for your organization. Personal connections do not require an OpenWork account. Organization overrides apply only after sign-in.
 
 ![Add provider from chat](chat.png)
 

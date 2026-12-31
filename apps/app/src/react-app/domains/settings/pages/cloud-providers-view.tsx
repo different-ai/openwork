@@ -322,7 +322,7 @@ export function CloudProvidersView({
 
   if (!isSignedIn) {
     if (audience) return <ProviderSection scope="organization" audience className="space-y-3" labelledBy="ai-providers-organization">
-      <ProviderHeading scope="organization" audience id="ai-providers-organization" className="text-base font-medium">Organization</ProviderHeading>
+      <ProviderHeading scope="organization" audience id="ai-providers-organization" className="text-base font-medium">My organization</ProviderHeading>
       <Button variant="outline" onClick={onOpenAccount}>Sign in to see your organization’s providers</Button>
     </ProviderSection>;
     const notice = (

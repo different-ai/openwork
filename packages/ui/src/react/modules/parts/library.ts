@@ -3,7 +3,7 @@ import type { Glyph } from "../contract"
 
 type Kind = "app" | "connection" | "mcp" | "skill" | "command" | "agent" | "plugin" | "model"
 type Category = "all" | Kind
-type Section = "mac" | "mine" | "openwork"
+type Section = "mac" | "mine" | "openwork" | "inventory"
 type Status = "hidden" | "blocked" | "attention" | "setup" | "ready"
 
 export type Parts = {
@@ -43,6 +43,10 @@ export type Parts = {
   "library.inventory.entry.badge": { kind: Kind; status: Status }
   /** @preserve */
   "library.inventory.entry.actions": { kind: Kind; status: Status; connecting: boolean }
+  /** @preserve */
+  "library.detail.options": { canCheck: boolean }
+  /** @preserve */
+  "library.inventory.entry.options": { canShare: boolean }
   /** @preserve */
   "library.inventory.entry.menu": { canEdit: boolean; canDuplicate: boolean; shared: boolean }
   "library.inventory.empty": { title: string; category: Category; searching: boolean; failed: boolean; unavailable: boolean }

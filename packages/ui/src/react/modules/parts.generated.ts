@@ -1565,6 +1565,7 @@ export type UI = {
       back?: PartChange<Parts["library.detail.back"], true>
       loading?: PartChange<Parts["library.detail.loading"], false>
       openInDen?: PartChange<Parts["library.detail.openInDen"], true>
+      options?: PartChange<Parts["library.detail.options"], true>
       unavailable?: PartChange<Parts["library.detail.unavailable"], false>
     }
     edit?: {
@@ -1590,6 +1591,7 @@ export type UI = {
         cancelSignIn?: PartChange<Parts["library.inventory.entry.cancelSignIn"], true>
         details?: PartChange<Parts["library.inventory.entry.details"], false>
         menu?: PartChange<Parts["library.inventory.entry.menu"], true> & {
+          copyLink?: PartChange<Parts["library.inventory.entry.menu.copyLink"], true>
           delete?: PartChange<Parts["library.inventory.entry.menu.delete"], true>
           duplicate?: PartChange<Parts["library.inventory.entry.menu.duplicate"], true>
           edit?: PartChange<Parts["library.inventory.entry.menu.edit"], true>
@@ -1598,6 +1600,7 @@ export type UI = {
           stopSharing?: PartChange<Parts["library.inventory.entry.menu.stopSharing"], true>
           trigger?: PartChange<Parts["library.inventory.entry.menu.trigger"], true>
         }
+        options?: PartChange<Parts["library.inventory.entry.options"], true>
       }
       section?: PartChange<Parts["library.inventory.section"], false> & {
         heading?: PartChange<Parts["library.inventory.section.heading"], false>
@@ -1676,6 +1679,7 @@ export type UI = {
         choice?: PartChange<Parts["library.share.picker.choice"], true>
         empty?: PartChange<Parts["library.share.picker.empty"], true>
       }
+      preview?: PartChange<Parts["library.share.preview"], true>
       recipient?: PartChange<Parts["library.share.recipient"], true>
       remove?: PartChange<Parts["library.share.remove"], true>
       submit?: PartChange<Parts["library.share.submit"], true>
@@ -2610,6 +2614,7 @@ export type UI = {
         when?: PartCondition
         access?: PartChange<Parts["settings.providers.cloud.access"], true>
         connections?: PartChange<Parts["settings.providers.cloud.connections"], true>
+        disclosure?: PartChange<Parts["settings.providers.cloud.disclosure"], true>
         empty?: PartChange<Parts["settings.providers.cloud.empty"], true> & {
           add?: PartChange<Parts["settings.providers.cloud.empty.add"], true>
         }
@@ -2723,9 +2728,6 @@ export type UI = {
         usage?: PartChange<Parts["settings.providers.row.usage"], false> & {
           quota?: PartChange<Parts["settings.providers.row.usage.quota"], true>
         }
-      }
-      scope?: PartChange<Parts["settings.providers.scope"], true> & {
-        choice?: PartChange<Parts["settings.providers.scope.choice"], true>
       }
       section?: PartChange<Parts["settings.providers.section"], true> & {
         actions?: PartChange<Parts["settings.providers.section.actions"], true>
@@ -4415,6 +4417,7 @@ export const partDefinitions = {
   "library.inventory.entry.menu.trigger": { fields: ["icon"], data: ["Icon"], preserve: true },
   "library.inventory.entry.menu.open": { fields: ["label"], data: ["label"], preserve: true },
   "library.inventory.entry.menu.edit": { fields: ["label"], data: ["label"], preserve: true },
+  "library.inventory.entry.menu.copyLink": { fields: ["label"], data: ["label"], preserve: true },
   "library.inventory.entry.menu.share": { fields: ["label"], data: ["label"], preserve: true },
   "library.inventory.entry.menu.duplicate": { fields: [], data: [], preserve: true },
   "library.inventory.entry.menu.stopSharing": { fields: [], data: [], preserve: true },
@@ -4470,6 +4473,7 @@ export const partDefinitions = {
   "library.edit.copy": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "library.edit.cancel": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "library.edit.save": { fields: [], data: ["disabled","shared"], preserve: true },
+  "library.share.preview": { fields: [], data: [], preserve: true },
   "library.share.heading": { fields: ["label"], data: ["label"], preserve: true },
   "library.share.everyone": { fields: [], data: ["disabled","selected"], preserve: true },
   "library.share.owner": { fields: [], data: [], preserve: true },
@@ -4520,6 +4524,8 @@ export const partDefinitions = {
   "library.inventory.entry.details": { fields: ["visible"], data: ["connecting","disabled","kind"], preserve: false },
   "library.inventory.entry.badge": { fields: [], data: ["kind","status"], preserve: true },
   "library.inventory.entry.actions": { fields: [], data: ["connecting","kind","status"], preserve: true },
+  "library.detail.options": { fields: [], data: ["canCheck"], preserve: true },
+  "library.inventory.entry.options": { fields: [], data: ["canShare"], preserve: true },
   "library.inventory.entry.menu": { fields: [], data: ["canDuplicate","canEdit","shared"], preserve: true },
   "library.inventory.empty": { fields: ["title","visible"], data: ["category","failed","searching","title","unavailable"], preserve: false },
   "library.inventory.empty.clear": { fields: ["action","label","visible"], data: ["invoke","label"], preserve: false },
@@ -4792,9 +4798,8 @@ export const partDefinitions = {
   "projects.workspace.create.cancel": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "projects.workspace.create.confirm": { fields: ["label"], data: ["busy","disabled","label"], preserve: true },
   "settings.providers.heading": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "settings.providers.cloud.disclosure": { fields: [], data: ["modelCount"], preserve: true },
   "settings.providers.connect": { fields: ["label"], data: ["disabled","label","locked"], preserve: true },
-  "settings.providers.scope": { fields: [], data: ["scope"], preserve: true },
-  "settings.providers.scope.choice": { fields: ["label"], data: ["label","scope"], preserve: true },
   "settings.providers.section": { fields: [], data: ["audience","scope"], preserve: true },
   "settings.providers.section.heading": { fields: ["visible"], data: ["audience","scope"], preserve: false },
   "settings.providers.section.actions": { fields: [], data: ["audience","scope"], preserve: true },

@@ -52,6 +52,8 @@ export type Parts = {
   /** @preserve */
   "library.inventory.entry.menu.edit": { label: string }
   /** @preserve */
+  "library.inventory.entry.menu.copyLink": { label: string }
+  /** @preserve */
   "library.inventory.entry.menu.share": { label: string }
   /** @preserve */
   "library.inventory.entry.menu.duplicate": {}

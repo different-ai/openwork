@@ -100,7 +100,7 @@ import ConnectionsModals from "@/react-app/domains/connections/modals";
 import { ProviderAudiencePicker } from "./provider-audience-picker";
 import { CloudModelSettings } from "@/react-app/shell/cloud-model-settings";
 import { useHostedWebRuntime } from "@/react-app/kernel/hosted-web-runtime";
-import { AiSettingsView, type ProviderSettingsScope } from "@/react-app/domains/settings/pages/ai-view";
+import { AiSettingsView } from "@/react-app/domains/settings/pages/ai-view";
 import { ORG_OPENWORK_MODELS_PROVIDER_ID, planOpenWorkModelsRow } from "@/react-app/domains/settings/pages/openwork-models-row";
 import { useProviderAccounts } from "@/react-app/infra/provider-accounts";
 import { deviceProviders, useLocalProviderEngineStates } from "@/react-app/domains/connections/provider-auth/local-provider-engine-state";
@@ -2124,14 +2124,12 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         await providerAuthStore.disconnectProvider(providerId);
       },
       showOrganizationProviders: () => {
-        setProviderScope("organization");
         requestAnimationFrame(() => document.querySelector('[data-provider-scope="organization"]')?.scrollIntoView({ block: "center", behavior: "smooth" }));
       },
     },
   });
   const openProviderCloudPage = deviceShare.resolved && !deviceShare.canShare ? undefined : openProvidersInDen;
   const [startOnTeam, setStartOnTeam] = useState(false);
-  const [providerScope, setProviderScope] = useState<ProviderSettingsScope>("device");
   const teamReturnPath = `${selectedWorkspaceId ? workspaceSettingsRoute(selectedWorkspaceId, "ai") : "/settings/ai"}?add=team`;
   const returningToTeam = route.tab === "ai" && cloudSession.isSignedIn && cloudSession.hasActiveOrg && new URLSearchParams(location.search).get("add") === "team";
   const shareRequested = route.tab === "ai" && new URLSearchParams(location.search).get("share") === "1";
@@ -2579,8 +2577,6 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             testProvider={personalTest}
             testCatalog={providerAuthSnapshot.providerAuthProviders}
             onLocalModels={() => navigateSettingsPath("ollama")}
-            scope={providerScope}
-            onScopeChange={setProviderScope}
             shareRows={deviceShare.rows}
             onShareProvider={deviceShare.open}
             claudeAgent={providerAuthSnapshot.claudeAgent}
@@ -2612,7 +2608,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             providerDisconnectStatus={null}
             providerDisconnectError={null}
             onOpenProviderAuth={() => {
-              setStartOnTeam(cloudSession.isSignedIn && providerScope === "organization");
+              setStartOnTeam(false);
               handleOpenProviderAuth();
             }}
             onDisconnectProvider={async (providerId, credentialID) => {
@@ -3157,10 +3153,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             providerAuthStore.closeProviderAuthModal();
             navigateSettingsPath("ollama");
           }}
-          onAdded={(id, created) => {
-            setProviderScope("organization");
-            return providerAuthStore.syncSharedDeviceProvider(id, created);
-          }}
+          onAdded={providerAuthStore.syncSharedDeviceProvider}
         />}
         onConnected={returnToModels ? () => modelPicker.setOpen(true) : undefined}
         open={providerAuthSnapshot.providerAuthModalOpen}

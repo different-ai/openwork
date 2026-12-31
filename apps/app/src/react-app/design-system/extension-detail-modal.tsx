@@ -78,6 +78,7 @@ export type ExtensionDetailModalProps = {
   connectingLabel?: string;
   onChat?: () => void;
   onShare?: () => void;
+  moreActions?: React.ReactNode;
   onUninstall?: () => void;
   uninstallLabel?: string;
   closeOnUninstall?: boolean;
@@ -212,6 +213,7 @@ export function ExtensionDetailModal({
   connectingLabel = "Connecting...",
   onChat,
   onShare,
+  moreActions,
   onUninstall,
   uninstallLabel,
   closeOnUninstall = true,
@@ -284,7 +286,11 @@ export function ExtensionDetailModal({
           <>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="min-w-0 break-words text-xl font-semibold tracking-tight text-foreground">{name}</h2>
-              <span className="text-[13px] font-normal text-muted-foreground" data-library-detail-state>{connected ? savedKeyOnly ? t("extensions.detail_key_saved") : t("extensions.detail_ready") : taxonomy === "agent" && disconnectedLabel ? disconnectedLabel : oauth ? "Sign in" : "Set up"}</span>
+              {(composerCapability || savedKeyOnly) && (!connected || savedKeyOnly) && (
+                <span className="text-[13px] font-normal text-muted-foreground" data-library-detail-state>
+                  {connected ? t("extensions.detail_key_saved") : disconnectedLabel ?? "Set up"}
+                </span>
+              )}
             </div>
           </>
         ) : (
@@ -296,10 +302,11 @@ export function ExtensionDetailModal({
           </>
         )}
       </div>
-      {onShare || onChat ? (
+      {onShare || onChat || moreActions ? (
         <div className="flex shrink-0 items-center gap-2">
+          {moreActions}
           {onShare ? (
-            <Button variant="outline" size="sm" onClick={onShare}>
+            <Button variant="ghost" size="sm" onClick={onShare}>
               <Share2 data-icon="inline-start" />
               {t("extensions.detail_share")}
             </Button>
@@ -317,10 +324,10 @@ export function ExtensionDetailModal({
 
   const body = (
     <div className="space-y-5 px-px">
-      {presentation === "page" ? <Table><TableBody>
+      {presentation === "page" && (description || composerCapability) ? <Table><TableBody>
         {description ? <TableRow><TableCell className="w-24 text-muted-foreground">About</TableCell><TableCell className="whitespace-normal text-[13px]">{description}</TableCell></TableRow> : null}
         {composerCapability ? <TableRow><TableCell className="text-muted-foreground">Type</TableCell><TableCell>{extensionTaxonomyLabel(taxonomy)}</TableCell></TableRow> : null}
-        {preview || beta ? <TableRow><TableCell className="text-muted-foreground">Release</TableCell><TableCell>{[preview ? "Preview" : null, beta ? "Beta" : null].filter(Boolean).join(", ")}</TableCell></TableRow> : null}
+        {composerCapability && (preview || beta) ? <TableRow><TableCell className="text-muted-foreground">Release</TableCell><TableCell>{[preview ? "Preview" : null, beta ? "Beta" : null].filter(Boolean).join(", ")}</TableCell></TableRow> : null}
       </TableBody></Table> : null}
       {presentation === "page" && sourceLabel ? <details className="text-[13px] text-muted-foreground"><summary>Technical details</summary><p className="mt-2 break-all font-mono text-xs">{sourceLabel}</p></details> : null}
       {presentation !== "page" ? (
@@ -512,10 +519,10 @@ export function ExtensionDetailModal({
                 </span>
               </div>
 
-              <div className="flex items-center justify-between text-sm">
+              {(hidden || onHide || onShow) && <div className="flex items-center justify-between text-sm">
                 <span className="text-muted-foreground">Visibility</span>
                 <span className="font-medium text-card-foreground">{hidden ? "Hidden" : "Shown"}</span>
-              </div>
+              </div>}
 
               {preview ? (
                 <div className="flex items-center justify-between text-sm">
@@ -628,11 +635,7 @@ export function ExtensionDetailModal({
           <DialogClose render={<Button variant="outline" />}>
             Close
           </DialogClose>
-        ) : (
-          <Button variant="outline" onClick={onClose}>
-            Close
-          </Button>
-        )}
+        ) : null}
         {connected && onReconnect ? (
           <Button
             variant="outline"
