@@ -113,6 +113,7 @@ export function LibraryConnectorScreen({ connectionId }: { connectionId: string 
   }
 
   const name = connection.name;
+  const creator = connection.createdByName?.trim() || (connection.createdByYou ? "You" : null);
   const personEdge = item?.edges.find((edge) => edge.kind === "person");
   const added = formatAddedDate(personEdge?.kind === "person" ? personEdge.grantedAt : connection.connectedAt);
   const who = mine && orgContext
@@ -166,6 +167,7 @@ export function LibraryConnectorScreen({ connectionId }: { connectionId: string 
         <DetailRows
           rows={[
             { label: "Who can use it", value: who },
+            ...(creator ? [{ label: "Added by", value: creator }] : []),
             ...(connection.authType === "none" ? [] : [{
               label: connection.authType === "apikey" ? "Key" : "Signed in as",
               value: apiKeyStatus === "saved_unverified" || apiKeyStatus === "ready"

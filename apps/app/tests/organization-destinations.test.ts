@@ -1,5 +1,17 @@
 import { expect, mock, test } from "bun:test"
 import { openOrganizationPage } from "../src/react-app/infra/organization-navigation"
+import { denLibraryDestination } from "../src/react-app/domains/settings/open-in-den"
+
+test("a skill and its connector open the same plugin, including the member fallback", () => {
+  for (const id of ["openwork-connect://collection/plg_notes/skill", "openwork-connect:plg_notes:object:tool", "marketplace:installed:plg_notes"]) {
+    expect(denLibraryDestination({ id })).toEqual({
+      admin: "plugins/plg_notes",
+      library: "/dashboard/library/plugins/plg_notes",
+    })
+  }
+  expect(denLibraryDestination({ id: "org-mcp:emc_notes" })?.library).toBe("/dashboard/library/connectors/emc_notes")
+  expect(denLibraryDestination({ id: "/local/skill" })).toBeNull()
+})
 
 const origin = "https://den.example.test"
 const external = mock((_url: string) => {})

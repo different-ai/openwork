@@ -1118,7 +1118,7 @@ function resolveCreatorName(members: readonly CachedOrgMember[], memberId: strin
   return member?.user.name.trim() || member?.user.email || null
 }
 
-function resolvePolicyEditorLabel(members: readonly CachedOrgMember[], memberId: string): string | null {
+function memberDisplayName(members: readonly CachedOrgMember[], memberId: string): string | null {
   const member = members.find((entry) => entry.id === memberId)
   return member?.user.name.trim() || null
 }
@@ -1449,13 +1449,13 @@ async function toConnectionResponse(
     connected,
     connectedAt: connectedAt ? connectedAt.toISOString() : null,
     ...(options.includeAccess && connectedMemberIds ? { connectedMemberIds } : {}),
+    createdByName: options.createdByName ?? null,
+    createdByYou: row.createdByOrgMembershipId === options.callerOrgMembershipId,
     ...(options.includeAccess ? {
       toolPolicySummary: {
         allDisabled: Boolean(row.toolPolicy?.allDisabled),
         disabledToolCount: row.toolPolicy?.disabledTools?.length ?? 0,
       },
-      createdByName: options.createdByName ?? null,
-      createdByYou: row.createdByOrgMembershipId === options.callerOrgMembershipId,
       createdByOrgMembershipId: row.createdByOrgMembershipId ?? null,
       canRemove: options.callerCanRemoveAnyConnection === true || row.createdByOrgMembershipId === options.callerOrgMembershipId,
     } : {}),
@@ -1557,7 +1557,7 @@ async function loadMemberUsableConnectionFacts(input: {
     toConnectionResponse(row, {
       callerOrgMembershipId: member.id,
       connectedAtForCaller: true,
-      createdByName: resolveCreatorName(members, row.createdByOrgMembershipId),
+      createdByName: memberDisplayName(members, row.createdByOrgMembershipId),
       includeAccess: includeAccess(row),
       requiredBy: provenance.requiredBy.get(row.id) ?? [],
       identityManagedBy: provenance.identityManagedBy.get(row.id) ?? [],
@@ -3051,7 +3051,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
       }
 
       const body = c.req.valid("json")
-      const updatedByName = resolvePolicyEditorLabel(await organizationMembers(payload), payload.currentMember.id)
+      const updatedByName = memberDisplayName(await organizationMembers(payload), payload.currentMember.id)
       const policy: ExternalMcpToolPolicy = {
         version: 1,
         allDisabled: body.allDisabled,

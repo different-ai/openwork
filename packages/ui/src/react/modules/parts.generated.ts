@@ -1562,8 +1562,11 @@ export type UI = {
     }
     detail?: {
       when?: PartCondition
+      actions?: PartChange<Parts["library.detail.actions"], true>
       back?: PartChange<Parts["library.detail.back"], true>
+      connect?: PartChange<Parts["library.detail.connect"], true>
       loading?: PartChange<Parts["library.detail.loading"], false>
+      menuItem?: PartChange<Parts["library.detail.menuItem"], true>
       openInDen?: PartChange<Parts["library.detail.openInDen"], true>
       options?: PartChange<Parts["library.detail.options"], true>
       unavailable?: PartChange<Parts["library.detail.unavailable"], false>
@@ -4538,6 +4541,9 @@ export const partDefinitions = {
   "library.detail.loading": { fields: ["label","visible"], data: ["label"], preserve: false },
   "library.detail.unavailable": { fields: ["label","visible"], data: ["label"], preserve: false },
   "library.detail.openInDen": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
+  "library.detail.actions": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
+  "library.detail.menuItem": { fields: ["label"], data: ["kind","label"], preserve: true },
+  "library.detail.connect": { fields: ["label"], data: ["busy","label"], preserve: true },
   "library.inventory.signUp": { fields: [], data: [], preserve: true },
   "library.inventory.entry.cancelSignIn": { fields: ["label"], data: ["label"], preserve: true },
   "library.setup": { fields: [], data: ["guided"], preserve: true },
