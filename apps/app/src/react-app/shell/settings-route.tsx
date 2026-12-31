@@ -100,7 +100,7 @@ import ConnectionsModals from "@/react-app/domains/connections/modals";
 import { ProviderAudiencePicker } from "./provider-audience-picker";
 import { CloudModelSettings } from "@/react-app/shell/cloud-model-settings";
 import { useHostedWebRuntime } from "@/react-app/kernel/hosted-web-runtime";
-import { AiSettingsView } from "@/react-app/domains/settings/pages/ai-view";
+import { AiSettingsView, type ProviderSettingsScope } from "@/react-app/domains/settings/pages/ai-view";
 import { ORG_OPENWORK_MODELS_PROVIDER_ID, planOpenWorkModelsRow } from "@/react-app/domains/settings/pages/openwork-models-row";
 import { useProviderAccounts } from "@/react-app/infra/provider-accounts";
 import { deviceProviders, useLocalProviderEngineStates } from "@/react-app/domains/connections/provider-auth/local-provider-engine-state";
@@ -191,6 +191,7 @@ import {
   isDesktopProviderBlocked,
   isSettingsTabAllowed,
 } from "@/app/cloud/desktop-app-restrictions";
+import { useCloudSignIn } from "@/react-app/domains/cloud/sign-in-return";
 import { useCheckDesktopRestriction, useDesktopConfig } from "@/react-app/domains/cloud/desktop-config-provider";
 import { useRestrictionNotice } from "@/react-app/domains/cloud/restriction-notice-provider";
 import { useCloudProviderAutoSync } from "@/react-app/domains/cloud/use-cloud-provider-auto-sync";
@@ -532,6 +533,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const platform = usePlatform();
   const pushToTalkEnabled = useDesktopFeature("dictationPushToTalk");
   const checkDesktopRestriction = useCheckDesktopRestriction();
+  const signInToCloud = useCloudSignIn();
   const hostedRuntime = useHostedWebRuntime();
   const restrictionNotice = useRestrictionNotice();
   const desktopConfig = useDesktopConfig();
@@ -2122,12 +2124,14 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         await providerAuthStore.disconnectProvider(providerId);
       },
       showOrganizationProviders: () => {
-        document.querySelector('[data-provider-scope="organization"]')?.scrollIntoView({ block: "center", behavior: "smooth" });
+        setProviderScope("organization");
+        requestAnimationFrame(() => document.querySelector('[data-provider-scope="organization"]')?.scrollIntoView({ block: "center", behavior: "smooth" }));
       },
     },
   });
   const openProviderCloudPage = deviceShare.resolved && !deviceShare.canShare ? undefined : openProvidersInDen;
   const [startOnTeam, setStartOnTeam] = useState(false);
+  const [providerScope, setProviderScope] = useState<ProviderSettingsScope>("device");
   const teamReturnPath = `${selectedWorkspaceId ? workspaceSettingsRoute(selectedWorkspaceId, "ai") : "/settings/ai"}?add=team`;
   const returningToTeam = route.tab === "ai" && providerAudience && cloudSession.isSignedIn && cloudSession.hasActiveOrg && new URLSearchParams(location.search).get("add") === "team";
   const shareRequested = route.tab === "ai" && new URLSearchParams(location.search).get("share") === "1";
@@ -2575,6 +2579,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             testProvider={personalTest}
             testCatalog={providerAuthSnapshot.providerAuthProviders}
             onLocalModels={() => navigateSettingsPath("ollama")}
+            scope={providerScope}
+            onScopeChange={setProviderScope}
             shareRows={deviceShare.rows}
             onShareProvider={deviceShare.open}
             claudeAgent={providerAuthSnapshot.claudeAgent}
@@ -2606,7 +2612,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             providerDisconnectStatus={providerAudience ? null : configActionStatus}
             providerDisconnectError={null}
             onOpenProviderAuth={() => {
-              setStartOnTeam(false);
+              setStartOnTeam(cloudSession.isSignedIn && providerScope === "organization");
               if (providerAudience) markFeatureUsed("providerAudience");
               handleOpenProviderAuth();
             }}
@@ -2778,6 +2784,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
                 headerActionsTarget={props.libraryHeaderActionsTarget}
                 pluginsContent={pluginsContent}
                 onOpenCloudAccount={() => navigate(selectedWorkspaceId ? workspaceSettingsRoute(selectedWorkspaceId, "cloud-account") : "/settings/cloud-account")}
+                onSignInForConnector={(path) => signInToCloud({ path, fallback: openCloudAccountSettings })}
                 busy={busy}
                 selectedWorkspaceRoot={selectedWorkspaceRoot}
                     mcpServers={connectionsSnapshot.mcpServers}
@@ -2833,6 +2840,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
                 onLibraryListsRefresh={loadLibraryLists}
                 key={libraryAdd ?? "inventory"}
                 initialAdd={libraryAdd}
+                initialConnector={libraryAdd === "connection" ? new URLSearchParams(location.search).get("connector") ?? undefined : undefined}
+                extensionsPath={selectedWorkspaceId ? workspaceExtensionsRoute(selectedWorkspaceId) : globalExtensionsRoute()}
                 guidedConnectors={onboardingImprovement}
                 initialFilter={initialFilter}
                 onFilterChange={onFilterChange}
@@ -3147,7 +3156,14 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           onAccount={openCloudAccountSettings}
           teamReturnPath={teamReturnPath}
           allowed={providerId => !isDesktopProviderBlocked({ providerId, checkRestriction: checkDesktopRestriction })}
-          onAdded={providerAuthStore.syncSharedDeviceProvider}
+          onLocalModels={checkDesktopRestriction({ restriction: "allowLocalModels" }) ? undefined : () => {
+            providerAuthStore.closeProviderAuthModal();
+            navigateSettingsPath("ollama");
+          }}
+          onAdded={(id, created) => {
+            setProviderScope("organization");
+            return providerAuthStore.syncSharedDeviceProvider(id, created);
+          }}
         /> : undefined}
         onConnected={providerAudience && returnToModels ? () => modelPicker.setOpen(true) : undefined}
         open={providerAuthSnapshot.providerAuthModalOpen}

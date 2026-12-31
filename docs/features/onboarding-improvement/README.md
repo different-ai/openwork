@@ -4,13 +4,23 @@
 
 In a signed-in workspace, New session opens the connector catalog and skill editor directly from the default suggestions. Organization prompts take precedence. In Automations, desktop tasks stay in a collapsed group. Search and Archived show results directly. Only a matching local workspace and thread ID from a run receipt can remove an automated session from the sidebar. The task and run history stay available in Automations.
 
-In Library, use **Add connector** beside the search field and category filters. The adjacent menu contains skills, plugins, custom connectors and refresh. An empty Library uses the same catalog. Members can request apps they cannot add. **Send request** delivers the app name and requester to **Den → Connectors → Access requests**. Admins with both view and manage permissions can approve or decline. Approval records a decision, not a grant: the admin still finishes setup and shares the connector, and members sign in where required. The member sees Requested, Approved or Declined in Library. Older deployments without this API fall back to a copyable message.
+In Library, use **Add connector** beside the search field and category filters. The adjacent menu contains skills, plugins and refresh. An empty Library uses the same catalog. Members can request apps they cannot add. **Send request** delivers the app name and requester to **Den → Connectors → Access requests**. Admins with both view and manage permissions can approve or decline. Approval records a decision, not a grant: the admin still finishes setup and shares the connector, and members sign in where required. The member sees Requested, Approved or Declined in Library. Older deployments without this API fall back to a copyable message.
 
 ![Request awaiting an admin decision](member-request.png)
+
+Signed out in the desktop app, **Add connector** lists the built-in connectors and Custom connector, then asks where to use it. **Access everywhere** signs in to OpenWork and returns to setting up the same connector. **Just on this computer** needs no account. People who are signed in, on the web or on a managed deployment go straight to the account catalog.
+
+![Choose where a connector works](connector-destination.png)
+
+After signing in, OpenWork offers once to add local connectors to the personal account. Only connectors whose address matches a published one can be selected. Local commands, keys and unknown addresses stay on this computer. The local copy is kept, nothing is shared, and no key is sent. **Not now** closes the offer.
+
+![Optional review after signing in](connector-review.png)
 
 After a verified connection, New session offers up to two relevant tasks, prioritizing the newly connected app. When Artifacts is available, try a Notion outreach tracker, Linear issue list, Slack follow-ups or GitHub review queue. These drafts ask for fresh data on open or refresh. No source content is read to generate a suggestion. Other apps and deployments without Artifacts keep their ordinary questions. Organization prompts take precedence.
 
 OpenWork only prefills an empty draft. It does not send anything, replace a draft or navigate back after the person leaves.
+
+![New session before and after the simpler composer](new-session-before-after.png)
 
 ![Notion outreach artifact draft after connecting](connected-question.png)
 

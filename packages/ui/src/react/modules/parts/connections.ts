@@ -3,6 +3,24 @@ import type { Glyph } from "../contract"
 export type Parts = {
   /** @preserve */
   "connections.provider.heading": { title: string }
+  /** @preserve */
+  "connections.provider.back": { label: string; Icon: Glyph; disabled: boolean }
+  /** @preserve */
+  "connections.provider.scope": { scope: "personal" | "organization"; label: string }
+  /** @preserve */
+  "connections.provider.choice": { providerId: string }
+  /** @preserve */
+  "connections.provider.picker.entry": { connected: boolean; disabled: boolean }
+  /** @preserve */
+  "connections.provider.picker.local": {}
+  /** @preserve */
+  "connections.provider.picker.all": { label: string }
+  /** @preserve */
+  "connections.provider.picker.organization": { label: string }
+  /** @preserve */
+  "connections.provider.detail.method": { type: string; primary: boolean; disabled: boolean }
+  /** @preserve */
+  "connections.provider.detail.getKey": { label: string; Icon: Glyph }
   "connections.provider.picker.loading": { label: string }
   /** @preserve */
   "connections.provider.picker.search": { placeholder: string; Icon: Glyph; disabled: boolean }

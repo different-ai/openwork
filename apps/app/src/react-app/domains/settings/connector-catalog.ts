@@ -1,13 +1,7 @@
-import { mcpRegistrationBlocked } from "@openwork/types/den/mcp-registration";
 import type { DenExternalMcpPreset } from "../../../app/lib/den";
+import { connectorNeedsOrganizationApp } from "../../kernel/connector-setup";
 
-type Preset = Pick<DenExternalMcpPreset, "authType" | "requiresOAuthClient" | "defaultOAuthClientId" | "registrationStatus">;
-
-export function connectorNeedsOrganizationApp(preset: Preset, guided = false) {
-  return preset.authType === "oauth" && !preset.defaultOAuthClientId && (
-    preset.requiresOAuthClient === true || (guided && mcpRegistrationBlocked(preset.registrationStatus))
-  );
-}
+export { connectorNeedsOrganizationApp };
 
 export const suitePresets = [
   { presetId: "google-workspace", displayName: "Google Workspace", description: "Gmail, Drive, Calendar, Sheets and Chat" },

@@ -4,6 +4,7 @@ import { toggleWorkbenchArchive } from "@/react-app/domains/session/chat/workben
 /** @jsxImportSource react */
 import { cloudMcpModelContext } from "@/react-app/domains/connections/cloud-mcp-model-context";
 import { freeAutoSwitchedOff, modelForNewTask, openComposerModelPickerEvent } from "@/app/lib/inference-access";
+import { ConnectorAccountReview } from "@/react-app/domains/connections/connector-account-review";
 import { useAutoAccess, useObservedAutoAccessSnapshot } from "@/react-app/domains/cloud/auto-access-ui";
 import { UnassignedDraftContext } from "../domains/session/chat/unassigned-draft";
 import { moveNewSessionDraft } from "@/react-app/domains/session/chat/move-new-session-draft";
@@ -4664,6 +4665,11 @@ export function SessionRoute() {
           teamReturnPath={teamReturnPath}
           onAccount={() => handleOpenSettings("/settings/cloud-account")}
           allowed={providerId => !isDesktopProviderBlocked({ providerId, checkRestriction: checkDesktopRestriction })}
+          onLocalModels={checkDesktopRestriction({ restriction: "allowLocalModels" }) ? undefined : () => {
+            setProviderOrigin(null);
+            sessionProviderAuthStore.closeProviderAuthModal();
+            handleOpenSettings("/settings/ollama");
+          }}
           onAdded={sessionProviderAuthStore.syncSharedDeviceProvider}
         /> : undefined,
         onConnected: providerAudience ? showProviderModels : undefined,
@@ -5027,6 +5033,11 @@ export function SessionRoute() {
         if (projects.homeId) openNewSessionDraft({ workspaceId: projects.homeId, groupId }, navigate);
       }}
     />}
+    <ConnectorAccountReview
+      client={selectedWorkspaceEndpoint?.client ?? null}
+      workspaceId={selectedWorkspaceEndpoint?.workspaceId ?? ""}
+      enabled={onboardingImprovement && !cloudEngine && !checkDesktopRestriction({ restriction: "allowManageExtensions" }) && !new URLSearchParams(location.search).has("connector")}
+    />
     <CreateWorkspaceModal
       open={createWorkspaceOpen}
       onClose={() => {

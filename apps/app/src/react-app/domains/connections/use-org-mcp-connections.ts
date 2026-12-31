@@ -17,6 +17,12 @@ import { connectionNeedsReconnect, isNativeProviderConnectionId } from "./native
 import { openMemberApiKeyDialog } from "./member-api-key-dialog";
 
 const CONNECT_POLL_INTERVAL_MS = 2_000;
+const connectionsAddedEvent = "openwork-org-connections-added";
+
+export function announceAddedConnections() {
+  window.dispatchEvent(new Event(connectionsAddedEvent));
+}
+
 const CONNECT_TIMEOUT_MS = 90_000;
 
 export type OrgMcpConnectFailure =
@@ -410,11 +416,14 @@ export function useOrgMcpConnections() {
       setConnectFailure(null);
       void refresh();
     };
+    const handleAdded = () => { void refresh(); };
     window.addEventListener(denSettingsChangedEvent, handleSettingsChanged);
+    window.addEventListener(connectionsAddedEvent, handleAdded);
     return () => {
       refreshRunRef.current += 1;
       stopPolling();
       window.removeEventListener(denSettingsChangedEvent, handleSettingsChanged);
+      window.removeEventListener(connectionsAddedEvent, handleAdded);
     };
   }, [refresh, setConnections, stopPolling]);
 

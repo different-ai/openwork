@@ -54,7 +54,7 @@ function RetryModels({ label, disabled, retry }: { label: string; disabled: bool
 }
 
 function ConnectModels({ alternative = false, connect }: { alternative?: boolean; connect: () => void }) {
-  return <PublicPart path="models.picker.notice.connect" value={{ label: "Connect a provider", alternative }}>
+  return <PublicPart path="models.picker.notice.connect" value={{ label: "Add a provider", alternative }}>
     {({ label }) => <Button size="sm" variant={alternative ? "outline" : undefined} onClick={connect}>{label}</Button>}
   </PublicPart>;
 }
@@ -258,7 +258,7 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
           <PublicPart path="models.picker.empty" value={{ label: "No models yet", canConnect: Boolean(onConnectProvider) }}>
             {({ label }) => <p>{label}</p>}
           </PublicPart>
-          <p className="text-muted-foreground">{onConnectProvider ? <>Connect a provider, or turn OpenWork Free back on in {onOpenProviderSettings ? <button type="button" className="text-foreground underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none" onClick={onOpenProviderSettings}>AI providers</button> : "AI providers"}.</> : "Your organization manages model access. Ask your workspace owner or admin."}</p>
+          <p className="text-muted-foreground">{onConnectProvider ? <>Add a provider, or turn OpenWork Free back on in {onOpenProviderSettings ? <button type="button" className="text-foreground underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none" onClick={onOpenProviderSettings}>AI providers</button> : "AI providers"}.</> : "Your organization manages model access. Ask your workspace owner or admin."}</p>
         </div> : null}
         <CommandList>
           {(group: ModelGroup) => <CommandGroup key={group.value} items={group.items}>

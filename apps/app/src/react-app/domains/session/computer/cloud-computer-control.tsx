@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react"
+import { useQuery } from "@tanstack/react-query"
 import { Monitor } from "lucide-react"
 import { OpenworkServerError, type OpenworkServerClient } from "@/app/lib/openwork-server"
 import { Button } from "@/components/ui/button"
@@ -11,7 +12,26 @@ type Status = Awaited<ReturnType<OpenworkServerClient["cloudComputerStatus"]>>
 type Frame = Awaited<ReturnType<OpenworkServerClient["cloudComputerFrame"]>>
 const keys = new Map([["Enter", "enter"], ["Tab", "tab"], ["Escape", "escape"], ["Backspace", "backspace"], ["Delete", "delete"], ["ArrowUp", "arrowup"], ["ArrowDown", "arrowdown"], ["ArrowLeft", "arrowleft"], ["ArrowRight", "arrowright"]])
 
+const inaccessible = [401, 403, 404]
+
+function useCloudComputerAvailable(client: OpenworkServerClient) {
+  const status = useQuery({
+    queryKey: ["cloud-computer-available", client.baseUrl],
+    queryFn: async () => {
+      try {
+        await client.cloudComputerStatus()
+        return true
+      } catch (cause) {
+        if (cause instanceof OpenworkServerError) return !inaccessible.includes(cause.status)
+        throw cause
+      }
+    },
+  })
+  return status.data === true
+}
+
 export function CloudComputerControl({ client }: { client: OpenworkServerClient }) {
+  const available = useCloudComputerAvailable(client)
   const [open, setOpen] = useState(false)
   const [status, setStatus] = useState<Status | null>(null)
   const [frame, setFrame] = useState<Frame | null>(null)
@@ -55,6 +75,7 @@ export function CloudComputerControl({ client }: { client: OpenworkServerClient 
     } finally { sending.current = false; if (generation === epoch.current) setBusy(false) }
   }
   const controlDisabled = busy || (status?.paused ? status.busy : !status?.ready)
+  if (!available && !open) return null
   return <>
     <PublicPart path="computers.cloud.open" value={{ Icon: Monitor, open }}>
       {({ Icon }) => <Tooltip><TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Cloud computer" data-testid="session-cloud-computer" onClick={() => setOpen(true)}><Icon size={16} /></Button>} /><TooltipContent>Cloud computer</TooltipContent></Tooltip>}

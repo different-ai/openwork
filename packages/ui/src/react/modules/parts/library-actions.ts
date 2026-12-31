@@ -9,6 +9,36 @@ export type Parts = {
   "library.add.direct": { label: string; Icon: Glyph; kind: AddKind; disabled: boolean; pending: boolean }
   /** @preserve */
   "library.add.picker.trigger": { Icon: Glyph; disabled: boolean; pending: boolean }
+  /** @preserve */
+  "library.connector.add": { label: string; Icon: Glyph }
+  /** @preserve */
+  "library.connector.dialog": { step: "connector" | "destination"; busy: boolean }
+  /** @preserve */
+  "library.connector.back": { label: string; Icon: Glyph; disabled: boolean }
+  /** @preserve */
+  "library.connector.heading": { title: string; step: "connector" | "destination" }
+  /** @preserve */
+  "library.connector.search": { placeholder: string }
+  /** @preserve */
+  "library.connector.choice": { custom: boolean }
+  /** @preserve */
+  "library.connector.mark": { custom: boolean }
+  /** @preserve */
+  "library.connector.destination": { place: "account" | "computer"; Icon: Glyph; disabled: boolean }
+  /** @preserve */
+  "library.connector.review": { count: number }
+  /** @preserve */
+  "library.connector.review.dialog": { busy: boolean }
+  /** @preserve */
+  "library.connector.review.list": { count: number; busy: boolean }
+  /** @preserve */
+  "library.connector.review.signIn": { disabled: boolean }
+  /** @preserve */
+  "library.connector.review.dismiss": { label: string; disabled: boolean }
+  /** @preserve */
+  "library.connector.review.setUp": { count: number; disabled: boolean }
+  /** @preserve */
+  "library.connector.review.done": { label: string }
 
   /** @preserve */
   "library.inventory.entry.menu.trigger": { Icon: Glyph }

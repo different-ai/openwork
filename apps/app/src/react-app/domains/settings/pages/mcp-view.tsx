@@ -148,6 +148,8 @@ import { libraryConnectorCues } from "../library-connector-cues";
 import { useLibraryCloud, type LibraryEditableSkill, type LibraryShareTarget } from "../use-library-cloud";
 import { AddLibraryItemPage } from "./add-library-item-page";
 import { LibraryAddControl } from "./library-add-control";
+import { AddConnector } from "./add-connector-dialog";
+import { connectorReturnPath, CUSTOM_CONNECTOR, localConnectorDirectory, presetForConnector, readConnectorSetupMode } from "@/react-app/kernel/connector-setup";
 import { LibraryCategories, LibraryToolbar } from "./library-toolbar";
 import {
   catalogConnectionNeedsSignIn,
@@ -235,7 +237,9 @@ export type McpViewProps = {
   disconnectOrgMcp?: (connectionId: string) => void;
   initialFilter?: ExtensionInventoryFilter;
   initialAdd?: "connection" | "skill";
+  initialConnector?: string;
   guidedConnectors?: boolean;
+  extensionsPath?: string;
   onFilterChange?: (filter: ExtensionInventoryFilter) => void;
   initialState?: ExtensionInventoryState;
   onStateChange?: (state: ExtensionInventoryState, filter: ExtensionInventoryFilter) => void;
@@ -250,6 +254,7 @@ export type McpViewProps = {
   headerActionsTarget?: HTMLDivElement | null;
   pluginsContent?: ReactNode;
   onOpenCloudAccount?: () => void;
+  onSignInForConnector?: (returnPath: string) => void;
   opencodeImport?: OpencodeConnectionsImportSource;
   libraryModels?: LibraryModelsSource;
 };
@@ -450,6 +455,7 @@ export function McpView(props: McpViewProps) {
   const [onlyNeedsSignIn, setOnlyNeedsSignIn] = useState(props.initialState === "needs_signin");
   const [connectorQuery, setConnectorQuery] = useState("");
   const [screen, setScreen] = useState<LibraryScreen>(() => {
+    if (props.initialAdd === "connection" && props.initialConnector === CUSTOM_CONNECTOR) return { kind: "create", addKind: "mcp", fromCatalog: true };
     if (props.initialAdd === "connection") return { kind: "catalog" };
     if (props.initialAdd === "skill") return { kind: "create", addKind: "skill" };
     return { kind: "list" };
@@ -616,7 +622,21 @@ export function McpView(props: McpViewProps) {
           : undefined;
   const addDisabledReason = cloudIssue ?? (!props.createLibraryItem ? t("extensions.cloud_unavailable") : undefined);
   const signedOut = !libraryCloudSignedIn && denAuth.status !== "checking";
-  const addControl = signedOut || props.guidedConnectors ? null : (
+  const [addingConnector, setAddingConnector] = useState(false);
+  const signInForConnector = (connector?: string) =>
+    props.onSignInForConnector?.(connectorReturnPath(props.extensionsPath ?? "/extensions", connector));
+  const offersConnectors = signedOut && props.onSignInForConnector && props.guidedConnectors && props.allowManageExtensions;
+  const startAddingConnector = () => {
+    if (readConnectorSetupMode(signedOut) === "choose") setAddingConnector(true);
+    else signInForConnector();
+  };
+  const addControl = offersConnectors ? (
+    <PublicPart path="library.connector.add" value={{ label: t("extensions.add_connector_short"), Icon: Plus }}>
+      {({ label, Icon }) => (
+        <Button className="shrink-0 rounded-lg" onClick={startAddingConnector}><Icon aria-hidden="true" size={16} />{label}</Button>
+      )}
+    </PublicPart>
+  ) : signedOut || props.guidedConnectors ? null : (
     <PublicPart path="library.add" value={{
       label: t("extensions.add_to_library"), disabled: Boolean(addDisabledReason), pending: denAuth.status === "checking",
     }}>
@@ -2111,6 +2131,14 @@ export function McpView(props: McpViewProps) {
     setConnectorQuery(canDiscover ? search : "");
     setScreen({ kind: "catalog" });
   };
+  const resumed = props.initialConnector && props.initialConnector !== CUSTOM_CONNECTOR
+    ? presetForConnector(props.initialConnector, connectorPresets) : undefined;
+  const [resumedConnector, setResumedConnector] = useState(false);
+  if (resumed && !resumedConnector && props.inventoryLoading !== true) {
+    setResumedConnector(true);
+    if (addedConnectorUrls.has(resumed.url)) setConnectorQuery(resumed.displayName);
+    else setScreen({ kind: "connector-setup", preset: resumed, from: "catalog" });
+  }
   const renderCatalog = (preview = false) => (
     <PublicPart path="library.catalog" value={{ guided: Boolean(guided), preview, state: preview ? "ready" : catalogState.kind }}>
       <LibraryConnectorCatalogPage
@@ -2314,7 +2342,7 @@ export function McpView(props: McpViewProps) {
         >
           <p className="text-sm font-medium text-foreground">Your team’s tool access</p>
           <p className="mt-1">{manageExtensionsDisabledReason()}</p>
-          <p className="mt-2">Need an MCP server or skill? Ask your admin to share it with your team or allow local tools in Team → Access. You can still sign in to available connections below.</p>
+          <p className="mt-2">Need a connector or skill? Ask your admin to share it with your team or allow local tools in Team → Access. You can still sign in to available connections below.</p>
           {props.builtInExtensionsDisabled ? <p className="mt-2">{t("extensions.builtins_disabled_notice")}</p> : null}
         </div>
       )}
@@ -2464,6 +2492,27 @@ export function McpView(props: McpViewProps) {
           setRemoveTarget(null);
         }}
       />
+
+      {addingConnector ? (
+        <AddConnector
+          connectors={localConnectorDirectory(props.mcpServers.map((server) => server.name))}
+          onClose={() => setAddingConnector(false)}
+          onEverywhere={(connector) => {
+            setAddingConnector(false);
+            signInForConnector(connector);
+          }}
+          onThisComputer={async (entry) => {
+            const result = await props.connectMcp(entry);
+            if (!result.ok) return result.error.trim() || t("mcp.connect_failed");
+            toast.success(t("extensions.connector_added_here", { name: entry.name }));
+            return null;
+          }}
+          onCustom={() => {
+            setAddingConnector(false);
+            setAddMcpModalOpen(true);
+          }}
+        />
+      ) : null}
 
       <AddMcpModal
         open={addMcpModalOpen}

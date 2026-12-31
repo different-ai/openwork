@@ -91,9 +91,9 @@ const integrated = { tabsInTitlebar: 1, tabs: 1, joinedCard: true, closeInTitleb
 
 test.each([
   { name: "a serverless Web session", serverless: true, desktop: false, mobile: false, expected: { ...integrated, toolbarTitle: null, headerSignIn: true, sidebarSignIn: false } },
-  { name: "an ordinary Web session", serverless: false, desktop: false, mobile: false, expected: { ...stacked, rail: true, breadcrumb: false, nativeOnly: [], headerSignIn: true, sidebarSignIn: false } },
+  { name: "an ordinary Web session", serverless: false, desktop: false, mobile: false, expected: { ...stacked, rail: false, breadcrumb: false, nativeOnly: [], headerSignIn: true, sidebarSignIn: false } },
   { name: "a reviewed app and session frame", reviewed: true, serverless: false, desktop: false, mobile: false, expected: { ...stacked, rail: true, breadcrumb: false, nativeOnly: [], headerSignIn: true, sidebarSignIn: false } },
-  { name: "a serverless Web session at a phone width", serverless: true, desktop: false, mobile: true, expected: { ...stacked, rail: true, breadcrumb: false, nativeOnly: [], headerSignIn: false, sidebarSignIn: false } },
+  { name: "a serverless Web session at a phone width", serverless: true, desktop: false, mobile: true, expected: { ...stacked, rail: false, breadcrumb: false, nativeOnly: [], headerSignIn: false, sidebarSignIn: false } },
   { name: "a Desktop session", serverless: false, desktop: true, mobile: false, expected: { ...integrated, toolbarTitle: "index.html", headerSignIn: false, sidebarSignIn: true } },
 ])("the side panel chrome for $name", async ({ serverless, desktop, mobile, expected, reviewed = false }) => {
   const { createRoot } = await import("react-dom/client");
@@ -134,6 +134,7 @@ test.each([
   const has = (selector: string) => container.querySelector(selector) !== null;
   try {
     usePanelTabStore.getState().openTab(session.id, { id: target.id, type: "artifact", label: target.name, preview: target.preview, target });
+    if (reviewed) usePanelTabStore.getState().syncTranscriptArtifacts(session.id, [{ ...target, exists: true }]);
     useUiStateStore.getState().setSidePanelState(session.id, "panel");
     const render = (overrides: Partial<SessionPageProps> = {}) => act(async () => root.render(
       <QueryClientProvider client={cache}><BootStateProvider><ShellConfigProvider>
@@ -246,7 +247,7 @@ test.each([
       });
       const viewport = container.querySelector("[data-chat-viewport]");
       await act(async () => environment.host.commit(plan));
-      expect(has('[data-app-section="workspace"] [data-panel-open="true"] > aside button[aria-label="Documents (0)"] [data-documents]')).toBe(true);
+      expect(has('[data-app-section="workspace"] [data-panel-open="true"] > aside button[aria-label="Documents (1)"] [data-documents]')).toBe(true);
       expect(count('[data-panel-open="true"] button[aria-label="Close artifact"]')).toBe(1);
       expect(environment.host.errors("session.frame")).toBe(0);
       expect(environment.host.count("app.layout.navigation")).toBe(1);
@@ -266,7 +267,7 @@ test.each([
       await act(async () => releaseEdit());
       expect(container.querySelector("[data-chat-viewport]")).toBe(viewport);
       expect(has("[data-app-section], [data-panel-open], [data-documents]")).toBe(false);
-      expect(count('aside button[aria-label="Files (0)"]')).toBe(1);
+      expect(count('aside button[aria-label="Files (1)"]')).toBe(1);
       expect(count('button[aria-label="Close artifact"]')).toBe(1);
     }
     if (!serverless || mobile) return;

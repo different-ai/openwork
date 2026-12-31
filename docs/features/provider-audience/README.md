@@ -6,9 +6,7 @@ On self-hosted deployments with the flag off, the picker adds connections only o
 
 ![Original device-only picker](before.png)
 
-On Cloud or after enabling the feature on a self-hosted installation, open Settings → AI Providers or choose Connect more providers from chat. Both start on Just for me. Personal connections do not require an OpenWork account. Organization overrides apply only after sign-in; the deployment rollout controls the signed-out flow.
-
-[Open the Settings picker](personal.png)
+On Cloud or after enabling the feature on a self-hosted installation, open Settings → AI Providers or choose Add a provider from the model picker in chat. Both open the same searchable list. Signed in, Personal and Organization are tabs, and settings opens the picker on the tab you were viewing. Signed out, only personal providers are listed, with a link to sign in and add one for your organization. Personal connections do not require an OpenWork account. Organization overrides apply only after sign-in; the deployment rollout controls the signed-out flow.
 
 ![Add provider from chat](chat.png)
 

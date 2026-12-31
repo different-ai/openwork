@@ -8,10 +8,10 @@ const test = spec.world(async seed => providerAudience(seed, "onboardingImprovem
 });
 const wait = { timeoutMs: 45_000 };
 const change = { label: "Change model" } as const;
-const connect = { role: "button", label: "Connect more providers" } as const;
+const connect = { role: "button", label: "Add a provider" } as const;
 const picker = { testId: "composer-model-picker" } as const;
-const personal = { role: "tab", label: "Just for me" } as const;
-const team = { role: "tab", label: "My entire organization" } as const;
+const personal = { role: "tab", label: "Personal" } as const;
+const team = { role: "tab", label: "Organization" } as const;
 const draft = "Compare the launch notes before we send anything.";
 
 test("an owner keeps a draft when saving or canceling provider setup", async ({ world, user, probe, step, evidence }) => {
@@ -52,11 +52,12 @@ test("an owner keeps a draft when saving or canceling provider setup", async ({ 
     await user.see(connect, wait);
     await user.click(connect);
     await user.see(personal, wait);
-    await user.click({ role: "option", label: /^Mistral/ });
+    await user.type({ label: "Search providers" }, "deepinfra");
+    await user.click({ role: "option", label: /^Deep ?[Ii]nfra/ });
     await user.type({ label: "API key" }, `synthetic-${crypto.randomUUID()}`, { sensitive: true });
     await user.click({ role: "button", label: "Save key" });
     await user.see(picker, wait);
-    await user.see({ text: "Mistral" }, wait);
+    await user.see({ text: "Deep Infra" }, wait);
     await checkDraft("models", 0);
   });
   await step("closing personal setup returns to the draft", async () => {

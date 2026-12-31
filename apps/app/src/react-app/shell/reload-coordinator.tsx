@@ -55,7 +55,7 @@ function describeTrigger(
   if (trigger.type === "mcp") {
     return trigger.name
       ? `MCP '${trigger.name}' ${verb}. Reload to connect.`
-      : "MCP config changed. Reload to apply.";
+      : "Connectors changed. Reload to apply.";
   }
   if (trigger.type === "config") {
     return trigger.name

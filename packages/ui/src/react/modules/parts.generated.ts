@@ -993,25 +993,34 @@ export type UI = {
     }
     provider?: {
       when?: PartCondition
+      back?: PartChange<Parts["connections.provider.back"], true>
+      choice?: PartChange<Parts["connections.provider.choice"], true>
       detail?: {
         when?: PartCondition
         alternatives?: PartChange<Parts["connections.provider.detail.alternatives"], true>
         apiKey?: PartChange<Parts["connections.provider.detail.apiKey"], true>
         environment?: PartChange<Parts["connections.provider.detail.environment"], true>
+        getKey?: PartChange<Parts["connections.provider.detail.getKey"], true>
         keyField?: PartChange<Parts["connections.provider.detail.keyField"], false>
+        method?: PartChange<Parts["connections.provider.detail.method"], true>
         methods?: PartChange<Parts["connections.provider.detail.methods"], false>
         test?: PartChange<Parts["connections.provider.detail.test"], false>
       }
       heading?: PartChange<Parts["connections.provider.heading"], true>
       picker?: {
         when?: PartCondition
+        all?: PartChange<Parts["connections.provider.picker.all"], true>
         available?: PartChange<Parts["connections.provider.picker.available"], true>
         device?: PartChange<Parts["connections.provider.picker.device"], true>
         empty?: PartChange<Parts["connections.provider.picker.empty"], false>
+        entry?: PartChange<Parts["connections.provider.picker.entry"], true>
         loading?: PartChange<Parts["connections.provider.picker.loading"], false>
+        local?: PartChange<Parts["connections.provider.picker.local"], true>
+        organization?: PartChange<Parts["connections.provider.picker.organization"], true>
         search?: PartChange<Parts["connections.provider.picker.search"], true>
         shortcuts?: PartChange<Parts["connections.provider.picker.shortcuts"], false>
       }
+      scope?: PartChange<Parts["connections.provider.scope"], true>
       test?: {
         when?: PartCondition
         address?: PartChange<Parts["connections.provider.test.address"], false>
@@ -1495,6 +1504,25 @@ export type UI = {
       heading?: PartChange<Parts["library.catalog.heading"], false>
       retry?: PartChange<Parts["library.catalog.retry"], true>
       search?: PartChange<Parts["library.catalog.search"], true>
+    }
+    connector?: {
+      when?: PartCondition
+      add?: PartChange<Parts["library.connector.add"], true>
+      back?: PartChange<Parts["library.connector.back"], true>
+      choice?: PartChange<Parts["library.connector.choice"], true>
+      destination?: PartChange<Parts["library.connector.destination"], true>
+      dialog?: PartChange<Parts["library.connector.dialog"], true>
+      heading?: PartChange<Parts["library.connector.heading"], true>
+      mark?: PartChange<Parts["library.connector.mark"], true>
+      review?: PartChange<Parts["library.connector.review"], true> & {
+        dialog?: PartChange<Parts["library.connector.review.dialog"], true>
+        dismiss?: PartChange<Parts["library.connector.review.dismiss"], true>
+        done?: PartChange<Parts["library.connector.review.done"], true>
+        list?: PartChange<Parts["library.connector.review.list"], true>
+        setUp?: PartChange<Parts["library.connector.review.setUp"], true>
+        signIn?: PartChange<Parts["library.connector.review.signIn"], true>
+      }
+      search?: PartChange<Parts["library.connector.search"], true>
     }
     create?: {
       when?: PartCondition
@@ -2693,6 +2721,9 @@ export type UI = {
           quota?: PartChange<Parts["settings.providers.row.usage.quota"], true>
         }
       }
+      scope?: PartChange<Parts["settings.providers.scope"], true> & {
+        choice?: PartChange<Parts["settings.providers.scope.choice"], true>
+      }
       section?: PartChange<Parts["settings.providers.section"], true> & {
         actions?: PartChange<Parts["settings.providers.section.actions"], true>
         heading?: PartChange<Parts["settings.providers.section.heading"], false>
@@ -3794,6 +3825,15 @@ export const partDefinitions = {
   "library.accessRequest.send": { fields: [], data: ["busy","disabled"], preserve: true },
   "library.accessRequest.copy": { fields: [], data: [], preserve: true },
   "connections.provider.heading": { fields: ["title"], data: ["title"], preserve: true },
+  "connections.provider.back": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
+  "connections.provider.scope": { fields: ["label"], data: ["label","scope"], preserve: true },
+  "connections.provider.choice": { fields: [], data: ["providerId"], preserve: true },
+  "connections.provider.picker.entry": { fields: [], data: ["connected","disabled"], preserve: true },
+  "connections.provider.picker.local": { fields: [], data: [], preserve: true },
+  "connections.provider.picker.all": { fields: ["label"], data: ["label"], preserve: true },
+  "connections.provider.picker.organization": { fields: ["label"], data: ["label"], preserve: true },
+  "connections.provider.detail.method": { fields: [], data: ["disabled","primary","type"], preserve: true },
+  "connections.provider.detail.getKey": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
   "connections.provider.picker.loading": { fields: ["label","visible"], data: ["label"], preserve: false },
   "connections.provider.picker.search": { fields: ["icon","placeholder"], data: ["Icon","disabled","placeholder"], preserve: true },
   "connections.provider.picker.device": { fields: ["label"], data: ["label"], preserve: true },
@@ -4352,6 +4392,21 @@ export const partDefinitions = {
   "intro.skip": { fields: ["action","label","visible"], data: ["invoke","label"], preserve: false },
   "library.add.direct": { fields: ["icon","label"], data: ["Icon","disabled","kind","label","pending"], preserve: true },
   "library.add.picker.trigger": { fields: ["icon"], data: ["Icon","disabled","pending"], preserve: true },
+  "library.connector.add": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
+  "library.connector.dialog": { fields: [], data: ["busy","step"], preserve: true },
+  "library.connector.back": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
+  "library.connector.heading": { fields: ["title"], data: ["step","title"], preserve: true },
+  "library.connector.search": { fields: ["placeholder"], data: ["placeholder"], preserve: true },
+  "library.connector.choice": { fields: [], data: ["custom"], preserve: true },
+  "library.connector.mark": { fields: [], data: ["custom"], preserve: true },
+  "library.connector.destination": { fields: ["icon"], data: ["Icon","disabled","place"], preserve: true },
+  "library.connector.review": { fields: [], data: ["count"], preserve: true },
+  "library.connector.review.dialog": { fields: [], data: ["busy"], preserve: true },
+  "library.connector.review.list": { fields: [], data: ["busy","count"], preserve: true },
+  "library.connector.review.signIn": { fields: [], data: ["disabled"], preserve: true },
+  "library.connector.review.dismiss": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "library.connector.review.setUp": { fields: [], data: ["count","disabled"], preserve: true },
+  "library.connector.review.done": { fields: ["label"], data: ["label"], preserve: true },
   "library.inventory.entry.menu.trigger": { fields: ["icon"], data: ["Icon"], preserve: true },
   "library.inventory.entry.menu.open": { fields: ["label"], data: ["label"], preserve: true },
   "library.inventory.entry.menu.edit": { fields: ["label"], data: ["label"], preserve: true },
@@ -4562,7 +4617,7 @@ export const partDefinitions = {
   "models.picker.footer": { fields: [], data: ["canChangeEffort","canConnect","hasFast"], preserve: true },
   "models.picker.footer.effort": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
   "models.picker.footer.fast": { fields: [], data: ["disabled","enabled"], preserve: true },
-  "models.picker.footer.connect": { fields: ["action","label","visible"], data: ["invoke","label"], preserve: false },
+  "models.picker.footer.connect": { fields: ["action","icon","label","visible"], data: ["Icon","invoke","label"], preserve: false },
   "models.picker.effort.back": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
   "models.picker.effort.option": { fields: [], data: ["defaultOption","selected"], preserve: true },
   "palette.heading": { fields: ["label"], data: ["label","mode"], preserve: true },
@@ -4733,6 +4788,8 @@ export const partDefinitions = {
   "projects.workspace.create.confirm": { fields: ["label"], data: ["busy","disabled","label"], preserve: true },
   "settings.providers.heading": { fields: ["label","visible"], data: ["label"], preserve: false },
   "settings.providers.connect": { fields: ["label"], data: ["disabled","label","locked"], preserve: true },
+  "settings.providers.scope": { fields: [], data: ["scope"], preserve: true },
+  "settings.providers.scope.choice": { fields: ["label"], data: ["label","scope"], preserve: true },
   "settings.providers.section": { fields: [], data: ["audience","scope"], preserve: true },
   "settings.providers.section.heading": { fields: ["visible"], data: ["audience","scope"], preserve: false },
   "settings.providers.section.actions": { fields: [], data: ["audience","scope"], preserve: true },

@@ -182,7 +182,7 @@ test("custom MCP credentials, endpoints and check results remain in the host unt
   await enter(name, "private-service");
   await enter(endpoint, "https://private-server.invalid/mcp");
   await click(get('[role="radio"]:nth-of-type(2)'));
-  expect(button("Add MCP").disabled).toBe(true);
+  expect(button("Add connector").disabled).toBe(true);
   const secret = get<HTMLInputElement>("#library-mcp-api-key");
   await enter(secret, "private-credential");
   secret.focus();
@@ -191,7 +191,7 @@ test("custom MCP credentials, endpoints and check results remain in the host unt
   expect(secret.value).toBe("private-credential");
   await apply(change);
   expect(get("#library-mcp-api-key")).toBe(secret);
-  await click(button("Add MCP"));
+  await click(button("Add connector"));
   expect(check).toHaveBeenCalledWith("https://private-server.invalid/mcp");
   expect(create).not.toHaveBeenCalled();
   expect(secret.value).toBe("");

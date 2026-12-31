@@ -103,7 +103,7 @@ test("picker changes preserve the focused search, keyboard navigation and native
   expect(seen.at(-1)).toEqual(["Icon", "disabled", "placeholder"]);
   expect(document.querySelector('[data-test="search"]')).not.toBeNull();
   expect(document.body.textContent).toContain("Try another filter");
-  expect(document.body.textContent).toContain("Providers from Example workspace are already included and managed in Den.");
+  expect(document.body.textContent).toContain("Keys stay on this device.");
   await enter(search, "fixture");
   expect(document.getElementById("connect-provider-available")?.textContent).toBe("Choose a service");
   const help = document.querySelector('[data-test="help"]');
@@ -113,16 +113,17 @@ test("picker changes preserve the focused search, keyboard navigation and native
   expect(document.querySelector('[data-test="methods"]')).toBeNull();
   await act(async () => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
   expect(document.querySelector('[data-test="methods"]')?.textContent).toBe("Choose a method");
-  expect(document.body.textContent).toContain("Paste a secret key that OpenWork stores locally on this device.");
+  expect([...document.querySelectorAll('[role="group"] button')].map(button => button.textContent)).toEqual(["Sign in with Example provider", "Use an API key"]);
   await change({});
-  expect(document.body.textContent).toContain("Choose how you'd like to connect.");
-  expect(document.querySelector('[data-slot="dialog-title"]')?.textContent).toBe("Connect a provider");
+  expect(document.body.textContent).toContain("Choose how to connect");
+  expect(document.querySelector('[data-slot="dialog-title"]')?.textContent).toBe("Connect Example provider");
 });
 
 test("a generic heading override cannot erase the personal scope of a provider", async () => {
   await show(<ProviderAuthModal {...provider} preferredProviderId="fixture" renderPicker={() => <div />} />);
   await change({ provider: { heading: { title: "Generic heading" } } });
-  expect(document.querySelector('[data-slot="dialog-title"]')?.textContent).toBe("Add provider just for me");
+  expect(document.querySelector('[data-slot="dialog-title"]')?.textContent).toBe("Connect Example provider");
+  expect(document.querySelector('[data-testid="provider-scope"]')?.textContent).toContain("Only for you");
 });
 
 test("replacing a key keeps the warning, secret field and approval native across edits", async () => {
@@ -228,7 +229,7 @@ test("workspace connection changes keep the native secret warning, form and disa
   expect(document.body.textContent).toContain("Keep client secrets out of chats and source control.");
   expect(document.body.textContent).toContain("Setup help");
   expect(input('[placeholder="Connection name"]')).toBe(name);
-  expect([...document.querySelectorAll("button")].find(button => button.textContent === "Add App")?.disabled).toBe(true);
+  expect([...document.querySelectorAll("button")].find(button => button.textContent === "Add connector")?.disabled).toBe(true);
   await change({});
   expect(input("#add-mcp-oauth-client-secret")).toBe(secret);
   expect(secret.value).toBe("fixture-secret");

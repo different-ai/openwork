@@ -8,6 +8,7 @@ import { moduleView } from "@openwork/types/modules";
 import { compose, createPartHost, PublicParts, type ClientApp, type Decisions, type UI } from "@openwork/ui/modules";
 import { DenAuthContext } from "../src/react-app/kernel/den-auth-context";
 import { TextComposerSlot, type TextComposerProps } from "../src/react-app/kernel/text-composer-slot";
+import { createDefaultPlatform, PlatformProvider } from "../src/react-app/kernel/platform";
 import { CloudSessionProvider } from "../src/react-app/domains/settings/cloud/cloud-session-provider";
 
 type Library = NonNullable<UI["library"]>;
@@ -76,7 +77,7 @@ test("opening a saved skill card shows only the matching Library instructions", 
   const other = { ...skill, path: "openwork-connect://me-library/plg_other/cob_other", content: "Other Library instructions" };
   const render = (available: boolean) => show(
     <MemoryRouter>
-      <QueryClientProvider client={client}>
+      <QueryClientProvider client={client}><PlatformProvider value={createDefaultPlatform()}>
         <DenAuthContext.Provider value={{ status: "signed_out", isSignedIn: false, verifiedIdentity: null, user: null, error: null, refresh: async () => {} }}>
           <CloudSessionProvider>
             <ModulesContext.Provider value={{ current: () => true, enabled: true, modules: [], revision: 1, layout: null, setLayout: () => {}, run: async () => "" }}>
@@ -93,7 +94,7 @@ test("opening a saved skill card shows only the matching Library instructions", 
             </ModulesContext.Provider>
           </CloudSessionProvider>
         </DenAuthContext.Provider>
-      </QueryClientProvider>
+      </PlatformProvider></QueryClientProvider>
     </MemoryRouter>,
   );
   await render(true);
@@ -125,7 +126,7 @@ test("the real Library keeps registry links, independent drafts and local search
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   await show(
     <MemoryRouter>
-      <QueryClientProvider client={client}>
+      <QueryClientProvider client={client}><PlatformProvider value={createDefaultPlatform()}>
         <DenAuthContext.Provider value={{ status: "signed_out", isSignedIn: false, verifiedIdentity: null, user: null, error: null, refresh: async () => {} }}>
           <CloudSessionProvider>
             <ModulesContext.Provider value={{ current: () => true, enabled: true, modules: [registered], revision: 1, layout: null, setLayout: () => {}, run: async () => "" }}>
@@ -138,7 +139,7 @@ test("the real Library keeps registry links, independent drafts and local search
             </ModulesContext.Provider>
           </CloudSessionProvider>
         </DenAuthContext.Provider>
-      </QueryClientProvider>
+      </PlatformProvider></QueryClientProvider>
     </MemoryRouter>,
   );
   const first = element("button[data-draft=First]");

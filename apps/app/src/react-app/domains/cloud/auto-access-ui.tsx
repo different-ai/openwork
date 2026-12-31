@@ -8,7 +8,7 @@ import { FreeEmailVerification } from "./free-email-verification";
 import { useState } from "react";
 import { useSessionActivityStore } from "../session/status/session-activity-store";
 import { useCheckDesktopRestriction } from "./desktop-config-provider";
-import { autoAccessRefreshEvent, autoPickerCopy, autoQuietlyUnavailable, autoResetPhrase, autoWallCopy, canRetryAutoAccessWall, freeAutoSwitchedOff, openAlternativeModelPicker, type AutoPickerState, type AutoAccessWall, type DesktopFreeAccessStatus } from "@/app/lib/inference-access";
+import { autoAccessRefreshEvent, autoPickerCopy, autoResetPhrase, autoWallCopy, canRetryAutoAccessWall, freeAutoSwitchedOff, openAlternativeModelPicker, type AutoPickerState, type AutoAccessWall, type DesktopFreeAccessStatus } from "@/app/lib/inference-access";
 import { UsageLimitActions, UsageLimitCard, useUsageLimitNavigation, useUsageLimitViewer } from "./usage-limit-card";
 import { usageLimitActions } from "./usage-limit-state";
 import { useWorkspaceMaybe } from "@/react-app/shell/workspace-provider";
@@ -116,10 +116,6 @@ export function AutoPickerRecovery({ state, code, resetsAt, onRetry, onReload, h
   </>}>{failed ? "Couldn’t refresh OpenWork Free. Try again, or choose another model." : state === "unavailable" && !hasAlternatives ? "OpenWork Free is having trouble right now. Connect another provider to continue." : copy.detail}</PickerNotice>;
 }
 
-export function AutoAccessFooter(props: { available: boolean; syncing?: boolean }) {
-  return props.available || props.syncing ? <AutoAccessFooterContent {...props} /> : null;
-}
-
 export function useAutoAccess(available: boolean, override?: AutoAccessWorkspace) {
   const context = useWorkspaceMaybe();
   const workspace = override ?? context;
@@ -139,18 +135,6 @@ export function useAutoAccess(available: boolean, override?: AutoAccessWorkspace
     return () => window.removeEventListener(autoAccessRefreshEvent, refresh);
   }, [available, client, query.refetch]);
   return { query, auth };
-}
-
-function AutoAccessFooterContent({ available, syncing = false }: { available: boolean; syncing?: boolean }) {
-  const { query, auth } = useAutoAccess(available);
-  const signIn = useCloudSignIn();
-  if ((!available && !syncing) || freeAutoSwitchedOff(query.data) || autoQuietlyUnavailable(query.data)) return null;
-  const status = !syncing && query.data?.state === "ready" && auth.status === "signed_out" ? "OpenWork Free works on this device" : null;
-  if (!status) return null;
-  return <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs text-muted-foreground">
-    <span role="status">{status}</span>
-    {auth.status === "signed_out" ? <Button size="sm" variant="ghost" onClick={() => openAutoSignIn(undefined, signIn)}>Sign in to sync</Button> : null}
-  </div>;
 }
 
 type AutoAccessNoticeProps = {

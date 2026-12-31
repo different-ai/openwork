@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, FileText, NotebookPen, Plug, Table2, X, Zap, type LucideIcon } from "lucide-react";
+import { ArrowRight, CalendarDays, FileText, Globe, NotebookPen, Plug, Table2, X, Zap, type LucideIcon } from "lucide-react";
 import type { Glyph } from "@openwork/ui/modules";
 
 import { DEFAULT_MODEL } from "@/app/constants";
@@ -56,12 +56,14 @@ const DEFAULT_SUGGESTIONS: HeroSuggestion[] = [
   {
     kind: "summary",
     title: "Summarize my week",
+    icon: CalendarDays,
     description: "Pull highlights from email and calendar.",
     prompt: "Summarize my week: pull the highlights from my connected email and calendar and give me a short digest of what happened and what needs my attention.",
   },
   {
     kind: "spreadsheet",
     title: "Clean up a spreadsheet",
+    icon: Table2,
     description: "Drop in a CSV and describe the result you want.",
     sample: true,
     prompt: "Create a sample CSV file with 20 rows of fake customer data (name, email, company, revenue). Then show me a summary of the data.",
@@ -69,12 +71,14 @@ const DEFAULT_SUGGESTIONS: HeroSuggestion[] = [
   {
     kind: "document",
     title: "Draft a document",
+    icon: FileText,
     description: "Reports, emails, or briefs from a few bullet points.",
     prompt: "Draft a one-page project brief. Ask me for the bullet points you need, then turn them into a clear, well-structured document.",
   },
   {
     kind: "browser",
     title: "Automate a web task",
+    icon: Globe,
     description: "Use the built-in browser for repetitive steps.",
     prompt: "Open craigslist.org in the browser and search for couches for sale. Show me the top 5 results with prices.",
   },
@@ -190,8 +194,8 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
       ...(props.connectedAppSuggestions ?? []).map<HeroSuggestion>(suggestion => ({ ...suggestion, kind: "connectedApp", logo: onboardingConnectorLogo(suggestion.title), icon: Plug, requiresEmptyDraft: true })),
       { kind: "connection", title: "Connect an app", icon: Plug, description: "Choose a connector from your Library.", prompt: "", open: () => props.onLibraryStart?.("connection") },
       { kind: "skill", title: "Create a skill", icon: NotebookPen, description: "Save reusable instructions in your Library.", prompt: "", open: () => props.onLibraryStart?.("skill") },
-      { ...DEFAULT_SUGGESTIONS[1], icon: Table2 },
-      { ...DEFAULT_SUGGESTIONS[2], icon: FileText },
+      DEFAULT_SUGGESTIONS[1],
+      DEFAULT_SUGGESTIONS[2],
     ] satisfies HeroSuggestion[]).slice(0, 4) : DEFAULT_SUGGESTIONS;
 
   const submit = async (
@@ -229,7 +233,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
       ) : (
         <div data-empty-greeting hidden={hideIntroduction} className="text-center max-lg:pt-6">
           <PublicPart path="session.newTask.greeting" value={{ label: "What do you need done?" }} active={!hideIntroduction}>
-            {({ label }) => <h2 className="text-lg font-medium tracking-tight text-foreground">{label}</h2>}
+            {({ label }) => <h2 className="text-xl font-semibold tracking-tight text-foreground">{label}</h2>}
           </PublicPart>
         </div>
       )}
@@ -311,7 +315,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
         </PublicPart>
       ) : null}
 
-      {props.project ? !hideIntroduction && <ProjectChatList project={props.project} /> : <div data-empty-suggestions hidden={hideIntroduction} className={hideIntroduction ? "hidden" : "grid gap-2 sm:grid-cols-2"}>
+      {props.project ? !hideIntroduction && <ProjectChatList project={props.project} /> : <div data-empty-suggestions hidden={hideIntroduction} className={hideIntroduction ? "hidden" : "grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-x-2 gap-y-0.5"}>
         <PublicPart path="session.newTask.starters" active={!hideIntroduction} value={{ count: suggestions.length, source: starterSource }}>
           {suggestions.map((suggestion) => {
             const disabled = suggestion.requiresEmptyDraft && Boolean(prompt);
@@ -322,16 +326,16 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
             });
             const button = (label: string, onClick: () => void, Icon: Glyph | undefined = suggestion.icon) => (
               <DescriptiveButton
-                className="min-h-10 items-center rounded-xl bg-background px-3 py-2 text-foreground hover:border-foreground/20 hover:bg-muted/60 max-lg:min-h-11"
+                className="min-h-10 items-center gap-2.5 rounded-xl border-transparent px-4 py-2 font-normal text-dls-secondary hover:bg-muted/60 hover:text-foreground max-lg:min-h-11"
                 aria-label={`${label}: ${suggestion.description}`}
                 disabled={disabled}
                 title={disabled ? "Clear the draft to use this starter." : undefined}
                 onClick={onClick}
               >
                 {suggestion.logo ? <img src={suggestion.logo} alt="" className="size-4 shrink-0 object-contain" />
-                  : Icon && <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground group-hover/button:text-foreground" strokeWidth={1.5} />}
+                  : Icon && <Icon aria-hidden="true" className="size-4 shrink-0 group-hover/button:text-foreground" strokeWidth={1.5} />}
                 <DescriptiveButtonTitle>{label}</DescriptiveButtonTitle>
-                {Icon && <ArrowRight aria-hidden="true" className="ml-auto size-4 shrink-0 text-muted-foreground/70 transition-transform duration-150 ease-out motion-safe:group-hover/button:translate-x-0.5 motion-reduce:transition-none" strokeWidth={1.5} />}
+                {suggestion.open && <ArrowRight aria-hidden="true" className="ml-auto size-4 shrink-0 text-muted-foreground/70 transition-transform duration-150 ease-out motion-safe:group-hover/button:translate-x-0.5 motion-reduce:transition-none" strokeWidth={1.5} />}
               </DescriptiveButton>
             );
             const kind = suggestion.kind;
