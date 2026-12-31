@@ -20,6 +20,12 @@ function firstPlacement(width: number, height: number): WindowPlacement {
   };
 }
 
+function screenCorner(width: number, height: number): WindowPlacement {
+  const { screen } = window;
+  const origin = (key: "availLeft" | "availTop") => Number(Reflect.get(screen, key)) || 0;
+  return { left: origin("availLeft") + screen.availWidth - width - EDGE, top: origin("availTop") + EDGE, width, height };
+}
+
 function mirrorDocument(source: Document, target: Document) {
   let copies: Node[] = [];
   let frame: number | null = null;
@@ -84,7 +90,7 @@ export function openFloatingWindow({ name, title, width, height, placementKey = 
   onClosed: () => void;
 }): (() => void) | null {
   if (!canFloat()) return null;
-  const { left, top, width: w, height: h } = (remember ? placements.get(placementKey) : undefined) ?? firstPlacement(width, height);
+  const { left, top, width: w, height: h } = remember ? placements.get(placementKey) ?? firstPlacement(width, height) : screenCorner(width, height);
   const popup = window.open("about:blank", `${FLOATING_VIEW_PREFIX}${name}`, `popup,width=${w},height=${h},left=${left},top=${top}`);
   if (!popup) return null;
   let stopMirror: (() => void) | undefined;
