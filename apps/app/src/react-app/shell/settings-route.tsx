@@ -113,6 +113,7 @@ import { buildExtensionItems } from "@/react-app/domains/settings/extension-item
 import { isOpenWorkExtensionEnabled, OPENWORK_EXTENSION_STATE_CHANGED } from "@/react-app/domains/settings/extension-state";
 import { PreferencesView } from "@/react-app/domains/settings/pages/preferences-view";
 import { GeneralSettingsView } from "@/react-app/domains/settings/pages/general-view";
+import { OpencodeConnectionsImport } from "@/react-app/domains/connections/opencode-connections-import";
 import { ProjectSettingsView } from "@/react-app/domains/settings/pages/project-settings-view";
 import { AuthorizedFoldersPanel } from "@/react-app/domains/settings/panels/authorized-folders-panel";
 import { SandboxPanel } from "@/react-app/domains/settings/panels/sandbox-panel";
@@ -2488,6 +2489,9 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       case "general":
         return (
           <GeneralSettingsView
+            connectionImport={allowManageExtensions && opencodeConnectionsImport ? (
+              <OpencodeConnectionsImport key={opencodeConnectionsImport.workspaceId} source={opencodeConnectionsImport} stateOf={() => null} />
+            ) : null}
             onNavigateTab={(tab) => navigateSettingsPath(tab)}
             projects={project !== null}
             onOpenChatSettings={openChatSettings}

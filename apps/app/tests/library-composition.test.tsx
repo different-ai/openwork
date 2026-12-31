@@ -112,6 +112,89 @@ test("an organization connector credits its creator before sign-in and opens its
   expect(open).toHaveBeenCalledWith("mcp-connections/emc_notes");
 });
 
+test("routed connector sharing shows actual recipients and closes on organization change", async () => {
+  const { show } = await mount();
+  const { McpView } = await import("../src/react-app/domains/settings/pages/mcp-view");
+  const { ModulesContext } = await import("../src/react-app/kernel/modules/runtime");
+  const { readDenSettings } = await import("../src/app/lib/den");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: 0 } } });
+  const base = readDenSettings().baseUrl;
+  const connection = {
+    id: "emc_docs", name: "Docs", url: "https://docs.invalid", createdByYou: true,
+    authType: "none" as const, credentialMode: "shared" as const, exposeDirectly: true,
+    connected: true, connectedForMe: true, connectedAt: null,
+    access: { orgWide: false, memberIds: ["owner", "reader"], teamIds: [] },
+  };
+  function Member({ org }: { org: string }) {
+    const { setIsSignedIn, setActiveOrganization } = useCloudSession();
+    useEffect(() => {
+      setIsSignedIn(true);
+      setActiveOrganization({ id: org, name: org, slug: org, role: "owner" });
+    }, [org, setActiveOrganization, setIsSignedIn]);
+    return null;
+  }
+  const render = (org: string, detail = true) => {
+    const scope = [JSON.stringify([base, "principal"]), org];
+    client.setQueryData(["library-cloud-directory", ...scope], {
+      currentMemberId: "owner", teams: [], members: [
+        { id: "owner", name: "Owner", email: null }, { id: "reader", name: "Reader", email: null },
+      ],
+    });
+    client.setQueryData(["library-cloud-items", ...scope], []);
+    client.setQueryData(["library-cloud-access", ...scope], []);
+    client.setQueryData(["library-organization-role", base, "principal", org], "owner");
+    client.setQueryData(["library-connector-presets", base, org], []);
+    client.setQueryData(["library-account-connections", base, org, "principal"], [connection]);
+    return show(<MemoryRouter><QueryClientProvider client={client}><PlatformProvider value={createDefaultPlatform()}>
+      <DenAuthContext.Provider value={{ status: "signed_in", isSignedIn: true, verifiedIdentity: { principalId: "principal", organizationId: org },
+        user: null, error: null, refresh: async () => {} }}>
+        <CloudSessionProvider>
+          <Member org={org} />
+          <OrganizationNavigationContext.Provider value={{ open() {}, allowed: () => false, warm() {}, cancel() {} }}>
+            <ModulesContext.Provider value={{ current: () => true, enabled: true, modules: [], revision: 1, layout: null, setLayout: () => {}, run: async () => "" }}>
+              <McpView guidedConnectors connectorAccess createLibraryItem={async () => ""} busy={false} selectedWorkspaceRoot="" quickConnect={[]}
+                mcpServers={[]} mcpStatus={null} mcpLastUpdatedAt={null} mcpStatuses={{}} mcpConnectingName={null} allowManageExtensions
+                detailId={detail ? "org-mcp:emc_docs" : null} onDetailIdChange={() => {}}
+                installedCommands={[]} installedAgents={[]} availableConnectMcpServers={[]} installedSkills={[]} installedPlugins={[]}
+                orgMcpItems={[{ id: "org-mcp:emc_docs", name: "Docs", description: null, source: "org-connection", installState: "available",
+                  setupState: "needs_setup", active: false, enablement: null, resources: [], orgMcpConnection: connection }]}
+                connectMcp={async () => ({ ok: true })} authorizeMcp={() => {}} logoutMcpAuth={() => {}} removeMcp={() => {}} />
+            </ModulesContext.Provider>
+          </OrganizationNavigationContext.Provider>
+        </CloudSessionProvider>
+      </DenAuthContext.Provider>
+    </PlatformProvider></QueryClientProvider></MemoryRouter>);
+  };
+  await render("first");
+  expect(container.textContent).toContain("Who can use thisReader");
+  await act(async () => element('[aria-label="More Library actions"]').click());
+  const share = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Share");
+  if (!share) throw new Error("Missing Share");
+  await act(async () => share.click());
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Reader");
+  await render("second");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await render("first");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  const desktop = window.__OPENWORK_ELECTRON__;
+  try {
+    Reflect.set(window, "__OPENWORK_ELECTRON__", {});
+    await render("first", false);
+    await act(async () => element("[data-connector-access]").click());
+    const everyone = [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')]
+      .find(item => item.textContent === "Everyone at first");
+    if (!everyone) throw new Error("Missing organization-wide access option");
+    await act(async () => everyone.click());
+    expect(document.body.textContent).toContain("Everyone at first will be able to use Docs.");
+    await render("second", false);
+    expect(document.body.textContent).not.toContain("will be able to use Docs.");
+    await render("first", false);
+    expect(document.body.textContent).not.toContain("will be able to use Docs.");
+  } finally {
+    Reflect.set(window, "__OPENWORK_ELECTRON__", desktop);
+  }
+});
+
 test("opening a saved skill card shows only the matching Library instructions", async () => {
   const { show } = await mount();
   const { McpView } = await import("../src/react-app/domains/settings/pages/mcp-view");

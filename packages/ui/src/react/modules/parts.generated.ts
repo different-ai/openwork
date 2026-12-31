@@ -761,6 +761,13 @@ export type UI = {
       updates?: PartChange<Parts["chat.timeline.updates"], true>
     }
   }
+  cloud?: {
+    when?: PartCondition
+    signIn?: {
+      when?: PartCondition
+      button?: PartChange<Parts["cloud.signIn.button"], false>
+    }
+  }
   composer?: {
     when?: PartCondition
     attachments?: PartChange<Parts["composer.attachments"], true> & {
@@ -981,12 +988,14 @@ export type UI = {
     when?: PartCondition
     add?: {
       when?: PartCondition
+      back?: PartChange<Parts["connections.add.back"], false>
       heading?: PartChange<Parts["connections.add.heading"], true>
       name?: PartChange<Parts["connections.add.name"], true>
       oauth?: PartChange<Parts["connections.add.oauth"], true>
     }
     import?: {
       when?: PartCondition
+      dismiss?: PartChange<Parts["connections.import.dismiss"], false>
       preview?: PartChange<Parts["connections.import.preview"], true>
       receipt?: PartChange<Parts["connections.import.receipt"], true>
       row?: PartChange<Parts["connections.import.row"], true>
@@ -1477,6 +1486,7 @@ export type UI = {
       send?: PartChange<Parts["library.accessRequest.send"], true>
       status?: PartChange<Parts["library.accessRequest.status"], true>
     }
+    accountView?: PartChange<Parts["library.accountView"], true>
     add?: PartChange<Parts["library.add"], true> & {
       direct?: PartChange<Parts["library.add.direct"], true>
       picker?: PartChange<Parts["library.add.picker"], true> & {
@@ -1525,7 +1535,9 @@ export type UI = {
       dialog?: PartChange<Parts["library.connector.dialog"], true>
       heading?: PartChange<Parts["library.connector.heading"], true>
       mark?: PartChange<Parts["library.connector.mark"], true>
+      scope?: PartChange<Parts["library.connector.scope"], false>
       search?: PartChange<Parts["library.connector.search"], true>
+      tabs?: PartChange<Parts["library.connector.tabs"], false>
     }
     create?: {
       when?: PartCondition
@@ -1571,6 +1583,9 @@ export type UI = {
       options?: PartChange<Parts["library.detail.options"], true>
       unavailable?: PartChange<Parts["library.detail.unavailable"], false>
     }
+    dialog?: PartChange<Parts["library.dialog"], false> & {
+      back?: PartChange<Parts["library.dialog.back"], false>
+    }
     edit?: {
       when?: PartCondition
       cancel?: PartChange<Parts["library.edit.cancel"], true>
@@ -1605,6 +1620,7 @@ export type UI = {
         }
         options?: PartChange<Parts["library.inventory.entry.options"], true>
       }
+      preview?: PartChange<Parts["library.inventory.preview"], false>
       section?: PartChange<Parts["library.inventory.section"], false> & {
         heading?: PartChange<Parts["library.inventory.section.heading"], false>
       }
@@ -3869,9 +3885,11 @@ export const partDefinitions = {
   "connections.signIn.mcp": { fields: [], data: ["phase"], preserve: true },
   "connections.signIn.mcp.guidance": { fields: ["label","visible"], data: ["label"], preserve: false },
   "connections.add.heading": { fields: ["title"], data: ["title"], preserve: true },
+  "connections.add.back": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
   "connections.add.name": { fields: ["placeholder"], data: ["placeholder"], preserve: true },
   "connections.add.oauth": { fields: [], data: [], preserve: true },
   "connections.import.preview": { fields: [], data: ["available","busy","problems"], preserve: true },
+  "connections.import.dismiss": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
   "connections.import.receipt": { fields: [], data: ["imported"], preserve: true },
   "connections.import.row": { fields: [], data: ["attention","blocked"], preserve: true },
   "dashboard.navigation": { fields: [], data: [], preserve: true },
@@ -4411,6 +4429,8 @@ export const partDefinitions = {
   "library.connector.choice": { fields: [], data: ["custom"], preserve: true },
   "library.connector.mark": { fields: [], data: ["custom"], preserve: true },
   "library.connector.destination": { fields: ["icon"], data: ["Icon","disabled","place"], preserve: true },
+  "library.connector.scope": { fields: ["label","visible"], data: ["label","scope"], preserve: false },
+  "library.connector.tabs": { fields: ["label","visible"], data: ["cloud","label"], preserve: false },
   "library.connector.access": { fields: ["icon","label"], data: ["Icon","label","place"], preserve: true },
   "library.connector.access.trigger": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
   "library.connector.access.option": { fields: ["icon","label"], data: ["Icon","label","place","selected"], preserve: true },
@@ -4510,6 +4530,7 @@ export const partDefinitions = {
   "library.setup.cancel": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "library.setup.notice": { fields: [], data: ["locked","needsSetup"], preserve: true },
   "library.setup.secret": { fields: [], data: ["disabled"], preserve: true },
+  "library.accountView": { fields: [], data: [], preserve: true },
   "library.view": { fields: ["visible"], data: [], preserve: false },
   "library.heading": { fields: ["label","visible"], data: ["label"], preserve: false },
   "library.toolbar": { fields: [], data: ["browsing","category","guided"], preserve: true },
@@ -4524,6 +4545,9 @@ export const partDefinitions = {
   "library.add": { fields: ["label"], data: ["disabled","label","pending"], preserve: true },
   "library.catalog": { fields: [], data: ["guided","preview","state"], preserve: true },
   "library.inventory": { fields: ["visible"], data: ["category","count","loading","onlyNeedsSignIn","searching","signedOut"], preserve: false },
+  "library.inventory.preview": { fields: ["visible"], data: ["disabled"], preserve: false },
+  "library.dialog": { fields: ["visible"], data: ["busy"], preserve: false },
+  "library.dialog.back": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
   "library.inventory.section": { fields: [], data: ["count","section","slots"], preserve: false },
   "library.inventory.section.heading": { fields: ["label","visible"], data: ["label","locked","section"], preserve: false },
   "library.inventory.entry": { fields: [], data: ["connecting","disabled","kind","slots","status"], preserve: false },
@@ -4545,6 +4569,7 @@ export const partDefinitions = {
   "library.detail.menuItem": { fields: ["label"], data: ["kind","label"], preserve: true },
   "library.detail.connect": { fields: ["label"], data: ["busy","label"], preserve: true },
   "library.inventory.signUp": { fields: [], data: [], preserve: true },
+  "cloud.signIn.button": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
   "library.inventory.entry.cancelSignIn": { fields: ["label"], data: ["label"], preserve: true },
   "library.setup": { fields: [], data: ["guided"], preserve: true },
   "library.setup.providerSettings": { fields: [], data: [], preserve: true },

@@ -63,7 +63,7 @@ function ExtensionIcon(props: {
   );
 }
 
-function connectorTitle(name: string) {
+export function connectorTitle(name: string) {
   const [title, slug, extra] = name.split(" / ");
   if (!title || !slug || extra !== undefined) return name;
   const normalized = title.toLowerCase().replace(/[\s_-]+/g, "-");

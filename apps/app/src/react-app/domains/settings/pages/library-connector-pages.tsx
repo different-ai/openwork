@@ -329,6 +329,8 @@ export function LibraryConnectorCatalogPage(props: {
 }
 
 export function LibraryConnectorSetupPage(props: {
+  dialog?: boolean;
+  onDismiss?: () => void;
   guided?: boolean;
   preset: DenExternalMcpPreset;
   canSetUpOrganizationApp: boolean;
@@ -416,6 +418,8 @@ export function LibraryConnectorSetupPage(props: {
 
   return (
     <LibraryPage
+      dialog={props.dialog}
+      onDismiss={props.onDismiss}
       title={t("extensions.connector_setup_title", { name: preset.displayName })}
       subtitle={connectorSummary(preset)}
       icon={<ConnectorIcon preset={preset} size="md" guided={props.guided} />}
@@ -426,9 +430,9 @@ export function LibraryConnectorSetupPage(props: {
       footerNote={needsOrganizationApp ? undefined : t("extensions.add_page_just_me_note")}
       actions={(
         <>
-          <PublicPart path="library.setup.cancel" value={{ label: props.guided ? t("extensions.connector_go_back") : t("common.cancel"), disabled: busy }}>
+          <PublicPart path="library.setup.cancel" value={{ label: props.guided && !props.dialog ? t("extensions.connector_go_back") : t("common.cancel"), disabled: busy }}>
             {({ label }) => (
-              <Button type="button" variant="outline" disabled={busy} onClick={props.guided ? props.onCatalog : props.onBack}>{label}</Button>
+              <Button type="button" variant="outline" disabled={busy} onClick={props.onDismiss ?? (props.guided ? props.onCatalog : props.onBack)}>{label}</Button>
             )}
           </PublicPart>
           {primaryAction}

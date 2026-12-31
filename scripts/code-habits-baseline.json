@@ -158,7 +158,7 @@
     "apps/app/src/react-app/domains/settings/pages/library-add-kind-picker.tsx": 1,
     "apps/app/src/react-app/domains/settings/pages/library-page.tsx": 1,
     "apps/app/src/react-app/domains/settings/pages/mcp-server-check-list.tsx": 1,
-    "apps/app/src/react-app/domains/settings/pages/mcp-view.tsx": 9,
+    "apps/app/src/react-app/domains/settings/pages/mcp-view.tsx": 8,
     "apps/app/src/react-app/domains/settings/pages/updates-view.tsx": 1,
     "apps/app/src/react-app/domains/settings/panels/authorized-folders-panel.tsx": 1,
     "apps/app/src/react-app/domains/settings/panels/effective-permissions-panel.tsx": 1,

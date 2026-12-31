@@ -19,6 +19,7 @@ export type Parts = {
   "library.detail.connect": { label: string; busy: boolean }
   /** @preserve */
   "library.inventory.signUp": {}
+  "cloud.signIn.button": { label: string; disabled: boolean }
   /** @preserve */
   "library.inventory.entry.cancelSignIn": { label: string }
   /** @preserve */
