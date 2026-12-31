@@ -20,6 +20,10 @@ The chat reads history, status, questions and approvals through Desktop's OpenCo
 | Live updates | `GET /api/event`. Only `session.*`, `permission.*`, `form.*` and `server.connected` events pass. Private prompt context is removed. At most eight streams per member, each closed after four minutes |
 | Change | rename and archive (`PATCH` title or archived only), delete an idle root chat, fork, chat-only revert and restore, stop, question and one-time approval replies, model |
 
+**Side chats** use the same private chat directory as independent chats. Starting a side chat sends `POST /api/session/:parentID/side-chat` with an optional title and ownership flag. The member's engine checks the parent and the nesting limit, then creates an independent session with an `openworkSessionLink`. A side chat has its own transcript and approvals. It can continue while its parent runs. The native `parentID` field remains reserved for delegated sessions.
+
+Moving a side chat to the top level or returning it uses `PATCH /api/session/:id/side-chat` with the existing parent ID and an ownership flag. The client rereads the result. A caller cannot choose a new parent or set arbitrary metadata. Deploy the chat worker before rolling out a client that uses these routes.
+
 **Delete session** removes the selected Cloud chat and its messages. Finish or stop the task and clear queued messages first. Forks and files saved on the Computer stay available. A delayed create request cannot reopen a deleted chat.
 
 Everything else returns 404, including config, credentials, plugins, terminals, shell and arbitrary metadata.
@@ -34,7 +38,7 @@ If the engine route is missing, for example an older server, the chat falls back
 
 Open the same Cloud chat in both windows. A message sent in either window and its reply appear in the other window. Unsent drafts stay on the device where you type them. Local-only sessions stay local. The member status request stays open while the chat is visible, including when idle. Den signals accepted sends, answers and stops. The worker reports native completion and permission events through the private relay. A wake-up carries only the scoped chat reference; each viewer rereads the verified conversation. Bounded status checks still recover missed events. Visible clients also read a short-lived preview of the running assistant message. OpenCode text events are coalesced in memory on the owner's cell. The gateway forwards the authenticated cursor to Den, which checks membership, feature and Web access. This view contains only assistant text and its native message ID, never reasoning, tool arguments or credentials. The view is limited to 32,768 characters, expires after two idle minutes and clears on completion. A lost preview falls back to verified history. The durable transcript remains authoritative, including for longer answers.
 
-Desktop and Web use Den's chat directory and the same native session ID. Den authenticates membership and derives the owner from the organization and user. Only the server knows the private chat cell address and service token. Each owner has a SQLite-backed Durable Object running `@opencode/sdk/workerd` 2.4.6. The `/cloud-chats` Web route skips the workspace boot path.
+Desktop and Web use Den's chat directory and the same native session ID. Den authenticates membership and derives the owner from the organization and user. Only the server knows the private chat cell address and service token. Each owner has a SQLite-backed Durable Object running `@opencode/sdk/workerd` 2.4.6. On hosted Web with Cloud chats and Chat and Projects enabled, `/cloud-chats` and valid `?chat=…` links open the shared sidebar after sign-in and Web access checks. The shared route keeps the native chat ID and uses the member's Cloud engine without starting a Computer. Task links stay in the task view. Existing Classic and Projects choices still apply.
 
 With `cloudChats` enabled for the member, `remote-session:create` with the default or Cloud target creates a chat in this directory. Its `ses_owcloud` ID routes follow-ups, status and events to the same cell, even for callers that only retain the ID. Den checks access on each request. If the cell is unavailable, the handoff reports the error instead of provisioning a separate Web instance. Existing Web sessions keep their original route.
 
@@ -136,7 +140,7 @@ Reconnecting the client keeps an outstanding decision; if workerd restarts durin
 
 ![The same chat on Web after a full reload, with both runs in history](./reopened.png)
 
-A private conversation has its own durable ID, creator, native session ID and a reserved, empty project field. Each turn records who requested it, the selected Computer, folder reference, selection revision, time and status. **Run history** shows the most recent 100 turns. Changing the selection affects the next turn only. Wait for active and queued turns to finish before changing computers. If the selection changes automatically before a queued message starts, the inbox holds the message instead of using a different computer. Remove the held message and send it again from your draft to use the current selection. Retrying an accepted message ID does not start a second run; different input conflicts. An interrupted turn is not replayed after a restart. This is not a shared project or a sync of local files.
+A private conversation has its own durable ID, creator, native session ID and a reserved, empty native project field. [Projects](../chat-and-projects/README.md) file the chat separately in the member's private chat storage. Each turn records who requested it, the selected Computer, folder reference, selection revision, time and status. **Run history** shows the most recent 100 turns. Changing the selection affects the next turn only. Wait for active and queued turns to finish before changing computers. If the selection changes automatically before a queued message starts, the inbox holds the message instead of using a different computer. Remove the held message and send it again from your draft to use the current selection. Retrying an accepted message ID does not start a second run; different input conflicts. An interrupted turn is not replayed after a restart. This is not a shared project or a sync of local files.
 
 Open the Computer picker in the top bar before sending. On a new chat, choose **Start a session on a computer** to send a text task to an online, registered computer that allows remote sessions. It uses that computer's active workspace and default model. This starts a separate session, not a Cloud chat. To keep the conversation in Cloud, select a Computer as a tool target instead. In an existing Cloud chat, the picker changes only the next turn's tool target. **Run history** shows which computer handled each turn. Offline and unavailable rows cannot run tasks.
 
@@ -204,16 +208,25 @@ Hidden files and folders are left out, along with `node_modules`, `__MACOSX`, `T
 
 A folder counts toward the same limits as other attachments: 20 files and 20 MiB for each message, including files already in the draft. A path can be 512 characters and 16 folders deep, and each name follows the same rules as an attached file. A folder over any limit is refused whole, with nothing attached. Choose a smaller folder or attach fewer files. Add one folder at a time.
 
-The files belong to the private chat. They are not written to a Computer or a sandbox, so a tool running on a Computer does not find the folder on disk.
+Attachments stay in the private chat. Sending a message does not copy them to a Computer.
+
+If you can use a computer in Workbot, select an available Web computer in this chat and choose **Copy to computer** beside the attachment. Check the computer name before copying. The computer may wake up. OpenWork places a copy of the original file in a new folder inside the computer inbox. Select the path shown under the attachment to use it in the chat, or find the copy in **Working folder**. Every copy has its own path, even when two files have the same name. Changes on disk leave the chat attachment intact.
+
+If the computer disables inbox uploads, you can still download the attachment. After changing computers, check the original inbox before trying a copy again.
 
 ### Open a file from the chat
 
-Click a file name in a reply to open it beside the chat, in the same file panel local chats use. The file is read live from the selected Computer, so **Reload file** shows what is on disk now. Choosing a different Computer reloads the open file from that Computer. A web page opens running: its own stylesheets and scripts from the shared folder are inlined and the page runs in a sandboxed frame. Markdown renders as a document. Pages and Markdown have **Preview** and **Code** views, and **Code** shows the file as written. A CSV opens as a table and other text opens as code.
+Click a file name in a reply to open it beside the chat, in the same file panel local chats use. The file is read live from the selected Computer, so **Reload file** shows what is on disk now. After changing Computers, reopen the file from the new working folder. A web page opens running: its own stylesheets and scripts from the shared folder are inlined and the page runs in a sandboxed frame. Markdown renders as a document. Pages and Markdown have **Preview** and **Code** views, and **Code** shows the file as written. A CSV opens as a table and other text opens as code.
 
-Files open view-only: there is no **Edit** button, no file list and nothing is saved back to the Computer. Only the member who owns the chat can open files, and only from the folder shared with that chat. A path outside the shared folder, a stale Computer selection and a missing file are refused with a plain message. What opens depends on the Computer:
+If you can use a computer in Workbot, select an available Web computer you own and open **Working folder** to browse its shared files. You can also type `@` and part of a name. Computer matches start with `/shared/`. Earlier attachments still refer to the chat copy. Searching the computer or opening its folder can wake it.
+
+You can edit supported files on that Web computer. If another edit or a selection change interrupts a save, check the original file and reopen it before trying again. On older computers, a folder name that the server interprets as a workspace alias can prevent the file from opening. Other computer types keep their existing view-only access.
+
+Only the member who owns the chat can open files, and only from the folder shared with that chat. A path outside the shared folder, a stale Computer selection and a missing file are refused with a plain message. What opens depends on the Computer:
 
 | Computer | Opens | Limit | Download |
 | --- | --- | --- | --- |
+| Existing Web computer | Shared files, including editable text and spreadsheets | 12 MB to read, 5 MB to save | Original file up to 12 MB |
 | Cloud sandbox | PowerPoint, Word, Excel, images, PDF, pages, Markdown, CSV and other text | 12 MB per file. Text is shown up to 1 MB | Any file type up to 12 MB |
 | Registered Desktop sandbox | Office files, images, PDF and text | 12 MB per file. Text previews use the 128 KB read tool | Original file up to 12 MB |
 | Local test bridge | UTF-8 text only | 128 KB | A copy of the text |

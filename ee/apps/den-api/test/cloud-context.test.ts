@@ -7,6 +7,7 @@ import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { AGENT_MCP_GUIDANCE_URI, createAgentMcpServer } from "../src/mcp/agent-server.js"
 import { createCloudChatContext } from "../src/remote-sessions/cloud-context.js"
 
+const automationGuide = "- When asked to create an Automation, including a recurring or calendar-triggered task, help draft the instructions and direct the person to Automations in the sidebar to set the trigger and save. Never claim it was scheduled here.\n"
 const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 
 const suffix = "00000000000000000000000001"
@@ -48,6 +49,7 @@ test("builds fresh member-scoped context with runtime facts, real tools, and esc
   const result = await createCloudChatContext(deps)(actor, { locale: "fr-ca" })
   const { context } = result
   assert.match(context, /OpenWork/)
+  assert.match(context, /Automations in the sidebar/)
   assert.match(context, /^Today's date: Mon 2026-12-14\. The person's time zone is not known; don't infer it from the Cloud host\.$/m)
   assert.doesNotMatch(context, /22:21:07/)
   assert.deepEqual(Object.keys(result), ["context"])
@@ -64,7 +66,8 @@ test("builds fresh member-scoped context with runtime facts, real tools, and esc
   assert.match(context, /cloud_connector_act/)
   assert.match(context, /Plan is read-only/)
   assert.doesNotMatch(context, /Connector writes are not available|Cloud read scope/)
-  assert.doesNotMatch(context, /\b(?:workspaces?|groups?|artifacts?|automations?)\b|cloud_connector_call|openwork_context|openwork-cloud_/i)
+  assert.ok(context.includes(automationGuide))
+  assert.doesNotMatch(context.replace(automationGuide, ""), /\b(?:workspaces?|groups?|artifacts?|automations?)\b|cloud_connector_call|openwork_context|openwork-cloud_/i)
   assert.doesNotMatch(context, /sample-secret|missing-capability|<system>|\u202e|(?:usr|org|om)_000/)
   assert.equal(context.match(/<\/skill_inventory>/g)?.length, 1)
   assert.deepEqual(entries(context, "organization_instructions"), [{ content: "Organization rule" }, { content: "Assigned rule" }])
@@ -83,11 +86,11 @@ test("keeps the system context byte-identical across turns on the same UTC date"
   assert.match(followUp.context, /Today's date: Tue 2026-12-15/)
 })
 
-test("leaves legacy Cloud context byte-identical unless tools and artifact servers are both on", async () => {
+test("keeps the rest of the legacy Cloud context byte-identical unless tools and artifact servers are both on", async () => {
   const original = "8abd9147a5ea0bd7c19b0359c63eeea9e37e1baa0d564c502b55e196a458e70f"
   for (const [agentTools, appMcpServersEnabled] of [[undefined, true], [false, true], [true, false]]) {
     const { context } = await createCloudChatContext({ ...deps, appMcpServersEnabled })(actor, { locale: "fr-ca", agentTools })
-    assert.equal(digest(context), original)
+    assert.equal(digest(context.replace(automationGuide, "")), original)
   }
 })
 

@@ -16,6 +16,7 @@ import type {
   UpdatePersonalAgent,
 } from "@openwork/types/den/personal-agents"
 import { archiveAgentRoutines, repinAgentRoutines } from "../automations/repository.js"
+import { bindAgent, renameAgentFolder } from "../drives/runner.js"
 import { db } from "../db.js"
 import { readSubjectToolPolicies, readSubjectToolPolicy, replaceSubjectToolPolicy } from "../tool-permissions/rules.js"
 import { peopleMemberCondition } from "../setup-agent-members.js"
@@ -252,6 +253,7 @@ export const personalAgentRepository = {
           created_at: now,
           updated_at: now,
         })
+        await bindAgent(tx, { organizationId, memberId: ownerMemberId }, agentId, input.definition.name)
         await insertStarterRecordPermissions(tx, { organizationId, agentId, createdByMemberId: ownerMemberId, now })
         if (Object.keys(input.toolPolicy.connections).length || Object.keys(input.toolPolicy.tools).length) {
           await replaceSubjectToolPolicy({ organizationId: input.organizationId, kind: "agent", id: agentId }, input.toolPolicy, input.ownerMemberId, tx)
@@ -328,6 +330,7 @@ export const personalAgentRepository = {
         tools: toolsChanged,
         budget: definition.monthlyBudgetMicros !== current.monthly_budget_micros,
       }
+      if (changed.name && input.changes.name) await renameAgentFolder(tx, agent.organization_id, agent.id, input.changes.name)
       if (digest === current.digest.slice(0, 64)) {
         await tx.update(PersonalAgentTable).set({ name: input.changes.name ?? agent.name, updated_at: now })
           .where(eq(PersonalAgentTable.id, agent.id))

@@ -1,14 +1,16 @@
 import { afterAll, afterEach, beforeAll, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type ReactNode } from "react";
+import { act, useEffect, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { moduleView } from "@openwork/types/modules";
 import { compose, createPartHost, PublicParts, type ClientApp, type Decisions, type UI } from "@openwork/ui/modules";
 import { DenAuthContext } from "../src/react-app/kernel/den-auth-context";
 import { TextComposerSlot, type TextComposerProps } from "../src/react-app/kernel/text-composer-slot";
-import { CloudSessionProvider } from "../src/react-app/domains/settings/cloud/cloud-session-provider";
+import { createDefaultPlatform, PlatformProvider } from "../src/react-app/kernel/platform";
+import { CloudSessionProvider, useCloudSession } from "../src/react-app/domains/settings/cloud/cloud-session-provider";
+import { OrganizationNavigationContext } from "../src/react-app/infra/organization-navigation";
 
 type Library = NonNullable<UI["library"]>;
 const owned = !GlobalRegistrator.isRegistered;
@@ -63,6 +65,136 @@ function Draft({ draft, onDraftChange, label }: TextComposerProps) {
   return <button data-draft={label} onClick={() => onDraftChange(label + " note")}>{draft}</button>;
 }
 
+test("an organization connector credits its creator before sign-in and opens its exact Admin page", async () => {
+  const { show } = await mount();
+  const { McpView } = await import("../src/react-app/domains/settings/pages/mcp-view");
+  const { ModulesContext } = await import("../src/react-app/kernel/modules/runtime");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const open = mock((_destination?: string) => {});
+  const connection = {
+    id: "emc_notes", name: "Notes", url: "https://notes.example.test", createdByName: "Alex Example",
+    authType: "apikey" as const, credentialMode: "per_member" as const, exposeDirectly: true,
+    connected: false, connectedForMe: false, connectedAt: null,
+  };
+  function Member() {
+    const { setIsSignedIn } = useCloudSession();
+    useEffect(() => setIsSignedIn(true), [setIsSignedIn]);
+    return null;
+  }
+  await show(
+    <MemoryRouter>
+      <QueryClientProvider client={client}><PlatformProvider value={createDefaultPlatform()}>
+        <DenAuthContext.Provider value={{ status: "signed_out", isSignedIn: false, verifiedIdentity: null, user: null, error: null, refresh: async () => {} }}>
+          <CloudSessionProvider>
+            <Member />
+            <OrganizationNavigationContext.Provider value={{ open, allowed: path => path === "mcp-connections/emc_notes", warm() {}, cancel() {} }}>
+              <ModulesContext.Provider value={{ current: () => true, enabled: true, modules: [], revision: 1, layout: null, setLayout: () => {}, run: async () => "" }}>
+                <McpView busy={false} selectedWorkspaceRoot="" quickConnect={[]} mcpServers={[]} mcpStatus={null}
+                  mcpLastUpdatedAt={null} mcpStatuses={{}} mcpConnectingName={null} allowManageExtensions={false}
+                  detailId="org-mcp:emc_notes" onDetailIdChange={() => {}}
+                  installedCommands={[]} installedAgents={[]} availableConnectMcpServers={[]} installedSkills={[]} installedPlugins={[]}
+                  orgMcpItems={[{ id: "org-mcp:emc_notes", name: "Notes", description: null, source: "org-connection", installState: "available",
+                    setupState: "needs_setup", active: false, enablement: null, resources: [], orgMcpConnection: connection }]}
+                  connectMcp={async () => ({ ok: true })} authorizeMcp={() => {}} logoutMcpAuth={() => {}} removeMcp={() => {}} />
+              </ModulesContext.Provider>
+            </OrganizationNavigationContext.Provider>
+          </CloudSessionProvider>
+        </DenAuthContext.Provider>
+      </PlatformProvider></QueryClientProvider>
+    </MemoryRouter>,
+  );
+  expect(document.body.textContent).toContain("Added byAlex Example");
+  expect(container.textContent).not.toContain("Close");
+  await act(async () => element('[aria-label="More Library actions"]').click());
+  const button = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(entry => entry.textContent === "Open in Admin");
+  if (!button) throw new Error("Missing Open in Admin action");
+  await act(async () => button.click());
+  expect(open).toHaveBeenCalledWith("mcp-connections/emc_notes");
+});
+
+test("routed connector sharing shows actual recipients and closes on organization change", async () => {
+  const { show } = await mount();
+  const { McpView } = await import("../src/react-app/domains/settings/pages/mcp-view");
+  const { ModulesContext } = await import("../src/react-app/kernel/modules/runtime");
+  const { readDenSettings } = await import("../src/app/lib/den");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: 0 } } });
+  const base = readDenSettings().baseUrl;
+  const connection = {
+    id: "emc_docs", name: "Docs", url: "https://docs.invalid", createdByYou: true,
+    authType: "none" as const, credentialMode: "shared" as const, exposeDirectly: true,
+    connected: true, connectedForMe: true, connectedAt: null,
+    access: { orgWide: false, memberIds: ["owner", "reader"], teamIds: [] },
+  };
+  function Member({ org }: { org: string }) {
+    const { setIsSignedIn, setActiveOrganization } = useCloudSession();
+    useEffect(() => {
+      setIsSignedIn(true);
+      setActiveOrganization({ id: org, name: org, slug: org, role: "owner" });
+    }, [org, setActiveOrganization, setIsSignedIn]);
+    return null;
+  }
+  const render = (org: string, detail = true) => {
+    const scope = [JSON.stringify([base, "principal"]), org];
+    client.setQueryData(["library-cloud-directory", ...scope], {
+      currentMemberId: "owner", teams: [], members: [
+        { id: "owner", name: "Owner", email: null }, { id: "reader", name: "Reader", email: null },
+      ],
+    });
+    client.setQueryData(["library-cloud-items", ...scope], []);
+    client.setQueryData(["library-cloud-access", ...scope], []);
+    client.setQueryData(["library-organization-role", base, "principal", org], "owner");
+    client.setQueryData(["library-connector-presets", base, org], []);
+    client.setQueryData(["library-account-connections", base, org, "principal"], [connection]);
+    return show(<MemoryRouter><QueryClientProvider client={client}><PlatformProvider value={createDefaultPlatform()}>
+      <DenAuthContext.Provider value={{ status: "signed_in", isSignedIn: true, verifiedIdentity: { principalId: "principal", organizationId: org },
+        user: null, error: null, refresh: async () => {} }}>
+        <CloudSessionProvider>
+          <Member org={org} />
+          <OrganizationNavigationContext.Provider value={{ open() {}, allowed: () => false, warm() {}, cancel() {} }}>
+            <ModulesContext.Provider value={{ current: () => true, enabled: true, modules: [], revision: 1, layout: null, setLayout: () => {}, run: async () => "" }}>
+              <McpView guidedConnectors connectorAccess createLibraryItem={async () => ""} busy={false} selectedWorkspaceRoot="" quickConnect={[]}
+                mcpServers={[]} mcpStatus={null} mcpLastUpdatedAt={null} mcpStatuses={{}} mcpConnectingName={null} allowManageExtensions
+                detailId={detail ? "org-mcp:emc_docs" : null} onDetailIdChange={() => {}}
+                installedCommands={[]} installedAgents={[]} availableConnectMcpServers={[]} installedSkills={[]} installedPlugins={[]}
+                orgMcpItems={[{ id: "org-mcp:emc_docs", name: "Docs", description: null, source: "org-connection", installState: "available",
+                  setupState: "needs_setup", active: false, enablement: null, resources: [], orgMcpConnection: connection }]}
+                connectMcp={async () => ({ ok: true })} authorizeMcp={() => {}} logoutMcpAuth={() => {}} removeMcp={() => {}} />
+            </ModulesContext.Provider>
+          </OrganizationNavigationContext.Provider>
+        </CloudSessionProvider>
+      </DenAuthContext.Provider>
+    </PlatformProvider></QueryClientProvider></MemoryRouter>);
+  };
+  await render("first");
+  expect(container.textContent).toContain("Who can use thisReader");
+  await act(async () => element('[aria-label="More Library actions"]').click());
+  const share = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Share");
+  if (!share) throw new Error("Missing Share");
+  await act(async () => share.click());
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Reader");
+  await render("second");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await render("first");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  const desktop = window.__OPENWORK_ELECTRON__;
+  try {
+    Reflect.set(window, "__OPENWORK_ELECTRON__", {});
+    await render("first", false);
+    await act(async () => element("[data-connector-access]").click());
+    const everyone = [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')]
+      .find(item => item.textContent === "Everyone at first");
+    if (!everyone) throw new Error("Missing organization-wide access option");
+    await act(async () => everyone.click());
+    expect(document.body.textContent).toContain("Everyone at first will be able to use Docs.");
+    await render("second", false);
+    expect(document.body.textContent).not.toContain("will be able to use Docs.");
+    await render("first", false);
+    expect(document.body.textContent).not.toContain("will be able to use Docs.");
+  } finally {
+    Reflect.set(window, "__OPENWORK_ELECTRON__", desktop);
+  }
+});
+
 test("opening a saved skill card shows only the matching Library instructions", async () => {
   const { show } = await mount();
   const { McpView } = await import("../src/react-app/domains/settings/pages/mcp-view");
@@ -76,7 +208,7 @@ test("opening a saved skill card shows only the matching Library instructions", 
   const other = { ...skill, path: "openwork-connect://me-library/plg_other/cob_other", content: "Other Library instructions" };
   const render = (available: boolean) => show(
     <MemoryRouter>
-      <QueryClientProvider client={client}>
+      <QueryClientProvider client={client}><PlatformProvider value={createDefaultPlatform()}>
         <DenAuthContext.Provider value={{ status: "signed_out", isSignedIn: false, verifiedIdentity: null, user: null, error: null, refresh: async () => {} }}>
           <CloudSessionProvider>
             <ModulesContext.Provider value={{ current: () => true, enabled: true, modules: [], revision: 1, layout: null, setLayout: () => {}, run: async () => "" }}>
@@ -93,7 +225,7 @@ test("opening a saved skill card shows only the matching Library instructions", 
             </ModulesContext.Provider>
           </CloudSessionProvider>
         </DenAuthContext.Provider>
-      </QueryClientProvider>
+      </PlatformProvider></QueryClientProvider>
     </MemoryRouter>,
   );
   await render(true);
@@ -125,7 +257,7 @@ test("the real Library keeps registry links, independent drafts and local search
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   await show(
     <MemoryRouter>
-      <QueryClientProvider client={client}>
+      <QueryClientProvider client={client}><PlatformProvider value={createDefaultPlatform()}>
         <DenAuthContext.Provider value={{ status: "signed_out", isSignedIn: false, verifiedIdentity: null, user: null, error: null, refresh: async () => {} }}>
           <CloudSessionProvider>
             <ModulesContext.Provider value={{ current: () => true, enabled: true, modules: [registered], revision: 1, layout: null, setLayout: () => {}, run: async () => "" }}>
@@ -138,7 +270,7 @@ test("the real Library keeps registry links, independent drafts and local search
             </ModulesContext.Provider>
           </CloudSessionProvider>
         </DenAuthContext.Provider>
-      </QueryClientProvider>
+      </PlatformProvider></QueryClientProvider>
     </MemoryRouter>,
   );
   const first = element("button[data-draft=First]");
@@ -151,7 +283,11 @@ test("the real Library keeps registry links, independent drafts and local search
     toolbar: { search: { placeholder: "Find a skill" } },
     inventory: { render: ({ count }) => <article>{count} matches</article> },
   });
-  expect(element("article").textContent).toBe("1 matches");
+  expect(element("article").textContent).toBe("0 matches");
+  const tabs = [...container.querySelectorAll("button[aria-pressed]")];
+  expect(tabs[0]?.textContent).toBe("Connectors");
+  expect(tabs[0]?.getAttribute("aria-pressed")).toBe("true");
+  expect(tabs.some(tab => tab.textContent === "All")).toBe(false);
   expect(element("[data-testid=manage-extensions-policy-notice]")).toBeDefined();
   expect(element("[data-module-library] button[data-public-ui]")).toBe(launch);
   expect(launch.textContent).toBe("Open desk");
@@ -164,6 +300,7 @@ test("the real Library keeps registry links, independent drafts and local search
   if (!skills) throw new Error("Missing Skills category");
   await act(async () => skills.click());
   expect(filter).toHaveBeenCalledWith("skill");
+  expect(element("article").textContent).toBe("1 matches");
   expect(skills.getAttribute("aria-pressed")).toBe("true");
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "local");

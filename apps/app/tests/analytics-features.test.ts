@@ -9,6 +9,19 @@ function fixture() {
   return { events, analytics, observe: createFeatureToolObserver(analytics) };
 }
 
+test("desktop run reports keep event loss separate from completion and discard unrecognized values", () => {
+  const { analytics, events } = fixture();
+  for (const [eventFailure, deliveryFailure] of [["unreachable", "conflict"], ["rejected", "lease_lost"], ["private reply", "private error"]]) {
+    recordDesktopAutomationLifecycle(analytics, { phase: "finished", outcome: "succeeded", eventFailure, delivered: false, deliveryFailure });
+  }
+  const base = { placement: "desktop", outcome: "succeeded", completion_acknowledged: false };
+  expect(events.map(item => item.properties)).toEqual([
+    { ...base, event_delivery_failure: "unreachable", completion_failure: "conflict" },
+    { ...base, event_delivery_failure: "rejected", completion_failure: "lease_lost" },
+    base,
+  ]);
+});
+
 test("skill and connector identities explicitly project safe fields, never names, URLs or non-builtin skill ids", () => {
   const { analytics, events } = fixture();
   const local: { skill_source: "local"; skill_id: string; name: string } = { skill_source: "local", skill_id: "/private/skill", name: "private skill" };

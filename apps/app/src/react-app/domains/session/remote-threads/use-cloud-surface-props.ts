@@ -27,7 +27,7 @@ import type { ComposerSessionState } from "../surface/composer-state-store"
 import type { SessionSurfaceProps } from "../surface/session-surface"
 import { cloudSessionDraftScope } from "../sync/draft-store"
 import { applySessionRevert, applySessionUnrevert, statusKey, transcriptKey } from "../sync/session-sync"
-import { trackTaskTurn, withTaskTurnInterruption } from "../sync/task-turn-analytics"
+import { startSendPreparation, trackTaskTurn, withTaskTurnInterruption } from "../sync/task-turn-analytics"
 import { useCloudChatComputerSelection } from "./cloud-chat-computer-picker"
 import type { RemoteHelperNavigation } from "./remote-session-surface"
 import { sendRemoteFollowUp, stopRemoteThread } from "./remote-thread-actions"
@@ -167,10 +167,11 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
     if (failure) throw new Error(failure.message)
   }
 
-  const onSendDraft: SessionSurfaceProps["onSendDraft"] = async (draft, target, onPrepared, agent, origin = "composer", onTurnStarted, delivery) => {
+  const onSendDraft: SessionSurfaceProps["onSendDraft"] = async (draft, target, onPrepared, agent, origin = "composer", onTurnStarted, delivery, preparation = startSendPreparation()) => {
     if (target !== sessionId || !isCurrent() || (!draft.text.trim() && !draft.attachments.length)) {
       return { outcome: "cancelled", reason: "context_changed" }
     }
+    preparation.step = "binding"
     if (inFlight.current) throw new Error("This message is already being sent. Wait for it to finish.")
     if (cloudSendBlockedReason) throw new Error(cloudSendBlockedReason)
     if (draft.mode !== "prompt") throw new Error("Cloud chats accept prompts, not shell commands.")
@@ -185,8 +186,9 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
     inFlight.current = true
     setSending(true)
     try {
+      preparation.step = "draft"
       const submitted = cloudComposerState(draft)
-      const paths = workspaceMentions(submitted, recentFiles)
+      const paths = workspaceMentions(submitted, recentFiles).filter(path => !path.startsWith("/shared/"))
       let prepared = submitted
       if (paths.length) {
         if (!workspaceFiles) throw new Error("Attach these files from your device before sending to Cloud.")
@@ -198,34 +200,45 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
         assertSendCurrent()
         prepared = await attachWorkspaceCopies(submitted, paths, workspaceFiles)
       }
+      preparation.step = "model"
       const selected = getSessionModelSelection(sessionId)?.model
       const model: CloudChatTurn["model"] = selected && settings.modelOptions.some(option => option.providerID === selected.providerID && option.modelID === selected.modelID)
         ? { providerId: "openwork", modelId: selected.modelID }
         : cloud.turn.model
+      preparation.step = "draft"
       const turn = await prepareCloudSurfaceTurn(prepared, cloud.resolvePrompt, {
         agent: cloudTurnAgent(agent ?? cloud.turn.agent), model: draft.persistent ? cloudTurnEffort(model, draft.persistent, settings.modelOptions) : model,
       })
       assertSendCurrent()
+      preparation.step = "binding"
       if (latestSelection.current.expectedBindingRevision !== expectedRevision) {
         throw new Error("The computer selection changed. Check it before sending again.")
       }
+      preparation.step = "session"
       if (await readCloudChatArchived(baseUrl, sessionId)) {
         throw new Error("This session is archived. Restore it before sending.")
       }
       await sendWithRevertRollback({
         assertCurrent: assertSendCurrent,
         revertMessageId: draft.revertMessageId,
-        abort: interrupt,
-        revert,
+        abort: () => {
+          preparation.step = "edit_abort"
+          return interrupt()
+        },
+        revert: messageId => {
+          preparation.step = "edit_revert"
+          return revert(messageId)
+        },
         unrevert,
         onUnrevertError: () => toast.error(t("session.restore_failed")),
         prompt: async () => {
           assertSendCurrent()
+          preparation.step = "binding"
           if (latestSelection.current.expectedBindingRevision !== expectedRevision) {
             throw new Error("The computer selection changed. Check it before sending again.")
           }
           onPrepared?.(turn.prompt)
-          const tracked = trackTaskTurn({ baseUrl, sessionId, draft: { ...draft, messageId }, origin,
+          const tracked = trackTaskTurn({ baseUrl, sessionId, preparation, draft: { ...draft, messageId }, origin,
             model: turn.model ? { providerID: turn.model.providerId, modelID: turn.model.modelId } : undefined,
             workspaceType: "cloud", textLength: turn.prompt.length })
           onTurnStarted?.(tracked)
@@ -243,6 +256,7 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
 
   const surface = {
     ...settings,
+    workspaceType: "cloud",
     draftScope: scope,
     draftStorage: { workspaceId: "remote", sessionId: remoteSessionRouteId(entry.start.key) },
     isControlTarget: true,

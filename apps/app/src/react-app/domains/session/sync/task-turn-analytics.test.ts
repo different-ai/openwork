@@ -8,12 +8,32 @@ const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { getReactQueryClient } = await import("../../../infra/query-client");
 const { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest, trackWorkspaceSessionSync, transcriptKey } = await import("./session-sync");
-const { taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption } = await import("./task-turn-analytics");
+const { startSendPreparation, taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption } = await import("./task-turn-analytics");
 const { createClient, PromptAdmissionUnknownError } = await import("@/app/lib/opencode");
 const { createClientV2 } = await import("@/app/lib/opencode-v2-adapter");
 after(async () => { if (ownedDom) await GlobalRegistrator.unregister(); });
 
 const model = { providerID: "direct-provider", modelID: "requested-model" };
+
+for (const [origin, step] of [["edit_resend", "edit_revert"], ["steer", "history"], ["queue", "session"]] as const) {
+  test(`${origin} preparation timeout records only the failed step and never implies dispatch`, () => {
+    const preparation = startSendPreparation();
+    preparation.step = step;
+    const turn = trackTaskTurn({ baseUrl: "http://127.0.0.1:9", sessionId: origin, origin, textLength: 14,
+      preparation, workspaceType: "local",
+      draft: { mode: "prompt", messageId: `${origin}-message`, text: "private prompt", parts: [], attachments: [] } });
+    const error = Object.assign(new Error("private history"), { name: "TimeoutError" });
+    turn.reject(error);
+    turn.reject(error);
+    const failures = globalThis.__openwork?.events(200).filter(({ name, data }) => name === "analytics.task_send_failed"
+      && data && typeof data === "object" && "turn_id" in data && data.turn_id === turn.turnId) ?? [];
+    assert.equal(failures.length, 1);
+    assert.partialDeepStrictEqual(failures[0]?.data, {
+      failure_stage: "preparation", preparation_step: step, workspace_type: "local", time_to_dispatch_ms: null, time_to_acceptance_ms: null,
+    });
+    assert.doesNotMatch(JSON.stringify(failures[0]?.data), /private/);
+  });
+}
 
 test("a bodyless rejection remains a rejection and captures only the HTTP status", async () => {
   const baseUrl = "http://127.0.0.1:9";
@@ -160,14 +180,14 @@ test("inbox upload failures retain only the attachment stage and safe status", a
     { id: "file", file, name: file.name, size: file.size, kind: "file", mimeType: file.type },
   ] };
   const sessionId = "inbox-upload";
-  const turn = trackTaskTurn({ baseUrl: "http://127.0.0.1:9", sessionId, origin: "composer", draft, textLength: draft.text.length });
+  const turn = trackTaskTurn({ baseUrl: "http://127.0.0.1:9", sessionId, origin: "composer", draft, workspaceType: "private path", textLength: draft.text.length });
   const client = { uploadInbox: async () => { throw new OpenworkServerError(507, "insufficient_storage", "private path"); } };
   await assert.rejects(draftToParts(draft, "C:/workspace", sessionId, { workspaceId: "ws", client }), (error) => {
     turn.reject(error);
     return true;
   });
   const failure = globalThis.__openwork?.events(200).findLast(({ name }) => name === "analytics.task_send_failed");
-  assert.partialDeepStrictEqual(failure?.data, { failure_stage: "preparation", reason: "attachment_upload_failed", http_status: 507 });
+  assert.partialDeepStrictEqual(failure?.data, { failure_stage: "preparation", preparation_step: "attachment_upload", workspace_type: "unknown", reason: "attachment_upload_failed", http_status: 507 });
   assert.doesNotMatch(JSON.stringify(failure?.data), /private/);
 });
 

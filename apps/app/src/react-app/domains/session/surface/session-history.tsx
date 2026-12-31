@@ -13,6 +13,7 @@ import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "@/app/types";
 import { sessionHistoryCredential, snapshotKey } from "../sync/session-sync";
 import { composerAutoSendScopeKey } from "./composer-auto-send";
 import { getSessionScrollState, useSessionScrollStore, type SessionScrollState } from "./scroll-store";
+import { MAX_RECENT_VIEWPORTS, MAX_WARM_SIZE, viewportSize } from "./history-page-cache";
 import { HISTORY_RETENTION_MS, readSessionHistoryPage, useSessionHistoryPages } from "./session-history-pages";
 
 export type OpeningHistoryWindow = { limit?: number; before?: string; messageIds?: readonly string[] };
@@ -67,8 +68,6 @@ type OpeningHistoryInput = {
 const hydratingTranscripts = new WeakSet<object>();
 const EMPTY_HISTORY: UIMessage[] = [];
 export const LATEST_HISTORY_WINDOW = 24;
-const MAX_VIEWPORT_SIZE = 32 * 1024 * 1024;
-const MAX_WARM_SIZE = 96 * 1024 * 1024;
 const WARM_REPLIES = 6;
 
 type HistoryRecord = OpenworkSessionHistory["messages"][number];
@@ -274,7 +273,7 @@ export function openingSessionHistoryOptions(input: OpeningHistoryInput, saved =
       retainOpeningHistory(client, input, queryKey, readKey, signal);
       let readWindow = window;
       const read = () => readSessionHistoryPage(client, {
-        queryKey: readKey,
+        queryKey: readKey, ownerKey: queryKey,
         signal, sessionId: input.sessionId, read: (signal) => (input.readOpening ?? input.readSnapshot)(signal, readWindow),
       });
       let snapshot = await read().catch((error: unknown) => {
@@ -418,23 +417,6 @@ type RecentViewport = {
   metadataVersion: number;
 };
 const recentViewports = new WeakMap<QueryClient, Map<string, RecentViewport>>();
-const MAX_RECENT_VIEWPORTS = 200;
-
-function viewportSize(snapshot: OpenworkSessionHistory): number | null {
-  let remaining = MAX_VIEWPORT_SIZE;
-  function fits(value: unknown, depth: number): boolean {
-    remaining -= typeof value === "string" ? value.length + 2 : 8;
-    if (remaining < 0 || depth > 32) return false;
-    if (!value || typeof value !== "object") return true;
-    if (Array.isArray(value)) return value.every((item) => fits(item, depth + 1));
-    for (const [key, item] of Object.entries(value)) {
-      remaining -= key.length;
-      if (!fits(item, depth + 1)) return false;
-    }
-    return true;
-  }
-  return fits(snapshot, 0) ? MAX_VIEWPORT_SIZE - remaining : null;
-}
 
 function isLatestViewport(snapshot: OpenworkSessionHistory) {
   return Boolean(snapshot.pagination) && snapshot.pagination?.before === undefined && !snapshot.session.revert

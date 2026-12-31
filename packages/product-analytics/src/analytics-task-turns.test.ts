@@ -29,6 +29,31 @@ function fixture(callbacks?: TurnCallbacks) {
 
 const model = { providerId: "direct", modelId: "test-model" };
 
+test("late registration includes send preparation in failure and output timings without duplicating a turn", () => {
+  const f = fixture();
+  f.time = 800;
+  const id = f.tracker.start("session", "steer", "steer", model, {}, 100);
+  assert.equal(f.tracker.start("session", "steer", "steer", model, {}), id);
+  f.tracker.reject(id, "preparation", { preparation_step: "history" });
+  assert.deepEqual(f.events.map(e => e.event), ["task_message_sent", "task_send_failed"]);
+  assert.partialDeepStrictEqual(f.events.at(-1)?.properties, {
+    duration_ms: 700, preparation_step: "history", time_to_dispatch_ms: null, time_to_acceptance_ms: null,
+  });
+
+  const next = f.tracker.start("session", "edit", "edit_resend", model, {}, 550);
+  f.tracker.dispatch(next);
+  f.time = 850;
+  f.tracker.accept(next);
+  f.tracker.assistant("session", "reply", "edit");
+  f.time = 900;
+  f.tracker.output("session", "reply", true);
+  f.tracker.completeTurn(next);
+  assert.partialDeepStrictEqual(f.events.at(-1)?.properties, {
+    duration_ms: 350, time_to_dispatch_ms: 250, time_to_acceptance_ms: 300,
+    time_to_first_output_ms: 350, time_to_first_text_ms: 350,
+  });
+});
+
 test("automatic retries belong to the active turn once and never create another send", () => {
   const { tracker, events } = fixture();
   const first = tracker.start("scope", "prompt", "composer", model, {});
@@ -375,4 +400,93 @@ test("tool results report per-tool counts and one failure event per failed call,
   assert.equal(completed?.tool_error_count, 4);
   assert.equal(completed?.tool_recovered_count, 1);
   assert.doesNotMatch(JSON.stringify(events), /acme|someone|Hidden/);
+});
+
+test("accepted turns report a single wait without inferring failure or leaking message identifiers", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture();
+  const id = f.tracker.start("private-session", "private-message", "composer", model, {});
+  const waits = () => f.events.filter(e => e.event === "task_turn_waiting_for_text");
+  t.mock.timers.tick(10_000);
+  assert.equal(waits().length, 0);
+  f.time = 200;
+  f.tracker.accept(id);
+  f.tracker.assistant("private-session", "private-reply", "private-message");
+  f.tracker.output("private-session", "private-reply", true, false);
+  f.tracker.tool("private-session", "private-reply", "private-tool");
+  f.time = 10_200;
+  t.mock.timers.tick(9_999);
+  assert.equal(waits().length, 0);
+  t.mock.timers.tick(1);
+  t.mock.timers.tick(30_000);
+  assert.equal(waits().length, 1);
+  assert.partialDeepStrictEqual(waits()[0]?.properties, { turn_id: id, work_state: "tool_started", wait_ms: 10_000 });
+  assert.doesNotMatch(JSON.stringify(waits()), /private-/);
+  f.tracker.output("private-session", "private-reply", true);
+  f.tracker.completeTurn(id);
+  assert.equal(f.events.at(-1)?.event, "task_run_completed");
+});
+
+test("visible text, terminal outcomes and disabled analytics suppress pending wait observations", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture();
+  for (const scope of ["visible", "closed", "disabled"]) {
+    const id = f.tracker.start(scope, "msg", "composer", model, {});
+    f.tracker.accept(id);
+    f.tracker.assistant(scope, "reply", "msg");
+    if (scope === "visible") f.tracker.output(scope, "reply", true);
+    if (scope === "closed") f.tracker.completeTurn(id);
+  }
+  f.enabled = false;
+  t.mock.timers.tick(10_000);
+  f.enabled = true;
+  t.mock.timers.tick(10_000);
+  assert.equal(f.events.filter(e => e.event === "task_turn_waiting_for_text").length, 0);
+});
+
+test("observed work and transport evidence remain independent when a run fails", () => {
+  for (const [state, transport, stage] of [
+    ["none", "dns", "connection"], ["assistant", "headers_timeout", "response_headers"],
+    ["visible_part", "body_timeout", "response_body"], ["text", "reset", "after_text"],
+    ["tool_started", null, "after_tool_start"], ["tool_result", "connect_timeout", "connection"],
+  ] as const) {
+    const f = fixture();
+    const id = f.tracker.start("scope", "msg", "composer", model, {});
+    f.tracker.accept(id);
+    if (state !== "none") f.tracker.assistant("scope", "reply", "msg");
+    if (state === "visible_part" || state === "text") f.tracker.output("scope", "reply", state === "text");
+    if (state.startsWith("tool")) f.tracker.tool("scope", "reply", "call");
+    if (state === "tool_result") f.tracker.toolResult("scope", "reply", { id: "call", tool: "read", failed: true, errorCode: null });
+    f.tracker.fail("scope", () => ({ transport_failure: transport, http_status: null }), { messageId: "msg", aborted: false });
+    assert.partialDeepStrictEqual(f.events.at(-1)?.properties, {
+      work_state: state, failure_stage: stage, http_status: null, transport_failure: transport,
+    });
+  }
+});
+
+test("a steer cannot claim matching text from its execution owner", () => {
+  const f = fixture();
+  f.tracker.start("scope", "original", "composer", model, {});
+  f.tracker.assistant("scope", "reply", "original");
+  const steer = f.tracker.start("scope", "steer", "steer", model, {});
+  f.tracker.delivered("scope", "steer");
+  f.tracker.output("scope", "reply", true);
+  f.tracker.complete("scope", "original");
+  const results = f.events.filter(e => e.event === "task_run_completed");
+  assert.deepEqual(results.map(e => e.properties.time_to_own_text_ms), [0, null]);
+  assert.equal(results[1]?.properties.turn_id, steer);
+});
+
+test("a reported status in unstructured text cannot establish receipt of a provider response", () => {
+  for (const source of ["message", "response"] as const) {
+    const f = fixture();
+    const id = f.tracker.start("scope", "msg", "composer", model, {});
+    f.tracker.accept(id);
+    f.tracker.fail("scope", () => ({ http_status: 405, http_status_source: source }), { messageId: "msg", aborted: false });
+    assert.partialDeepStrictEqual(f.events.at(-1)?.properties, {
+      failure_stage: source === "message" ? "accepted" : "response",
+      response_state: source === "message" ? "unknown" : "status_observed",
+      failure_layer: "unknown", work_state: "none",
+    });
+  }
 });

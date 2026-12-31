@@ -1,10 +1,10 @@
-import { useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { t } from "@/i18n";
 
-export type MediaViewerItem = { key: string; name: string; url: string; kind: "image" | "video"; file?: string };
+export type MediaViewerItem = { key: string; name: string; url: string; kind: "image" | "video"; file?: string; loadOriginal?: (signal: AbortSignal) => Promise<Blob> };
 
 function savable(url: string) {
   return /^(?:blob|data):/i.test(url) || new URL(url, window.location.href).origin === window.location.origin;
@@ -16,7 +16,29 @@ export function MediaViewer({ items, index, onIndexChange }: {
   onIndexChange: (index: number | null) => void;
 }) {
   const popupRef = useRef<HTMLDivElement>(null);
-  const item = index === null ? undefined : items[index];
+  const selected = index === null ? undefined : items[index];
+
+  const load = selected?.loadOriginal;
+  const [original, setOriginal] = useState<{ load: typeof load; url: string | null } | null>(null);
+  const full = load ? original?.load === load ? original.url : undefined : selected?.url;
+  const item = full && load && selected ? { ...selected, url: full } : selected;
+  const showOriginal = useCallback((image: HTMLImageElement | null) => {
+    if (!image || !load) return;
+    const controller = new AbortController();
+    let url: string | undefined;
+    void load(controller.signal).then((blob) => {
+      if (controller.signal.aborted) return;
+      url = URL.createObjectURL(blob);
+      setOriginal({ load, url });
+    }, () => {
+      if (!controller.signal.aborted) setOriginal({ load, url: null });
+    });
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+      setOriginal(null);
+    };
+  }, [load]);
 
   function handleKeyDown(event: KeyboardEvent) {
     if (
@@ -60,7 +82,7 @@ export function MediaViewer({ items, index, onIndexChange }: {
                 {item.name}
               </DialogTitle>
               <div className="flex shrink-0 items-center gap-1">
-                {savable(item.url) ? (
+                {full && savable(full) ? (
                   <Button variant="ghost" size="icon-sm" nativeButton={false} aria-label={t("chat_media.download", undefined, { name: item.name })} render={<a href={item.url} download={item.file ?? item.name} />}>
                     <DownloadIcon strokeWidth={1.5} />
                   </Button>
@@ -83,11 +105,13 @@ export function MediaViewer({ items, index, onIndexChange }: {
             ) : (
               <img
                 key={item.key}
+                ref={showOriginal}
                 src={item.url}
                 alt={item.name}
                 className="mx-auto block h-auto max-h-[min(80dvh,calc(100dvh-8rem))] w-auto max-w-full shrink-0 rounded-xl object-contain"
               />
             )}
+            {full === null ? <span role="status">{t("file_actions.preview_unavailable")}</span> : null}
             {items.length > 1 ? (
               <div className="flex shrink-0 items-center justify-center gap-3">
                 <Button

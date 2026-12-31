@@ -160,3 +160,20 @@ test("the native import refuses redirects before reserving a new chat", async ()
   assert.equal(sessions.size, 0)
   assert.equal(kv.size, 0)
 })
+
+test("a side chat requires its imported parent, round-trips ownership and detects a changed link", async () => {
+  const { sessions, conversations, send } = fixture()
+  const parentID = "ses_main"
+  const linked = { ...chat, metadata: { openworkSessionLink: { kind: "side", parentID, owned: true } } }
+  const payload = { ...copy, chat: linked, digest: await webHistoryDigest(owner, linked) }
+  assert.equal((await send(payload)).status, 409)
+  assert.equal(sessions.size, 0)
+  await conversations.ensure(parentID)
+  assert.equal((await send(payload)).status, 200)
+  assert.equal((await send({ ...verify, digest: payload.digest })).status, 200)
+  const info = sessions.get(sessionId).info
+  assert.equal(info.parentID, undefined)
+  assert.deepEqual(info.metadata, linked.metadata)
+  delete info.metadata.openworkSessionLink.owned
+  assert.equal((await send({ ...verify, digest: payload.digest })).status, 409)
+})

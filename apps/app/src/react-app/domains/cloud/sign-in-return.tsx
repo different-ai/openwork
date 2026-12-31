@@ -21,6 +21,7 @@ import { toast } from "@/components/ui/sonner";
 import { usePlatform } from "@/react-app/kernel/platform";
 
 export type CloudSignInRequest = {
+  path?: string;
   pendingTurn?: boolean;
   url?: string;
   fallback?: () => void;
@@ -37,7 +38,7 @@ export function useCloudSignIn() {
   return useCallback((request: CloudSignInRequest = {}): BeginSignInResult => {
     const url = request.url ?? defaultAuthUrl();
     return beginSignInReturn(
-      { path: currentAppRoutePath(), workspaceId: request.workspaceId, sessionId: request.sessionId, pendingTurn: request.pendingTurn, authUrl: url },
+      { path: request.path ?? currentAppRoutePath(), workspaceId: request.workspaceId, sessionId: request.sessionId, pendingTurn: request.pendingTurn, authUrl: url },
       {
         openLink: (link) => platform.openLink(link),
         markDesktopSignInInitiated: () => markDesktopSignInInitiated(),

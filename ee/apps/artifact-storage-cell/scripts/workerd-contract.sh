@@ -9,7 +9,7 @@ start() {
 }
 cd "$project/../den-api"
 start
-node --conditions=development --import tsx --test test/mcp-app-storage-backends.test.ts test/mcp-app-storage-service.test.ts
+node --conditions=development --import tsx --test test/mcp-app-storage-backends.test.ts test/mcp-app-storage-service.test.ts test/mcp-app-storage-drive.test.ts
 node "$project/scripts/write-contract.mjs"
 node --conditions=development --import tsx "$project/scripts/restart-probe.mjs" workerd write
 node "$project/scripts/celld-smoke.mjs" write

@@ -10,7 +10,7 @@ async function digest(value: string) {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
 }
-const resourceDigest = (app: OpenworkMcpAppResource) => digest(JSON.stringify([app.html, app.csp, app.prefersBorder]));
+const resourceDigest = (app: OpenworkMcpAppResource) => digest(JSON.stringify([app.html, app.csp, app.prefersBorder, app.access]));
 type Scope = { key: string; current: () => boolean };
 
 const CHAT_PRESENTATION_STORAGE_KEY = `${DASHBOARD_TILE_CACHE_STORAGE_PREFIX}.chat`;

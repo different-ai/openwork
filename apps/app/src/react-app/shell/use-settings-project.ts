@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
+import type { ProjectEndpoint } from "./cloud-projects";
 import { t } from "@/i18n";
 import type { ChatProjects } from "../domains/session/sidebar/chat-projects";
 import {
@@ -20,7 +20,7 @@ export function useSettingsProject(input: {
   projects: Pick<ChatProjects, "active" | "homeId">;
   workspace: { id: string; displayNameResolved: string } | null;
   workspacesListed: boolean;
-  endpoint: ResolvedWorkspaceEndpoint | null;
+  endpoint: Pick<ProjectEndpoint, "client" | "baseUrl" | "workspaceId"> | null;
   groupId?: string | null;
   sessionId?: string | null;
 }): SettingsProject | null {

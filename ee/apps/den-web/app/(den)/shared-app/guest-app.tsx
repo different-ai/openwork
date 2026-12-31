@@ -9,7 +9,7 @@ import { SetupFrame } from "../_components/setup-frame";
 import { SetupLine, SetupPanelBody, SetupQuietButton, SetupSkeletonRows } from "../_components/setup-frame-parts";
 import { requestJson } from "../_lib/den-flow";
 import { useDenFlow } from "../_providers/den-flow-provider";
-import { guestFrame } from "./frame";
+import { guestFrame, sameAccess } from "./frame";
 
 function Ended() {
   const { signOut } = useDenFlow();
@@ -28,20 +28,25 @@ function InvitedPage({ endpoint, name, code, account }: App) {
   const cache = useQueryClient();
   const queryKey = ["invited-records", account, endpoint];
   const [failed, setFailed] = useState(false);
-  const [displayed, setDisplayed] = useState("");
+  const [displayed, setDisplayed] = useState<GuestPage | null>(null);
   const [frame] = useState(() => guestFrame(code, async (change, signal) => {
     const live = cache.getQueryState<View | null>(queryKey);
     if (!live?.data || live.status !== "success" || live.fetchStatus === "paused" || Date.now() - live.dataUpdatedAt > 8500) return "Reconnect and check your changes.";
+    let saved = false;
     try {
       const { response } = await requestJson(endpoint + "/change", {
         method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change), signal,
       }, 12000);
-      if (response.ok) return null;
+      saved = response.ok;
+      if (saved) return null;
       if (response.status === 403) return "You don’t have permission to make this change.";
       if (response.status === 409) return "This item changed. Check the latest version before saving.";
       return "Couldn’t confirm the save. Check the latest version before trying again.";
     } finally {
-      if (!signal.aborted) await cache.invalidateQueries({ queryKey });
+      if (!signal.aborted) {
+        if (saved) await cache.refetchQueries({ queryKey, exact: true });
+        else await cache.invalidateQueries({ queryKey, exact: true });
+      }
     }
   }, setDisplayed, () => setFailed(true)));
   const query = useQuery<View | null>({
@@ -63,7 +68,7 @@ function InvitedPage({ endpoint, name, code, account }: App) {
   if (query.data === null) return <Ended />;
   const ready = query.isSuccess && !query.isStale && !query.isPaused;
   const view = query.data;
-  const visible = ready && displayed === view?.cursor;
+  const visible = ready && view && displayed && (displayed === view.page || sameAccess(displayed, view.page));
   return <main className="flex h-dvh flex-col bg-[var(--dls-bg)] text-[var(--dls-text)]">
     <header className="flex min-h-14 items-center justify-between gap-3 border-b border-[var(--dls-border)] px-5">
       <strong className="truncate text-sm">{name}</strong>

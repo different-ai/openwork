@@ -59,6 +59,37 @@ function call(name: string, args: Record<string, unknown> = {}, agent: "build" |
   }
 }
 
+test("My Drive is opt-in, always asks, and never forwards file contents to another tool", async () => {
+  const name = "use_personal_drive"
+  const args = { action: "list", path: "" }
+  const request = { ...call(name, args), approval, idempotencyKey }
+  let enabled = false
+  const execute = mock.fn(async () => ({ status: 200, body: { text: "{}" } } as const))
+  const tools = fixture({ drive: {
+    enabled: async () => enabled, execute,
+    inputSchema: { type: "object", properties: { action: { type: "string" }, path: { type: "string" } } },
+  } })
+  tools.dispatch.mock.mockImplementation(async () => ({ tools: [fixtureTool(name)] }))
+  assert.deepEqual((await tools.manifest(actor)).tools, [])
+  assert.deepEqual(await tools.call(actor, request), unsupported)
+  enabled = true
+  const [entry] = (await tools.manifest(actor)).tools
+  assert.equal(entry?.name, name)
+  assert.equal(entry?.approval, "always")
+  assert.equal(entry?.effect, "write")
+  assert.equal((await tools.call(actor, call(name, args))).status, 403)
+  assert.equal((await tools.call(actor, { ...request, agent: "plan" })).status, 403)
+  assert.equal((await tools.call(actor, { ...request, approval: { ...approval, approvedAt: new Date(now - 601_000).toISOString() } })).status, 403)
+  assert.equal((await tools.call(actor, { ...request, idempotencyKey: undefined })).status, 400)
+  assert.equal(execute.mock.callCount(), 0)
+  assert.equal((await tools.call(actor, request)).status, 200)
+  assert.equal(execute.mock.callCount(), 1)
+  tools.memberIsCurrent.mock.mockImplementation(async () => false)
+  assert.deepEqual(await tools.call(actor, request), unsupported)
+  assert.equal(execute.mock.callCount(), 1)
+  assert.equal(tools.dispatch.mock.callCount(), 2)
+})
+
 test("manifest is default-deny, deployment-gated, capped and carries the real JSON schema", async () => {
   const tools = ["search_capabilities", "get_skill", "prepare_app", "create_app", "update_app", "read_app", "execute_capability", "no_effect", "execute_capability_script", "unknown", "Bad-Name"].map(name => fixtureTool(name))
   const bridge = fixture({ appMcpServersEnabled: false })

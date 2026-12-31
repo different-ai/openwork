@@ -770,7 +770,8 @@ async function createManagedOpencodeV2ServerInner(
     close,
   };
 
-  const deadline = Date.now() + bootTimeoutMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + bootTimeoutMs;
   while (Date.now() < deadline) {
     if (spawnError !== undefined) {
       await close();
@@ -808,7 +809,13 @@ async function createManagedOpencodeV2ServerInner(
   }
 
   const exited = child.exitCode !== null || child.signalCode !== null;
+  const engineWaitMs = Date.now() - startedAt;
   await close();
   if (exited) throw diagnostics(child.exitCode, stdout, stderr);
-  throw new Error(`Timed out waiting ${bootTimeoutMs}ms for OpenCode v2 health\nstdout:\n${stdout.slice(-4_000)}\nstderr:\n${stderr.slice(-4_000)}`);
+  throw Object.assign(new Error(`Timed out waiting ${bootTimeoutMs}ms for OpenCode v2 health\nstdout:\n${stdout.slice(-4_000)}\nstderr:\n${stderr.slice(-4_000)}`), {
+    code: "ENGINE_HEALTH_TIMEOUT",
+    configuredTimeoutMs: bootTimeoutMs,
+    effectiveTimeoutMs: bootTimeoutMs,
+    engineWaitMs,
+  });
 }

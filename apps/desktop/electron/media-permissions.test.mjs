@@ -131,3 +131,12 @@ describe("installBrowserPartitionPermissionHandlers (persist:openwork-browser)",
     assert.equal(checkHandler(otherContents, "clipboard-sanitized-write"), true);
   });
 });
+
+it("only allows camera during a host capture request in the trusted main frame", () => {
+  const input = { webContents: mainWindow.webContents, permission: "media", origin: "http://localhost:5173",
+    details: { isMainFrame: true, mediaTypes: ["audio", "video"] }, mainWindow, cameraRequested: true };
+  assert.equal(shouldAllowMainWindowPermission(input), true);
+  assert.equal(shouldAllowMainWindowPermission({ ...input, cameraRequested: false }), false);
+  assert.equal(shouldAllowMainWindowPermission({ ...input, details: { ...input.details, isMainFrame: false } }), false);
+  assert.equal(shouldAllowMainWindowPermission({ ...input, origin: "http://mcp-test.localhost:5173" }), false);
+});

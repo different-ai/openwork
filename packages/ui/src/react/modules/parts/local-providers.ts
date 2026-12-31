@@ -12,7 +12,14 @@ export type Parts = {
   /** @preserve */
   "library.detail.openInDen": { label: string; Icon: Glyph }
   /** @preserve */
+  "library.detail.actions": { label: string; Icon: Glyph }
+  /** @preserve */
+  "library.detail.menuItem": { kind: "share" | "chat" | "hide" | "show" | "reconnect" | "remove"; label: string }
+  /** @preserve */
+  "library.detail.connect": { label: string; busy: boolean }
+  /** @preserve */
   "library.inventory.signUp": {}
+  "cloud.signIn.button": { label: string; disabled: boolean }
   /** @preserve */
   "library.inventory.entry.cancelSignIn": { label: string }
   /** @preserve */

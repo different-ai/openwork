@@ -32,7 +32,7 @@ import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "@/app/types"
 import { t } from "@/i18n"
 import { useOpenTargets } from "@/lib/target-provider"
 import { openTargetFromUrl } from "@/react-app/domains/session/artifacts/open-target"
-import { isSessionInterruption, latestSessionErrorMessage, legacyGatewaySelectionError, presentOpencodeSessionError, sessionErrorAction, sessionErrorPresentationFromUIMessage, sessionErrorRemediationFirst, type OpencodeSessionErrorPresentation } from "@/react-app/domains/session/sync/session-error"
+import { interruptedTaskRecoveryPrompt, isSessionInterruption, latestSessionErrorMessage, legacyGatewaySelectionError, presentOpencodeSessionError, sessionErrorAction, sessionErrorPresentationFromUIMessage, sessionErrorRemediationFirst, type OpencodeSessionErrorPresentation } from "@/react-app/domains/session/sync/session-error"
 import { ProviderRecoveryActions, TaskRecovery, useProviderTest } from "./task-recovery"
 import { BackgroundTaskNotice, BackgroundTaskNoticeLine, SubagentNoticeLine, SubagentNoticeRow, backgroundShellNoticeFromMessage, subagentNoticeFromMessage } from "./background-tasks"
 import { canRetryAutoAccessWall, messageAutoAccessWall, openAlternativeModelPicker } from "@/app/lib/inference-access"
@@ -126,7 +126,7 @@ import { getCapabilityCallSentence } from "@/lib/capability-call"
 import { codeModeSummary } from "@/lib/code-mode-summary"
 import { skillShareRequest } from "@/lib/created-skill"
 import { codeModeCallsWithResults, remoteThreadStartsInParts } from "@/lib/remote-thread-starts"
-import { dedupeRenderedTurnErrors, joinRecoveredReplies } from "@/react-app/domains/session/sync/transcript-reconcile"
+import { dedupeRenderedTurnErrors, failedTurnProgress, joinRecoveredReplies } from "@/react-app/domains/session/sync/transcript-reconcile"
 import { builtMcpAppId, cloudArtifactReference, inlineMcpAppLaunch, hasPreservedMcpAppResult, isNativeConnectionAppLaunch, McpAppFrame } from "@/components/chat/mcp-app-frame"
 import { ReasoningBlock } from "@/components/chat/reasoning-block"
 import { SubagentRunLine, useRunningSubagentIds } from "@/components/chat/subagent-run-line"
@@ -205,7 +205,7 @@ const PinnedQuestionsContext = React.createContext<ReadonlySet<string>>(NO_PINNE
 const NO_PINNED_PROPOSALS: ReadonlySet<string> = new Set()
 const PinnedAutomationProposalsContext = React.createContext<ReadonlySet<string>>(NO_PINNED_PROPOSALS)
 const ParentRunActiveContext = React.createContext(true)
-const RetryableSessionErrorId = React.createContext<string | undefined>(undefined)
+const RetryableSessionError = React.createContext<{ id: string; progress: ReturnType<typeof failedTurnProgress> } | undefined>(undefined)
 const ComputerHistoryContext = React.createContext<ComputerHistory | null>(null)
 const RenderedReplyProseContext = React.createContext<Map<HTMLElement, string> | null>(null)
 
@@ -1145,6 +1145,7 @@ const UserMessage = React.memo(
     const { onRevertToUserMessage, onEditUserMessage, highlightQuery, readOnly, waitingFollowUpIds } = useMessageList()
     const { userLinkParser } = useMessageList()
     const CloudFileChip = React.useContext(CloudFileRenderer)
+    const revertLabel = CloudFileChip ? "Revert chat only (files stay unchanged)" : "Revert"
     const references = useSessionReferencesMaybe()
     const wall = messageAutoAccessWall(message.metadata)
     const { sessionId, workspaceId } = useMessageList()
@@ -1174,7 +1175,7 @@ const UserMessage = React.memo(
       { type: "item", id: "edit", label: "Edit message", icon: <Pencil className="size-4" />, disabled: readOnly || Boolean(wall), onSelect: editMessage },
     )
     if (!wall) menuActions.push(
-      { type: "item", id: "revert", label: "Revert", icon: <Undo2 className="size-4" />, disabled: readOnly, onSelect: () => onRevertToUserMessage(message.id) },
+      { type: "item", id: "revert", label: revertLabel, icon: <Undo2 className="size-4" />, disabled: readOnly, onSelect: () => onRevertToUserMessage(message.id) },
     )
 
     return (
@@ -1252,7 +1253,7 @@ const UserMessage = React.memo(
                         </PublicPart>
                       ) : null}
                       {!readOnly ? (
-                        <PublicPart path="chat.message.actions.revert" value={{ label: "Revert", Icon: Undo2 }}>
+                        <PublicPart path="chat.message.actions.revert" value={{ label: revertLabel, Icon: Undo2 }}>
                           {({ label, Icon }) => (
                             <MessageAction tooltip={label}>
                               <Button variant="ghost" size="icon" aria-label={label} onClick={() => onRevertToUserMessage(message.id)}>
@@ -1431,18 +1432,34 @@ const ReconnectingMessage = React.memo(({ lastConfirmedAt }: { lastConfirmedAt: 
 
 ReconnectingMessage.displayName = "ReconnectingMessage"
 
+const recoveryGuidance = {
+  text: {
+    description: "The partial reply is still here. Retry to continue where it stopped.",
+    prompt: `${interruptedTaskRecoveryPrompt} Read the partial reply and continue from the last unfinished point without repeating it. If an action’s outcome is unclear, ask me before taking that action.`,
+  },
+  tool: {
+    description: "Some actions may have taken effect. Check what changed before continuing.",
+    prompt: `${interruptedTaskRecoveryPrompt} Before taking further action, check the tool results and verify any changes in the affected service. If an action’s outcome is unclear, ask me before taking that action.`,
+  },
+}
+
 function ErrorMessage({ error, presentation, messageId }: {
   error: string
   presentation?: OpencodeSessionErrorPresentation | null
   messageId?: string
 }) {
   const { onResumeInterrupted, dispatchAction, sessionId, workspaceId, readOnly } = useMessageList()
-  const retryableId = React.useContext(RetryableSessionErrorId)
-  const canRetry = Boolean(messageId && messageId === retryableId)
+  const retryable = React.useContext(RetryableSessionError)
+  const canRetry = Boolean(messageId && messageId === retryable?.id)
   const display = legacyGatewaySelectionError(error) ?? presentation ?? presentOpencodeSessionError(error)
   const openTest = useProviderTest(display.kind)
   const test = !readOnly && canRetry ? openTest : null
-  const prompt = display.recoveryPrompt
+  const interrupted = isSessionInterruption(display.kind)
+  const guidance = canRetry && !readOnly && retryable?.progress && !display.autoAccessWall && !display.openworkModelsLimit
+    && display.recoveryPrompt === interruptedTaskRecoveryPrompt
+    && (interrupted || display.kind === "generic" || display.kind === "provider-connection-dropped")
+    ? recoveryGuidance[retryable.progress] : null
+  const prompt = guidance?.prompt ?? display.recoveryPrompt
   const onRetry = !test && canRetry && !readOnly && onResumeInterrupted && prompt ? () => onResumeInterrupted(prompt) : undefined
   if (display.autoAccessWall) {
     return (
@@ -1462,8 +1479,8 @@ function ErrorMessage({ error, presentation, messageId }: {
       </PublicPart>
     )
   }
-  const interrupted = isSessionInterruption(display.kind)
   const action = readOnly ? null : sessionErrorAction(display)
+  const warning = guidance?.description ?? (display.kind === "provider-incomplete" ? display.description : null)
   const remediationFirst = sessionErrorRemediationFirst(display.kind)
   const remedy = test ? <ProviderRecoveryActions test={test} change={() => openAlternativeModelPicker(sessionId)} /> : action ? (
     <PublicPart path="chat.message.error.remedy" value={{ label: action.label }}>
@@ -1476,9 +1493,8 @@ function ErrorMessage({ error, presentation, messageId }: {
     <PublicPart path="chat.message.error" value={{ state: interrupted ? "paused" : "failed", readOnly, canRetry: Boolean(onRetry) }}>
       <TaskRecovery title={display.title} state={interrupted ? "paused" : "failed"}
         testId={interrupted ? "session-error-interrupted" : undefined}
-        description={interrupted ? display.kind === "provider-incomplete" && display.description
-          ? <span data-testid="session-error-interruption-warning">{display.description}</span>
-          : null : display.description}
+        description={warning ? <span data-testid="session-error-interruption-warning">{warning}</span>
+          : interrupted ? null : display.description}
         technicalDetails={display.technicalDetails}
         onRetry={onRetry}
         retryTestId="session-error-resume"
@@ -1584,6 +1600,7 @@ function LiveTurnReserve({ active }: { active: boolean }) {
     spacer.style.height = ""
     if (!active || typeof ResizeObserver === "undefined") return
     let anchor: string | null = null
+    let measuredWidth = 0
     let tallest = 0
     let releaseUntil = 0
     const measure = () => {
@@ -1593,7 +1610,8 @@ function LiveTurnReserve({ active }: { active: boolean }) {
       const box = spacer.getBoundingClientRect()
       const span = box.top - last.getBoundingClientRect().top
       const group = last.getAttribute("data-thread-group")
-      if (group !== anchor) {
+      if (group !== anchor || measuredWidth !== box.width) {
+        measuredWidth = box.width
         tallest = span
         anchor = group
       }
@@ -2446,6 +2464,10 @@ export function MessageList({ messages: transcript, messageIdReplacements, statu
   }, [activityActive, runStartedAt, syncDegraded, runWaits])
   const latestUserMessageId = React.useMemo(() => messages.findLast((message) => message.role === "user")?.id, [messages])
   const visibleMessages = React.useMemo(() => dedupeRenderedTurnErrors(joinRecoveredReplies(withoutSilentSteps(messages))), [messages]);
+  const retryable = React.useMemo(() => {
+    const error = status === "ready" ? latestSessionErrorMessage(visibleMessages) : undefined
+    return error ? { id: error.id, progress: failedTurnProgress(visibleMessages, error) } : undefined
+  }, [status, visibleMessages])
   const items = React.useMemo(() => groupMessages(visibleMessages, status, compact ? isActivityNotice : undefined), [visibleMessages, status, compact]);
   const lastVisibleIndex = visibleMessages.length - 1;
   const error = useSessionErrorMessage();
@@ -2475,7 +2497,7 @@ export function MessageList({ messages: transcript, messageIdReplacements, statu
 
   return (
     <CreatedSkillsContext.Provider value={createdSkills}>
-    <RetryableSessionErrorId.Provider value={status === "ready" ? latestSessionErrorMessage(visibleMessages)?.id : undefined}>
+    <RetryableSessionError.Provider value={retryable}>
     <ParentRunActiveContext.Provider value={appRunActive}>
     <AppPanelLiveContext.Provider value={appPanelLive}>
     <BuiltAppPreviewSync key={sessionId} messages={messages} active={runActive}>
@@ -2563,7 +2585,7 @@ export function MessageList({ messages: transcript, messageIdReplacements, statu
     </BuiltAppPreviewSync>
     </AppPanelLiveContext.Provider>
     </ParentRunActiveContext.Provider>
-    </RetryableSessionErrorId.Provider>
+    </RetryableSessionError.Provider>
     </CreatedSkillsContext.Provider>
   )
 }

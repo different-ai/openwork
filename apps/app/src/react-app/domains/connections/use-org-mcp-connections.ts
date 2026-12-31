@@ -1,3 +1,5 @@
+import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
+import { setPreferences, permissionKey } from "@/react-app/kernel/mcp-app-media";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { featureAnalytics } from "@/app/lib/analytics";
 
@@ -15,6 +17,12 @@ import { connectionNeedsReconnect, isNativeProviderConnectionId } from "./native
 import { openMemberApiKeyDialog } from "./member-api-key-dialog";
 
 const CONNECT_POLL_INTERVAL_MS = 2_000;
+const connectionsAddedEvent = "openwork-org-connections-added";
+
+export function announceAddedConnections() {
+  window.dispatchEvent(new Event(connectionsAddedEvent));
+}
+
 const CONNECT_TIMEOUT_MS = 90_000;
 
 export type OrgMcpConnectFailure =
@@ -48,6 +56,8 @@ async function disconnectMemberAccount(
   orgId: string,
   connection: Pick<DenExternalMcpConnection, "id" | "nativeProviderKey">,
 ): Promise<void> {
+  const identity = getVerifiedDenIdentity();
+  if (identity?.organizationId === orgId) setPreferences(permissionKey(identity, connection.id), {});
   if (isNativeProviderConnectionId(connection.id, connection.nativeProviderKey)) {
     await client.disconnectOauthProviderAccount(orgId, connection.id);
     return;
@@ -406,11 +416,14 @@ export function useOrgMcpConnections() {
       setConnectFailure(null);
       void refresh();
     };
+    const handleAdded = () => { void refresh(); };
     window.addEventListener(denSettingsChangedEvent, handleSettingsChanged);
+    window.addEventListener(connectionsAddedEvent, handleAdded);
     return () => {
       refreshRunRef.current += 1;
       stopPolling();
       window.removeEventListener(denSettingsChangedEvent, handleSettingsChanged);
+      window.removeEventListener(connectionsAddedEvent, handleAdded);
     };
   }, [refresh, setConnections, stopPolling]);
 

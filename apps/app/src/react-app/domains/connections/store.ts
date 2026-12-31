@@ -479,9 +479,7 @@ export function createConnectionsStore(options: {
       if (isCurrentRefresh()) setStateField("mcpStatus", null);
       const serverResult = await listMcpFromOpenworkServer(projectDir);
       if (serverResult) {
-        const failedNames = serverResult.engineSync?.status === "failed"
-          ? serverResult.engineSync.failures.map((failure) => failure.name).join(", ")
-          : "";
+        const failedCount = serverResult.engineSync?.status === "failed" ? serverResult.engineSync.failures.length : 0;
         const projectedStatuses = mcpStatusSynchronizer.project(
           refreshToken,
           serverResult.nextStatuses,
@@ -494,8 +492,8 @@ export function createConnectionsStore(options: {
           mcpLastUpdatedAt: Date.now(),
           mcpStatuses: projectedStatuses,
           managedOAuthAvailable: serverResult.managedOAuthAvailable,
-          mcpStatus: failedNames
-            ? `Some MCPs could not be registered with the engine: ${failedNames}. They may appear disconnected — try reloading the engine.`
+          mcpStatus: failedCount
+            ? t(failedCount === 1 ? "extensions.connector_load_one" : "extensions.connector_load_other", { count: String(failedCount) })
             : null,
         }));
         void healUnhealthyMcpEntries(serverResult.next, projectedStatuses, refreshToken);

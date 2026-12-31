@@ -590,7 +590,7 @@ export type OpenworkCloudPluginsResult = {
   plugins: Record<string, CloudImportedPlugin>;
 };
 
-function arrayBufferToBase64(data: ArrayBuffer): string {
+export function arrayBufferToBase64(data: ArrayBuffer): string {
   const bytes = new Uint8Array(data);
   let binary = "";
   const chunkSize = 0x8000;
@@ -619,6 +619,8 @@ export type OpenworkMcpItem = {
 };
 
 export type OpenworkMcpAppResource = {
+  access?: { dedicated: boolean; devices: ("camera" | "microphone")[] };
+  provider?: { id: string; name: string; connectionId?: string; viewKey?: string };
   hostConnectionActions?: true;
   launchId?: string;
   refresh?: { resourceDigest: string; expiresAt: number };
@@ -1618,7 +1620,7 @@ async function requestUploadRaw(
 async function requestBinary(
   baseUrl: string,
   path: string,
-  options: { method?: string; token?: string; hostToken?: string; timeoutMs?: number } = {},
+  options: { method?: string; token?: string; hostToken?: string; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<{ data: ArrayBuffer; contentType: string | null; filename: string | null }>{
   const url = `${baseUrl}${path}`;
   const fetchImpl = resolveFetch(url);
@@ -1627,6 +1629,7 @@ async function requestBinary(
     url,
     {
       method: options.method ?? "GET",
+      signal: options.signal,
       headers: buildAuthHeaders(options.token, options.hostToken),
     },
     options.timeoutMs ?? DEFAULT_OPENWORK_SERVER_TIMEOUT_MS,
@@ -2739,11 +2742,11 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         },
       ),
 
-    downloadWorkspaceFile: (workspaceId: string, path: string, options?: { sessionId?: string; fileScope?: "workspace" | "conversation" }) =>
+    downloadWorkspaceFile: (workspaceId: string, path: string, options?: { signal?: AbortSignal; sessionId?: string; fileScope?: "workspace" | "conversation" }) =>
       requestBinary(
         baseUrl,
         `/workspace/${encodeURIComponent(workspaceId)}/files/raw?path=${encodeURIComponent(path)}${options?.sessionId ? `&session=${encodeURIComponent(options.sessionId)}` : ""}${options?.fileScope ? `&fileScope=${encodeURIComponent(options.fileScope)}` : ""}`,
-        { token, hostToken, timeoutMs: timeouts.binary },
+        { token, hostToken, signal: options?.signal, timeoutMs: timeouts.binary },
       ),
 
     resolveArtifacts: (

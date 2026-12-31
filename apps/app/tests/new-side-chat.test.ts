@@ -6,6 +6,17 @@ import { useWorkbenchStore, workbenchSessionKey } from "../src/react-app/domains
 const main = { workspaceId: "ws", sessionId: "main", title: "Main" };
 const earlier = { workspaceId: "ws", sessionId: "earlier-side", title: "Earlier side chat" };
 
+test("section drafts retain the selected project and do not reuse ordinary drafts", () => {
+  const project = { workspaceId: "home", groupId: "project" };
+  const target = { ...project, sectionId: "travel" };
+  expect(newSessionDraftSlot(target)).not.toBe(newSessionDraftSlot(project));
+  let route = "";
+  openNewSessionDraft(target, path => { route = path; });
+  const query = new URL(route, "https://example.org").searchParams;
+  expect(query.get("draftGroup")).toBe("project");
+  expect(query.get("draftSection")).toBe("travel");
+});
+
 describe("Open side chat", () => {
   beforeEach(() => {
     useWorkbenchStore.setState({ tabs: [main, earlier], primary: main, secondary: earlier, sideChats: { [workbenchSessionKey(main)]: [earlier] }, focusedPane: "primary" });

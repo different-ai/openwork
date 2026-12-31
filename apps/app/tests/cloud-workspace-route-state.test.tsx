@@ -67,6 +67,8 @@ mock.module("@/react-app/shell/openwork-connection", () => ({ resolveOpenworkCon
 mock.module("@/react-app/kernel/local-provider", () => ({ useLocal: () => ({ prefs: { hasCompletedOnboarding: true } }) }));
 const denAuth = { status: "signed_in", isSignedIn: true, verifiedIdentity: { principalId: "member_1", organizationId: "org_1" }, user: null };
 mock.module("@/react-app/domains/cloud/den-auth-provider", () => ({ useDenAuth: () => denAuth }));
+mock.module("@/react-app/domains/session/status/use-desktop-feature", () => ({ useDesktopFeature: (key: string) => key === "chatAndProjects" }));
+mock.module("@/react-app/domains/cloud/desktop-config-provider", () => ({ useCheckDesktopRestriction: () => () => false }));
 const markRouteReady = () => undefined;
 mock.module("@/react-app/shell/boot-state", () => ({ useBootState: () => ({ markRouteReady, phase: "ready", routeReady: true }) }));
 mock.module("@/app/lib/app-inspector", () => ({
@@ -145,6 +147,7 @@ test("with Cloud chats on, the normal route state publishes one Cloud workspace 
 
   expect(serverCalls).toEqual([]);
   expect(route().cloudEngine).toBe(true);
+  expect(route().workspaces[0]?.chatHome).toBe(true);
   expect(route().client).toBeNull();
   expect(route().routeError).toBeNull();
   expect(route().workspaces.map((workspace) => [workspace.id, workspace.displayNameResolved, workspace.path])).toEqual([["cloud:org_1", "Cloud", ""]]);

@@ -139,6 +139,81 @@ const fixtures = {
 } as const satisfies Record<OpencodeSessionErrorKind, readonly [error: unknown, role: "alert" | "status", action?: string]>;
 
 const selector = '[data-testid="session-error-resume"]';
+
+const partial: UIMessage = {
+  id: "reply", role: "assistant", metadata: { opencode: { parentID: userMessage.id } },
+  parts: [{ type: "text", text: "First paragraph of the draft" }],
+};
+const step: UIMessage = {
+  ...partial, id: "step",
+  parts: [{ type: "dynamic-tool", toolName: "write", toolCallId: "call", state: "output-available", input: {}, output: "private result" }],
+};
+
+test("a failed reply keeps the partial answer and continues it only on request", async () => {
+  const resumed: string[] = [];
+  const error = createSessionErrorUIMessage(partial.id, presentOpencodeSessionError(named("TimeoutError")));
+  const host = await render(transcript([partial, error], { onResume: prompt => resumed.push(prompt) }));
+  expect(host.textContent).toContain("First paragraph of the draft");
+  expect(host.textContent).toContain("The partial reply is still here");
+  expect(host.textContent).not.toContain("before a response began");
+  expect(resumed).toEqual([]);
+  await act(async () => host.querySelector<HTMLButtonElement>(selector)?.click());
+  expect(resumed).toHaveLength(1);
+  expect(resumed[0]).toContain("continue from the last unfinished point");
+  expect(resumed[0]).toContain("do not repeat side effects");
+  expect(resumed[0]).not.toContain("First paragraph");
+});
+
+test("tool activity takes priority over partial text and asks for verification before resuming", async () => {
+  const resumed: string[] = [];
+  const error = createSessionErrorUIMessage(partial.id, presentOpencodeSessionError("stream idle timeout"));
+  const host = await render(transcript([step, partial, error], { onResume: prompt => resumed.push(prompt) }));
+  expect(host.textContent).toContain("First paragraph of the draft");
+  expect(host.textContent).toContain("Some actions may have taken effect");
+  expect(resumed).toEqual([]);
+  await act(async () => host.querySelector<HTMLButtonElement>(selector)?.click());
+  expect(resumed).toHaveLength(1);
+  expect(resumed[0]).toContain("check the tool results");
+  expect(resumed[0]).toContain("ask me before taking that action");
+  expect(resumed[0]).toContain("do not repeat side effects");
+  expect(resumed[0]).not.toMatch(/private result|First paragraph|user-1/);
+});
+
+test("a failure without status uses the linked turn and leaves retry under user control", async () => {
+  const resumed: string[] = [];
+  const display = presentOpencodeSessionError(named("UnknownError"));
+  const messages = [step, createSessionErrorUIMessage(userMessage.id, display)];
+  for (const options of [{ readOnly: true }, { status: "retrying" as const }]) {
+    const host = await render(transcript(messages, { ...options, onResume: prompt => resumed.push(prompt) }));
+    expect(host.querySelector(selector)).toBeNull();
+  }
+  const host = await render(transcript(messages, { onResume: prompt => resumed.push(prompt) }));
+  expect(host.textContent).toContain("Some actions may have taken effect");
+  expect(resumed).toEqual([]);
+  await act(async () => host.querySelector<HTMLButtonElement>(selector)?.click());
+  expect(resumed).toHaveLength(1);
+  expect(resumed[0]).toContain("check the tool results");
+});
+
+test("recovery ignores unrelated output, hidden reasoning, and protected account failures", async () => {
+  const later = { ...userMessage, id: "later" };
+  const empty: UIMessage = { ...partial, id: "empty", metadata: { opencode: { parentID: later.id } },
+    parts: [{ type: "reasoning", text: "hidden" }, { type: "text", text: "  " }] };
+  const unrelated = [step, partial, later, { ...step, id: "late-step" }, empty];
+  const cases: [UIMessage[], UIMessage, unknown][] = [
+    [unrelated, empty, "stream idle timeout"], [unrelated, partial, named("TimeoutError")],
+    [[step], step, apiError(401)], [[step], step, apiError(402)],
+  ];
+  for (const [messages, reply, cause] of cases) {
+    const resumed: string[] = [];
+    const display = presentOpencodeSessionError(cause);
+    const host = await render(transcript([...messages, createSessionErrorUIMessage(reply.id, display)], { onResume: prompt => resumed.push(prompt) }));
+    expect(host.textContent).not.toMatch(/The partial reply is still here|Some actions may have taken effect/);
+    await act(async () => host.querySelector<HTMLButtonElement>(selector)?.click());
+    expect(resumed).toEqual([interruptedTaskRecoveryPrompt]);
+  }
+});
+
 for (const [kind, fixture] of Object.entries(fixtures)) {
   test(`${kind} keeps its retry policy, severity, and remediation`, async () => {
     const [error, role, action] = fixture;

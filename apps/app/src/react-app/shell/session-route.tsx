@@ -164,7 +164,7 @@ import { CloudWorkspaceRunControls } from "@/react-app/domains/session/remote-th
 import { RemoteSessionHeader, RemoteSessionSurface } from "@/react-app/domains/session/remote-threads/remote-session-surface";
 import { remoteHelperOrigin } from "@/react-app/domains/session/remote-threads/remote-helper-navigation";
 import { useRemoteHelperScope } from "@/react-app/domains/session/remote-threads/use-remote-helper-scope";
-import { CloudFileChip } from "@/react-app/domains/session/remote-threads/cloud-file-chip";
+import { cloudCopyTarget, CloudCopyDestination, CloudFileChip } from "@/react-app/domains/session/remote-threads/cloud-file-chip";
 import { useCloudFileService } from "@/react-app/domains/session/remote-threads/cloud-file-service";
 import { cloudChatBindingKey, useCloudChatComputerSelection } from "@/react-app/domains/session/remote-threads/cloud-chat-computer-picker";
 import { resolveNewChatComputer } from "@/react-app/domains/session/chat/cloud-computer-preference";
@@ -241,7 +241,7 @@ import {
   markComposerAutoSend,
 } from "@/react-app/domains/session/surface/composer-auto-send";
 import { sendWithRevertRollback } from "@/react-app/domains/session/surface/safe-edit-resend";
-import { trackTaskTurn, withTaskTurnInterruption, type TrackedTaskTurn } from "@/react-app/domains/session/sync/task-turn-analytics";
+import { startSendPreparation, trackTaskTurn, withTaskTurnInterruption, type TrackedTaskTurn } from "@/react-app/domains/session/sync/task-turn-analytics";
 import type { TaskTurnOrigin } from "@openwork/product-analytics";
 import { assertQueuedSendCurrent, getQueuedSendGeneration } from "@/react-app/domains/session/surface/queued-drain-machine";
 import { CreateWorkspaceModal } from "@/react-app/domains/workspace/create-workspace-modal";
@@ -296,6 +296,7 @@ import { CommandPalette, type PaletteItem, type SessionGroupOption } from "./com
 import { buildCommandPaletteSessions } from "./command-palette-sessions";
 import { commandPaletteModelOptions, commandPaletteModelTarget, createCommandPaletteModelControls } from "./command-palette-models";
 import { requestSessionDialog } from "./session-actions-bus";
+import { linkCreatedChat } from "@/react-app/domains/session/sidebar/chat-groups-section";
 import { buildSessionMenuActions, chatGroupMenu } from "@/react-app/domains/session/sidebar/session-menu-actions";
 import { sessionMenuActionsToPalette } from "./command-palette-session-actions";
 import type { ThinkingModeShortcutDirection } from "./thinking-mode-shortcut";
@@ -351,6 +352,7 @@ import { useModelShortcutKeys } from "@/react-app/domains/shortcuts/use-model-sh
 import { dispatchAppAction, type ShortcutTarget } from "@/react-app/kernel/app-actions";
 import { useAppActionPaletteItems } from "./command-palette-app-actions";
 import { useEngineReload } from "./use-engine-reload";
+import { useCloudProjectEndpoint } from "./cloud-projects";
 import { useSessionGroupSync } from "./use-session-group-sync";
 import { useUiStateStore } from "./ui-state-store";
 import { useWorkspaceRouteState } from "./use-workspace-route-state";
@@ -665,6 +667,7 @@ export function SessionRoute() {
     workspaceOrderIdsRef,
     sessionsByWorkspaceId,
     sessionReferenceInventories,
+    chatHistoryPreview,
     isSessionReferenceCurrent,
     setSessionsByWorkspaceId,
     sessionsByWorkspaceIdRef,
@@ -703,6 +706,10 @@ export function SessionRoute() {
     handleRuntimeSessionUpdated,
     handleRuntimeSessionDeleted,
   } = useWorkspaceRouteState({
+    chatHistoryScope: sessionDraftScope && (denSettings.authToken?.trim()
+      ? denAuth.isSignedIn && denAuth.verifiedIdentity?.organizationId === denSettings.activeOrgId
+      : denAuth.status === "signed_out" && !readDenBootstrapConfig().requireSignin)
+      ? JSON.stringify([denSettings.baseUrl, denSettings.apiBaseUrl, sessionDraftScope]) : null,
     preservePendingConversationRoute: cloudChatRoute || Boolean(requestedPendingId && pendingConversations[requestedPendingId]?.scope === sessionDraftScope),
     developerMode,
     workspaceRoute: activityRouteActive ? "activity" : appsRouteActive ? "apps" : automationsRouteActive ? "automations" : dashboardWorkspaceRoute ? "dashboard" : "session",
@@ -1065,7 +1072,12 @@ export function SessionRoute() {
     writeLastSessionFor(pendingConversation.destination.workspaceId, pendingConversation.sessionId);
     navigateToWorkspaceSession(pendingConversation.destination.workspaceId, pendingConversation.sessionId);
   }, [pendingConversation?.sessionId, pendingConversation?.destination.workspaceId, navigateToWorkspaceSession]);
-  useSessionGroupSync({ workspaces, endpointForWorkspace: serverEndpointForWorkspace });
+  const cloudProjects = useCloudProjectEndpoint(cloudEngine && projects.available ? projects.homeId : undefined);
+  useSessionGroupSync({
+    workspaces,
+    endpointForWorkspace: workspace => cloudProjects && workspace?.id === cloudProjects.workspaceId
+      ? cloudProjects : serverEndpointForWorkspace(workspace),
+  });
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
   if (projectDialogOpen && !projects.active) setProjectDialogOpen(false);
   const selectedWorkspaceGroupState = sessionManagementStore((state) => (
@@ -1109,7 +1121,6 @@ export function SessionRoute() {
   });
   const identifyRuns = projects.recent ? projects.recent.scheduled !== "shown" : onboardingImprovement;
   const desktopRuns = useDesktopRunSessions(workspaceSessionGroups, automationsEnabled && identifyRuns);
-  const providerAudience = useDesktopFeature("providerAudience") || onboardingImprovement;
   const remoteSessionLiveSyncEnabled = useDesktopFeature("remoteSessionLiveSync");
   setRemoteSessionLiveSync(remoteSessionLiveSyncEnabled);
   const remoteAttentionKey = useRemoteThreadAttentionKey();
@@ -1816,7 +1827,7 @@ export function SessionRoute() {
     const targetSessionId = selectedSessionId;
     const openPicker = () => {
       const editor = document.activeElement;
-      if (isElectronRuntime() && !targetSessionId
+      if (!targetSessionId
         && editor?.matches("[data-composer-editor]") && editor.textContent?.trim()) return;
       window.dispatchEvent(new CustomEvent(openComposerModelPickerEvent, { detail: { sessionId: targetSessionId ?? undefined, focusAlternative: true } }));
     };
@@ -2107,6 +2118,7 @@ export function SessionRoute() {
 
     return {
       workspaceRoot: selectedWorkspaceRoot,
+      workspaceType: selectedWorkspace?.workspaceType,
       draftScope: sessionDraftScope,
       developerMode,
       modelLabel,
@@ -2141,7 +2153,7 @@ export function SessionRoute() {
         modelPicker.setCompactOpen(false);
       },
       providerConnectedCount: hasUsableModel ? 1 : providerConnectedIds.length,
-      onTestProvider: providerAudience && !cloudEngine && sessionProviderAuthStore.personalTestClient() ? sessionProviderAuthStore.testPersonalProvider : undefined,
+      onTestProvider: !cloudEngine && sessionProviderAuthStore.personalTestClient() ? sessionProviderAuthStore.testPersonalProvider : undefined,
       onConnectFailedModel: handleConnectGatewayProvider,
       onOpenSettingsSection: (section: ComposerSettingsSection) => {
         openComposerConfigure(section, {
@@ -2152,7 +2164,8 @@ export function SessionRoute() {
       onOpenLibraryDetail: (detailId: string) => handleOpenExtensions(encodeURIComponent(detailId)),
       skillSharingProvider: CreatedSkillSharingProvider,
       readPromptBindingRevision: cloudEngine ? () => cloudBindingRevision : undefined,
-      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer", onTurnStarted?: (turn: TrackedTaskTurn) => void, delivery?: DurablePrompt): Promise<CloudMcpSubmissionResult> => {
+      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer", onTurnStarted?: (turn: TrackedTaskTurn) => void, delivery?: DurablePrompt, preparation = startSendPreparation()): Promise<CloudMcpSubmissionResult> => {
+        if (cloudEngine) preparation.step = "binding";
         if (cloudEngine && delivery && delivery.expectedBindingRevision === undefined) {
           throw new Error("Couldn’t verify the computer selection. Check it before sending again.");
         }
@@ -2170,10 +2183,13 @@ export function SessionRoute() {
           return { outcome: "cancelled", reason: "context_changed" };
         }
         assertCurrent();
+        preparation.step = "engine";
         return reloadCoordinator.withEngineReady(selectedWorkspaceId, async () => {
           assertCurrent();
+          preparation.step = "group";
           await ensurePendingConversationGroup(sessionDraftScope, selectedWorkspaceId, targetSessionId, assignNewSessionGroup);
           assertCurrent();
+          preparation.step = "model";
           const sessionModelSelection = getSessionModelSelection(targetSessionId);
           const sendModel = sessionModelSelection?.model ?? local.prefs.defaultModel;
           const savedEffort = sessionModelSelection ? sessionModelSelection.variant : modelVariantValue;
@@ -2207,10 +2223,12 @@ export function SessionRoute() {
                 : createClient(opencodeBaseUrl, selectedWorkspaceRoot || undefined,
                   { token: selectedWorkspaceServerToken, mode: "openwork" }, { desktopTransport: "main" });
               if (draft.persistent && (!isOpencodeV2Client(promptClient) || draft.command || draft.mode !== "prompt")) throw new Error(persistentUnavailable);
+              preparation.step = "session";
               if (unwrap(await promptClient.session.get({ sessionID: targetSessionId })).time.archived) {
                 throw new Error("This session is archived. Restore it before sending.");
               }
               assertCurrent();
+              if (draft.revertMessageId) preparation.step = "edit_abort";
               await sendWithRevertRollback({
                 assertCurrent,
                 revertMessageId: draft.revertMessageId,
@@ -2221,6 +2239,7 @@ export function SessionRoute() {
                     reason: "abort active run before replacing a reverted message",
                   })),
                 revert: async (messageId) => {
+                  preparation.step = "edit_revert";
                   const reverted = await revertSession(opencodeClient, targetSessionId, messageId);
                   applySessionRevert(selectedWorkspaceId, reverted);
                 },
@@ -2230,6 +2249,7 @@ export function SessionRoute() {
                     source: sessionModelSelection ? "session" : sendModel ? "app_default" : "none",
                   });
                   const turn = trackTaskTurn({
+                    preparation,
                     baseUrl: opencodeBaseUrl, sessionId: targetSessionId, draft, model: sendModel,
                     origin: draft.revertMessageId ? "edit_resend" : origin, workspaceType: selectedWorkspace?.workspaceType, textLength: text.length,
                   });
@@ -2279,10 +2299,12 @@ export function SessionRoute() {
                   }
 
                   const mediaModel = mediaAnalysisModelFor(sendModel);
+                  preparation.step = "draft";
                   const parts = await draftToParts(draft, selectedWorkspaceRoot, targetSessionId, attachmentEndpoint(selectedWorkspaceEndpoint),
                     mediaModel ? { model: mediaModel, assertCurrent } : undefined);
                   parts.push(...agentPromptNoteParts(targetSessionId, personalAgentsOrganizationIdNow(personalAgentsSnapshot.current)));
                   assertCurrent();
+                  preparation.step = "system_context";
                   const system = await buildOpenworkSessionSystemContext(client, {
                     workspaceId: selectedWorkspaceId,
                     cacheKey: targetSessionId,
@@ -2460,7 +2482,6 @@ export function SessionRoute() {
     handleOpenExtensions,
     handleOpenSettings,
     handleConnectGatewayProvider,
-    providerAudience,
     sessionProviderAuthStore,
     hasUsableModel,
     handleApplyEnvironmentChanges,
@@ -2557,6 +2578,7 @@ export function SessionRoute() {
     const scopedSurface = {
       ...surfaceProps,
       workspaceRoot,
+      workspaceType: workspace.workspaceType,
       modelRecoveryScope: JSON.stringify([sessionDraftScope, endpoint.opencodeBaseUrl, workspace.id]),
       folderAttachments: projects.active || !hasServerClient(endpoint) ? cloudFolder.review : undefined,
       modelUnavailable: false,
@@ -2591,7 +2613,7 @@ export function SessionRoute() {
       },
       environmentRuntimeKey,
       onApplyEnvironmentChanges: undefined,
-      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer", onTurnStarted?: (turn: TrackedTaskTurn) => void): Promise<CloudMcpSubmissionResult> => {
+      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer", onTurnStarted?: (turn: TrackedTaskTurn) => void, _delivery?: DurablePrompt, preparation = startSendPreparation()): Promise<CloudMcpSubmissionResult> => {
         const targetSessionId = sessionId.trim() || session.sessionId;
         const generation = getQueuedSendGeneration(targetSessionId);
         const assertCurrent = () => {
@@ -2605,10 +2627,13 @@ export function SessionRoute() {
           return { outcome: "cancelled", reason: "context_changed" };
         }
         assertCurrent();
+        preparation.step = "engine";
         return reloadCoordinator.withEngineReady(workspace.id, async () => {
           assertCurrent();
+          preparation.step = "group";
           await ensurePendingConversationGroup(sessionDraftScope, workspace.id, targetSessionId, assignNewSessionGroup);
           assertCurrent();
+          preparation.step = "model";
           const sessionModelSelection = getSessionModelSelection(targetSessionId);
           const sendModel = sessionModelSelection?.model ?? local.prefs.defaultModel;
           const savedEffort = sessionModelSelection ? sessionModelSelection.variant : modelVariantValue;
@@ -2638,10 +2663,12 @@ export function SessionRoute() {
                 : createClient(endpoint.opencodeBaseUrl, workspaceRoot || undefined,
                   { token: endpoint.token, mode: "openwork" }, { desktopTransport: "main" });
               if (draft.persistent && (!isOpencodeV2Client(promptClient) || draft.command || draft.mode !== "prompt")) throw new Error(persistentUnavailable);
+              preparation.step = "session";
               if (unwrap(await promptClient.session.get({ sessionID: targetSessionId })).time.archived) {
                 throw new Error("This session is archived. Restore it before sending.");
               }
               assertCurrent();
+              if (draft.revertMessageId) preparation.step = "edit_abort";
               await sendWithRevertRollback({
                 assertCurrent,
                 revertMessageId: draft.revertMessageId,
@@ -2652,6 +2679,7 @@ export function SessionRoute() {
                     reason: "abort active run before replacing a reverted message",
                   })),
                 revert: async (messageId) => {
+                  preparation.step = "edit_revert";
                   const reverted = await revertSession(workspaceOpencodeClient, targetSessionId, messageId);
                   applySessionRevert(endpoint.workspaceId, reverted);
                 },
@@ -2661,6 +2689,7 @@ export function SessionRoute() {
                     source: sessionModelSelection ? "session" : sendModel ? "app_default" : "none",
                   });
                   const turn = trackTaskTurn({
+                    preparation,
                     baseUrl: endpoint.opencodeBaseUrl, sessionId: targetSessionId, draft, model: sendModel,
                     origin: draft.revertMessageId ? "edit_resend" : origin, workspaceType: workspace.workspaceType, textLength: text.length,
                   });
@@ -2698,10 +2727,12 @@ export function SessionRoute() {
                     return;
                   }
                   const mediaModel = mediaAnalysisModelFor(sendModel);
+                  preparation.step = "draft";
                   const parts = await draftToParts(draft, workspaceRoot, targetSessionId, attachmentEndpoint(endpoint),
                     mediaModel ? { model: mediaModel, assertCurrent } : undefined);
                   parts.push(...agentPromptNoteParts(targetSessionId, personalAgentsOrganizationIdNow(personalAgentsSnapshot.current)));
                   assertCurrent();
+                  preparation.step = "system_context";
                   const system = await buildOpenworkSessionSystemContext(endpoint.client, {
                     workspaceId: workspace.id,
                     cacheKey: targetSessionId,
@@ -2897,7 +2928,9 @@ export function SessionRoute() {
   }, [navigate, selectedWorkspaceId, sessionDraftScope]);
 
   const newTaskComposerContext = useMemo<NewTaskComposerContext | null>(() => {
-    const destination = { workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined };
+    const query = new URLSearchParams(location.search);
+    const destination = { workspaceId: selectedWorkspaceId, groupId: query.get("draftGroup") || undefined,
+      sectionId: projects.active ? query.get("draftSection") || undefined : undefined };
     return {
       client,
       workspaceId: selectedWorkspaceId || null,
@@ -2910,6 +2943,7 @@ export function SessionRoute() {
         label: projects.active && workspace.id === projects.homeId ? t("projects.none") : workspace.displayNameResolved,
       })),
       onChangeDestination: (source, destination, state) => {
+        if (source.sectionId) destination = { ...destination, sectionId: source.sectionId };
         moveNewSessionDraft(sessionDraftScope, source, destination, state);
         if (destination.parent) {
           const workbench = useWorkbenchStore.getState();
@@ -3882,7 +3916,7 @@ export function SessionRoute() {
 
   const [providerOrigin, setProviderOrigin] = useState<{ sessionId?: string; resumeTeam?: boolean } | null>(null);
   const providerReturnQuery = new URLSearchParams(location.search);
-  const returningToTeam = providerAudience && agentsDen.ready && providerReturnQuery.get("addProvider") === "team";
+  const returningToTeam = agentsDen.ready && providerReturnQuery.get("addProvider") === "team";
   providerReturnQuery.set("addProvider", "team");
   const teamReturnPath = `${location.pathname}?${providerReturnQuery}${location.hash}`;
   const handleOpenProviderAuth = useCallback(() => {
@@ -3894,12 +3928,11 @@ export function SessionRoute() {
       return;
     }
 
-    if (providerAudience) markFeatureUsed("providerAudience");
     void sessionProviderAuthStore.openProviderAuthModal({ returnFocusTarget: "composer" }).catch(() => {
       setProviderOrigin(null);
       handleOpenSettings("/settings/ai");
     });
-  }, [handleOpenSettings, providerAudience, restrictionNotice, sessionProviderAuthStore]);
+  }, [handleOpenSettings, restrictionNotice, sessionProviderAuthStore]);
 
   useEffect(() => {
     if (returningToTeam && providerAuthClient) {
@@ -3911,16 +3944,16 @@ export function SessionRoute() {
     }
     const handler = (event: Event) => {
       const sessionId = event instanceof CustomEvent ? event.detail?.sessionId : null;
-      setProviderOrigin(providerAudience && !sessionProviderAuthStore.isProviderAddRestricted()
+      setProviderOrigin(!sessionProviderAuthStore.isProviderAddRestricted()
         ? { sessionId: typeof sessionId === "string" ? sessionId : undefined } : null);
       handleOpenProviderAuth();
     };
     window.addEventListener(openProviderAuthEvent, handler);
     return () => window.removeEventListener(openProviderAuthEvent, handler);
-  }, [handleOpenProviderAuth, providerAudience, returningToTeam, location, navigate, providerAuthClient, selectedSessionId, sessionProviderAuthStore]);
+  }, [handleOpenProviderAuth, returningToTeam, location, navigate, providerAuthClient, selectedSessionId, sessionProviderAuthStore]);
 
   const showProviderModels = (providerId: string) => {
-    if (providerAudience && providerOrigin) {
+    if (providerOrigin) {
       window.dispatchEvent(new CustomEvent(openComposerModelPickerEvent, {
         detail: { sessionId: providerOrigin.sessionId, focusAlternative: false },
       }));
@@ -4039,13 +4072,12 @@ export function SessionRoute() {
   ));
   const paletteDraftGroupMove = useMemo(() => {
     if (!selectedWorkspaceId) return null;
-    const draftGroup = new URLSearchParams(location.search).get("draftGroup") || undefined;
     const destination = paletteDraftDestination
-      ?? (selectedSessionId ? null : { workspaceId: selectedWorkspaceId, groupId: draftGroup });
+      ?? (selectedSessionId ? null : newTaskComposerContext?.destination);
     if (!destination || destination.workspaceId !== selectedWorkspaceId) return null;
     const draftOwnerKey = newSessionDraftOwnerKey(sessionDraftScope, destination);
     return draftOwnerKey ? { draftOwnerKey, groupId: destination.groupId ?? null } : null;
-  }, [location.search, paletteDraftDestination, selectedSessionId, selectedWorkspaceId, sessionDraftScope]);
+  }, [newTaskComposerContext?.destination, paletteDraftDestination, selectedSessionId, selectedWorkspaceId, sessionDraftScope]);
 
   const currentSessionGroupId = paletteDraftGroupMove
     ? paletteDraftGroupMove.groupId
@@ -4508,7 +4540,7 @@ export function SessionRoute() {
   const workspaceTakeover = cloudChatRoute ? null : cloudWorkspaceMainContentTakeover;
   const startupComposerRef = useStartupComposer(
     isElectronRuntime() &&
-    !startupSessionPending && !selectedSessionId && !routeSessionId &&
+    (!startupSessionPending || chatHistoryPreview.length > 0) && !selectedSessionId && !routeSessionId &&
     !cloudEngine && !cloudChatRoute && !workspaceTakeover &&
     Boolean(selectedWorkspaceId && selectedWorkspaceRoot && sessionDraftScope) &&
     selectedWorkspace?.workspaceType === "local" &&
@@ -4556,7 +4588,8 @@ export function SessionRoute() {
     <SessionExtensionsProvider value={sessionExtensions}>
     <ComputerAccessBridge>
     {cloudEngine || projects.active ? cloudFolder.dialog : null}
-    <CloudFileRenderer.Provider value={cloudEngine ? CloudFileChip : null}>
+    <CloudCopyDestination.Provider value={cloudCopyTarget(selection)}>
+      <CloudFileRenderer.Provider value={cloudEngine ? CloudFileChip : null}>
     <CloudEngineCatalogContext.Provider value={engineCatalog}>
     <ArtifactWindowHost>
     <SessionPage
@@ -4627,15 +4660,20 @@ export function SessionRoute() {
       onOpenCloudChat={cloudChatAccess.enabled && !cloudEngine && !pendingConversation ? openStartedCloudChat : undefined}
       providerAuthModal={sessionProviderAuthSnapshot.providerAuthModalOpen ? {
         open: true,
-        renderPicker: providerAudience ? picker => <ProviderAudiencePicker {...picker}
+        renderPicker: picker => <ProviderAudiencePicker {...picker}
           key={JSON.stringify([denSettings.baseUrl, denSettings.apiBaseUrl, denAuth.user?.id, denSettings.activeOrgId, selectedWorkspaceId, providerOrigin?.resumeTeam])}
           startOnTeam={!!providerOrigin?.resumeTeam}
           teamReturnPath={teamReturnPath}
           onAccount={() => handleOpenSettings("/settings/cloud-account")}
           allowed={providerId => !isDesktopProviderBlocked({ providerId, checkRestriction: checkDesktopRestriction })}
+          onLocalModels={checkDesktopRestriction({ restriction: "allowLocalModels" }) ? undefined : () => {
+            setProviderOrigin(null);
+            sessionProviderAuthStore.closeProviderAuthModal();
+            handleOpenSettings("/settings/ollama");
+          }}
           onAdded={sessionProviderAuthStore.syncSharedDeviceProvider}
-        /> : undefined,
-        onConnected: providerAudience ? showProviderModels : undefined,
+        />,
+        onConnected: showProviderModels,
         loading: false,
         submitting: sessionProviderAuthSnapshot.providerAuthBusy,
         error: sessionProviderAuthSnapshot.providerAuthError,
@@ -4657,10 +4695,9 @@ export function SessionRoute() {
         onCancelClaudeAgentSignIn: sessionProviderAuthStore.cancelClaudeAgentSignIn,
         onCheckClaudeAgentInstalled: sessionProviderAuthStore.checkClaudeAgentInstalled,
         onSelect: sessionProviderAuthStore.startProviderAuth,
-        onTestProvider: providerAudience && sessionProviderAuthStore.personalTestClient() ? sessionProviderAuthStore.testPersonalProvider : undefined,
+        onTestProvider: sessionProviderAuthStore.personalTestClient() ? sessionProviderAuthStore.testPersonalProvider : undefined,
         onSubmitApiKey: async (providerId, apiKey, answer, testedModel, saveRefusedKey) => {
           const result = await sessionProviderAuthStore.submitProviderApiKey(providerId, apiKey, answer, undefined, testedModel, saveRefusedKey);
-          if (!providerAudience) showProviderModels(providerId);
           return result;
         },
         onSubmitOAuth: sessionProviderAuthStore.completeProviderAuthOAuth,
@@ -4786,7 +4823,10 @@ export function SessionRoute() {
           }
         } : undefined,
         workspaceSessionGroups,
-        chatHistoryStatus: chatHistoryStatus(workspaceSessionGroups, { selectedWorkspaceId, workspacesLoading: loading }),
+        chatHistoryPreview,
+        chatHistoryStatus: chatHistoryStatus(workspaceSessionGroups, {
+          selectedWorkspaceId, workspacesLoading: loading || connectionPending, workspacesFailed: Boolean(routeError),
+        }),
         onRetryChatHistory: () => void retryWorkspaceHistory(workspaceSessionGroups
           .filter((group) => group.status === "error").map((group) => group.workspace.id)),
         desktopRuns,
@@ -4842,8 +4882,8 @@ export function SessionRoute() {
           navigateToWorkspaceSession(workspaceId, sessionId);
         },
         onPrefetchSession: handlePrefetchSession,
-        onCreateTaskInWorkspace: (workspaceId, groupId) => {
-          openNewSessionDraft({ workspaceId, groupId }, navigate);
+        onCreateTaskInWorkspace: (workspaceId, groupId, sectionId) => {
+          openNewSessionDraft({ workspaceId, groupId, sectionId }, navigate);
           focusPromptSoon();
         },
         onCreateSplitTaskInWorkspace: handleCreateSplitTaskInWorkspace,
@@ -4873,6 +4913,7 @@ export function SessionRoute() {
           } else {
             const query = new URLSearchParams({ pendingConversation: pending.id });
             if (destination.groupId) query.set("draftGroup", destination.groupId);
+            if (destination.sectionId) query.set("draftSection", destination.sectionId);
             openPending(pending.id, `${workspaceSessionRoute(workspaceId)}?${query}`);
           }
           const workspace = workspaces.find((item) => item.id === workspaceId);
@@ -4892,6 +4933,9 @@ export function SessionRoute() {
             });
           }, (created) => {
             const current = usePendingConversationStore.getState().conversations[pending.id];
+            if (current && destination.sectionId && projects.chatGroups) {
+              linkCreatedChat(projects.chatGroups.scope, destination.sectionId, workspaceId, created.session.id);
+            }
             if (current) publishCreatedConversation(current, created, agent, workspace?.displayNameResolved);
           }, applyCreatedConversationComputer);
         },
@@ -4979,7 +5023,8 @@ export function SessionRoute() {
     />
     </ArtifactWindowHost>
     </CloudEngineCatalogContext.Provider>
-    </CloudFileRenderer.Provider>
+      </CloudFileRenderer.Provider>
+    </CloudCopyDestination.Provider>
     </ComputerAccessBridge>
     </SessionExtensionsProvider>
     </ConnectionCardResolverProvider>
@@ -5175,8 +5220,7 @@ export function SessionRoute() {
       }}
       onOpenSettings={() => {
         modelPicker.setOpen(false);
-        if (providerAudience) handleOpenProviderAuth();
-        else handleOpenSettings("/settings/general");
+        handleOpenProviderAuth();
       }}
       onClose={() => { modelPicker.setOpen(false); modelPicker.setRecentProviderIds(new Set()); setModelPickerSessionId(null); }}
       openWorkModelsEntitled={openWorkModelsEntitled}

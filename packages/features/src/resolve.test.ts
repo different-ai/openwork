@@ -59,7 +59,7 @@ test("Cloud graduation ignores stale controls while self-hosted keeps its rollou
     "bedrockGuardrails", "computers", "conversationMentions", "dictationPushToTalk",
     "endedSandboxNotice", "eventListeners", "gmailThreadRead", "mediaUnderstanding",
     "notify", "officeVisualReview", "onboardingImprovement", "orgSettingsNavigation",
-    "pluginAgents", "privateValues", "providerAudience", "remoteDesktopDeviceLogin",
+    "pluginAgents", "privateValues", "remoteDesktopDeviceLogin",
     "remoteSessionLiveSync", "runnerDurableEngine", "slackFileUploads", "slackRichMessages",
     "ssoModelSignIn", "toolInputSearch", "workbotAdminPane", "workbotLitellmMemberModel",
     "workbotSettingsPage",
@@ -69,7 +69,7 @@ test("Cloud graduation ignores stale controls while self-hosted keeps its rollou
     "artifactWindows", "artifactsCli", "conversationMentions",
     "dictationPushToTalk", "eventListeners", "mediaUnderstanding", "notify",
     "officeVisualReview", "onboardingImprovement", "orgSettingsNavigation", "pluginAgents",
-    "privateValues", "providerAudience", "runnerDurableEngine", "toolInputSearch",
+    "privateValues", "runnerDurableEngine", "toolInputSearch",
     "workbotAdminPane", "workbotSettingsPage",
   ])
   for (const key of graduated) {

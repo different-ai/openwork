@@ -2,7 +2,7 @@ import { useCallback, useId, useMemo, useRef, useState, type ReactNode } from "r
 import { ComputerHeaderProvider, SessionHeaderComputerSlot } from "../domains/session/surface/composer/session-computer-header"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { LockKeyhole, SquarePen } from "lucide-react"
-import { useSearchParams } from "react-router"
+import { Navigate, useSearchParams } from "react-router"
 import { cloudChatSchema, memberSessionSchema } from "@openwork/types/den/remote-sessions"
 
 import { buildDenAuthUrl, clearDenSession, createDenClient, DenApiError, denOriginComparisonKey, readDenSettings, selectDenActiveOrganization, type DenClient, type DenOrgSummary } from "@/app/lib/den"
@@ -21,6 +21,9 @@ import { SidebarToggle, HistoryArrows } from "./sidebar-chrome"
 import { useViewHistory } from "./view-history"
 import { isMacPlatform } from "@/app/utils"
 import { remoteThreadKey, type RemoteThreadStart } from "@/lib/remote-session-thread"
+import { cloudEngineScope } from "@/react-app/kernel/cloud-engine"
+import { useHostedWebRuntime } from "@/react-app/kernel/hosted-web-runtime"
+import { workspaceSessionRoute } from "./workspace-routes"
 import { useDenAuth } from "@/react-app/kernel/den-auth-context"
 import { usePlatform } from "@/react-app/kernel/platform"
 import { ForcedSigninPage } from "../domains/cloud/forced-signin-page"
@@ -181,6 +184,8 @@ function CloudChatWebAccess({ org, scope, client, signOut }: { org: string; scop
   const platform = usePlatform()
   const settings = readDenSettings()
   const flag = useOrgFeatureState("cloudChats", { memberScope: scope })
+  const projects = useOrgFeatureState("chatAndProjects", { memberScope: scope })
+  const [params] = useSearchParams()
   const access = useQuery({
     queryKey: ["den", "cloud-chat-web-access", scope],
     queryFn: () => client.getOpenWorkWebAccess(org),
@@ -208,11 +213,22 @@ function CloudChatWebAccess({ org, scope, client, signOut }: { org: string; scop
       onSignOut={signOut}
     />
   )
-  return (
+  const chat = params.get("chat")
+  const sessionId = chat === null ? null : cloudChatSchema.shape.sessionId.safeParse(chat).data
+  const layout = (
     <SidebarProvider className="h-dvh min-h-0 overflow-hidden max-lg:fixed max-lg:inset-x-0 max-lg:top-[var(--chat-viewport-top,0px)] max-lg:h-[var(--chat-viewport-height,100dvh)]">
       <CloudChatLayout org={org} scope={scope} client={client} signOut={signOut} />
     </SidebarProvider>
   )
+  if (params.has("task") || sessionId === undefined || !projects.resolved || !projects.enabled) return layout
+  return <HostedProjectEntry org={org} sessionId={sessionId}>{layout}</HostedProjectEntry>
+}
+
+function HostedProjectEntry({ org, sessionId, children }: { org: string; sessionId: string | null; children: ReactNode }) {
+  const runtime = useHostedWebRuntime()
+  if (runtime === "pending") return <CloudChatNotice><ChatLoading /></CloudChatNotice>
+  if (runtime === "cloud") return <Navigate replace to={workspaceSessionRoute(cloudEngineScope(org), sessionId)} />
+  return children
 }
 
 function NewWebChat({ org, scope, client, onOpen }: { org: string; scope: string; client: DenClient; onOpen: (key: string) => void }) {

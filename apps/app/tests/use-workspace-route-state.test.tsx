@@ -101,7 +101,7 @@ let connectionGate: Promise<void> | undefined;
 mock.module("@/react-app/shell/openwork-connection", () => ({
   resolveOpenworkConnection: async () => {
     if (connectionGate) await connectionGate;
-    return { normalizedBaseUrl: connection.baseUrl, resolvedToken: connection.token, resolvedHostToken: "", hostInfo: null };
+    return { source: "desktop-runtime", normalizedBaseUrl: connection.baseUrl, resolvedToken: connection.token, resolvedHostToken: "", hostInfo: null };
   },
 }));
 mock.module("@/react-app/kernel/local-provider", () => ({ useLocal: () => ({ prefs: { hasCompletedOnboarding: true } }) }));
@@ -115,6 +115,7 @@ mock.module("@/app/lib/app-inspector", () => ({
   recordInspectorEvent: () => undefined,
 }));
 
+const { createDesktopChatPreview } = await import("../src/react-app/shell/desktop-chat-preview");
 const { useWorkspaceRouteState } = await import("../src/react-app/shell/use-workspace-route-state");
 const { chatHistoryStatus } = await import("../src/react-app/domains/session/sidebar/session-feed");
 const handle: { current: ReturnType<typeof useWorkspaceRouteState> | null } = { current: null };
@@ -123,7 +124,7 @@ let probeMounts = 0;
 let probeUnmounts = 0;
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
-const input = { developerMode: false, preservePendingConversationRoute: false, onServerSettingsChanged: () => undefined, onHostInfo: () => undefined };
+const input = { chatHistoryScope: "local", developerMode: false, preservePendingConversationRoute: false, onServerSettingsChanged: () => undefined, onHostInfo: () => undefined };
 
 function Probe() {
   handle.current = useWorkspaceRouteState(input);
@@ -307,6 +308,153 @@ test("desktop startup exposes the selected local workspace for drafting before t
     await act(async () => gate.resolve());
     Reflect.set(window, "__OPENWORK_ELECTRON__", bridge);
   }
+});
+
+async function reopenDesktop(run: (connect: () => Promise<void>) => Promise<void>) {
+  const bridge = window.__OPENWORK_ELECTRON__;
+  const gate = deferred<void>();
+  Reflect.set(window, "__OPENWORK_ELECTRON__", {
+    invokeDesktop: async (command: string) => command === "workspaceBootstrap"
+      ? { selectedId: "ws_1", workspaces } : undefined,
+  });
+  try {
+    await mount();
+    await publishRouting(true);
+    await act(async () => {
+      for (const request of requests) {
+        const make = (id: string) => session(request.workspaceId, id);
+        request.response.resolve([
+          { ...make("saved"), title: "Plan in " + request.workspaceId, status: "running", summary: { additions: 99, deletions: 0, files: 1 } },
+          { ...make("archived"), time: { created: 1, updated: 2, archived: 2 } },
+          { ...make("child"), parentID: "saved" },
+        ]);
+      }
+    });
+    await act(async () => root?.unmount());
+    container?.remove();
+    requests.length = 0;
+    connectionGate = gate.promise;
+    localStatus = deferred();
+    await mount("ws_1", undefined, { pathname: "/session", state: { desktopStartup: true } });
+    await run(async () => {
+      await act(async () => gate.resolve());
+      await publishRouting(true);
+    });
+  } finally {
+    connectionGate = undefined;
+    await act(async () => gate.resolve());
+    Reflect.set(window, "__OPENWORK_ELECTRON__", bridge);
+  }
+}
+
+test("desktop shows recent titles before connection and replaces each workspace only when its live list arrives", async () => {
+  await reopenDesktop(async (connect) => {
+    const titles = () => route().chatHistoryPreview.map(row => row.title).sort();
+    expect(requests).toHaveLength(0);
+    expect(titles()).toEqual(["Plan in ws_1", "Plan in ws_2"]);
+    expect(route().sessionsByWorkspaceId).toEqual({});
+    expect(route().sessionReferenceInventories.every(item => !item.available)).toBe(true);
+    expect(route().selectedSessionId).toBeNull();
+    expect(hydrationRequests).toHaveLength(0);
+    await connect();
+    expect(requests).toHaveLength(2);
+    expect(titles()).toEqual(["Plan in ws_1", "Plan in ws_2"]);
+    await act(async () => requests.find(r => r.workspaceId === "ws_1")?.response.resolve([session("ws_1", "new")]));
+    expect(titles()).toEqual(["Plan in ws_2"]);
+    expect(route().sessionsByWorkspaceId.ws_1.map(item => item.title)).toEqual(["new"]);
+    await act(async () => requests.find(r => r.workspaceId === "ws_2")?.response.reject(new Error("Read failed")));
+    expect(historyStatus()).toBe("failed");
+    expect(titles()).toEqual(["Plan in ws_2"]);
+    await act(async () => { void route().retryWorkspaceHistory(["ws_2"]); });
+    expect(requests).toHaveLength(3);
+    await act(async () => requests.at(-1)?.response.resolve([session("ws_2", "recovered")]));
+    expect(titles()).toEqual([]);
+    expect(historyStatus()).toBe("ready");
+  });
+});
+
+test("access denial removes the saved workspace immediately and on next launch", async () => {
+  workspaces = [defaultWorkspaces[0]];
+  await reopenDesktop(async (connect) => {
+    expect(route().chatHistoryPreview).toHaveLength(1);
+    await connect();
+    await act(async () => requests[0].response.reject(Object.assign(new Error("Forbidden"), { status: 403 })));
+    expect(historyStatus()).toBe("failed");
+    expect(route().chatHistoryPreview).toEqual([]);
+    expect(createDesktopChatPreview("local").forWorkspace(workspaces[0])).toEqual([]);
+  });
+});
+
+test("confirmed edits reach the next launch before the window closes", async () => {
+  const workspace = defaultWorkspaces[0];
+  workspaces = [workspace];
+  await reopenDesktop(async (connect) => {
+    await connect();
+    await act(async () => requests[0].response.resolve([session("ws_1", "saved")]));
+    const titles = () => createDesktopChatPreview("local").forWorkspace(workspace).map(row => row.title).sort();
+    await act(async () => route().handleRuntimeSessionUpdated({ sessionId: "saved", info: { title: "Renamed" } }));
+    expect(titles()).toEqual(["Renamed"]);
+    await act(async () => route().handleRuntimeSessionCreated(session("ws_1", "Another")));
+    expect(titles()).toEqual(["Another", "Renamed"]);
+    await act(async () => route().confirmSessionArchive("ws_1", "saved", true, { time: { created: 1, updated: 2, archived: 2 } }));
+    expect(titles()).toEqual(["Another"]);
+    await act(async () => route().handleRuntimeSessionDeleted("Another"));
+    expect(titles()).toEqual([]);
+  });
+});
+
+test("the desktop preview is small, scoped, and contains no live state or message data", () => {
+  const [workspace] = defaultWorkspaces;
+  const remote = { ...defaultWorkspaces[1], workspaceType: "remote" as const };
+  const many = Array.from({ length: 500 }, (_, i) => ({
+    ...session(workspace.id, "id-" + i), time: { created: 1, updated: i + 1 }, title: "Title " + i + "x".repeat(250),
+    status: "busy", messages: ["private body"], directory: workspace.path,
+  }));
+  const cache = createDesktopChatPreview("account-1");
+  cache.update([workspace, remote], { ws_1: many, ws_2: [session("ws_2", "remote")] }, () => true);
+  const saved = createDesktopChatPreview("account-1");
+  const rows = saved.forWorkspace(workspace);
+  expect(rows).toHaveLength(16);
+  expect(rows[0].id).toBe("id-499");
+  expect(rows[0].title).toHaveLength(160);
+  expect(Object.keys(rows[0]).sort()).toEqual(["activity", "id", "path", "savedAt", "title", "workspaceId"]);
+  expect(saved.forWorkspace({ ...workspace, path: "/different" })).toEqual([]);
+  expect(saved.forWorkspace({ ...remote, workspaceType: "local" })).toEqual([]);
+  expect(createDesktopChatPreview("account-2").forWorkspace(workspace)).toEqual([]);
+  const key = "openwork.react.recentChats.v1";
+  expect(localStorage.getItem(key)).not.toContain("private body");
+  expect(localStorage.getItem(key)).not.toContain("busy");
+  localStorage.setItem(key, "{");
+  expect(createDesktopChatPreview("account-1").forWorkspace(workspace)).toEqual([]);
+});
+
+test("a first empty desktop reply keeps saved titles until the scheduled confirmation", async () => {
+  workspaces = [defaultWorkspaces[0]];
+  await reopenDesktop(async (connect) => {
+    await connect();
+    const original = window.setTimeout;
+    let confirm: (() => void) | undefined;
+    window.setTimeout = (run, delay, ...args) => {
+      if (delay === 3_000 && typeof run === "function") {
+        confirm = () => run(...args);
+        return 1;
+      }
+      return original.call(window, run, delay, ...args);
+    };
+    try {
+      await act(async () => requests[0].response.resolve([]));
+      expect(historyStatus()).toBe("loading");
+      expect(route().chatHistoryPreview.map(row => row.title)).toEqual(["Plan in ws_1"]);
+      await act(async () => confirm?.());
+      expect(requests).toHaveLength(2);
+      await act(async () => requests[1].response.resolve([]));
+      expect(historyStatus()).toBe("ready");
+      expect(route().chatHistoryPreview).toEqual([]);
+      expect(createDesktopChatPreview("local").forWorkspace(workspaces[0])).toEqual([]);
+    } finally {
+      window.setTimeout = original;
+    }
+  });
 });
 
 test("a missing Projects draft never opens in the first remaining folder", async () => {

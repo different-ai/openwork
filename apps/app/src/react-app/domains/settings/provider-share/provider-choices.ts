@@ -1,6 +1,6 @@
 import { OPENWORK_MODELS_PROVIDER_IDS } from "../pages/openwork-models-row";
 
-export type ProviderChoice = { id: string; name: string; connected?: boolean };
+export type ProviderChoice = { id: string; name: string; connected?: boolean; detail?: string };
 const common = ["openai", "anthropic", "google", "openrouter", "mistral", "azure", "amazon-bedrock"];
 
 export function availableProviders(providers: readonly ProviderChoice[], query: string, all: boolean) {

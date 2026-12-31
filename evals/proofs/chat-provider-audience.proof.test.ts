@@ -7,10 +7,10 @@ const test = spec.world((seed) => providerAudience(seed), {
   resources: { surfaces: ["appWeb"], services: ["den"] },
 });
 const wait = { timeoutMs: 45_000 };
-const connect = { role: "button", label: "Connect more providers" } as const;
+const connect = { role: "button", label: "Add a provider" } as const;
 const change = { label: "Change model" } as const;
-const team = { role: "tab", label: "My entire organization" } as const;
-const personal = { role: "tab", label: "Just for me" } as const;
+const team = { role: "tab", label: "Organization" } as const;
+const signIn = { role: "button", label: "Sign in to add one for your organization" } as const;
 const models = { testId: "composer-model-picker" } as const;
 
 test("an owner can add personal and team providers without leaving the chat model picker", async ({
@@ -32,33 +32,30 @@ test("an owner can add personal and team providers without leaving the chat mode
     expect(count).toBe(0);
     await user.screenshot();
   });
-  await step("after: the same personal and team choices open over chat, with personal selected", async () => {
+  await step("after: a signed-out person gets a short personal list over chat", async () => {
     await user.click(change);
     await user.see(connect, wait);
+    await user.notSee({ text: "OpenWork Free works on this device" });
+    await user.notSee({ text: "Managed by OpenWork" });
+    await user.screenshot();
     await user.click(connect);
-    await user.see(personal, wait);
-    await user.see(team);
-    await user.see({ text: "Only you can use this connection on this device." });
-    const active = (await probe.dom("[role=dialog] [role=tab][aria-selected=true]")).elements.map((item) =>
-      item.text.trim(),
-    );
+    await user.see(signIn, wait);
+    await user.see({ role: "option", label: "OpenAI" });
+    const tabs = (await probe.dom("[role=dialog] [role=tab]")).elements.length;
     const atChat = (await probe.hash()).includes("/session");
-    evidence.recordAssertionEvidence(
-      "The composer stays in chat",
-      `Chat: ${atChat}; selected: ${active.join()}`,
-      atChat && active.includes("Just for me"),
-    );
-    expect(atChat && active.includes("Just for me")).toBe(true);
+    evidence.recordAssertionEvidence("The composer stays in chat", `Chat: ${atChat}; scope tabs: ${tabs}`, atChat && tabs === 0);
+    expect(atChat && tabs === 0).toBe(true);
     await user.screenshot();
   });
   await step("a personal connection returns to model selection without sharing the key", async () => {
-    await user.click({ role: "option", label: /^Mistral/ });
+    await user.type({ label: "Search providers" }, "deepinfra");
+    await user.click({ role: "option", label: /^Deep ?[Ii]nfra/ });
     await user.type({ label: "API key" }, `synthetic-${crypto.randomUUID()}`, { sensitive: true });
     await user.click({ role: "button", label: "Save key" });
     await user.see(models, wait);
     await user.see(connect, wait);
     await user.see({ text: "Compare the launch notes" });
-    await user.see({ text: "Mistral" }, wait);
+    await user.see({ text: "Deep Infra" }, wait);
     const count = await world.shared();
     evidence.recordAssertionEvidence("No team credential was created", `${count} team connections`, count === 0);
     expect(count).toBe(0);
@@ -66,8 +63,8 @@ test("an owner can add personal and team providers without leaving the chat mode
   });
   await step("team setup in chat requires sign-in before asking for a key", async () => {
     await user.click(connect);
-    await user.see(team, wait);
-    await user.click(team);
+    await user.see(signIn, wait);
+    await user.click(signIn);
     await user.see({ text: /Sign in to add a provider for your organization/ }, wait);
     const fields = (await probe.dom("[role=dialog] input[type=password]")).elements.length;
     evidence.recordAssertionEvidence("No team key field while signed out", `${fields} password fields`, fields === 0);
@@ -78,7 +75,7 @@ test("an owner can add personal and team providers without leaving the chat mode
     await user.click({ role: "button", label: "Paste sign-in code" });
     await user.type({ label: "Sign-in link or one-time code" }, await world.ownerGrant(), { sensitive: true });
     await user.click({ role: "button", label: "Finish sign-in" });
-    await user.see({ text: "Test a connection for Example Studio, then choose who can use it." }, wait);
+    await user.see(team, wait);
     await user.see({ role: "option", label: "OpenAI" }, wait);
     const route = await probe.hash();
     const resumed = route.includes("/session") && !route.includes("addProvider");

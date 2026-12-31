@@ -1,16 +1,16 @@
+import { workspaceImagePreview } from "./image-preview";
 import type { useOpenTargets } from "@/lib/target-provider";
 import type { OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
 import { planFileOpen, resolveCollectibleOpenTarget } from "@/react-app/domains/session/artifacts/resolve-open-target";
 
 const MEDIA_TYPES: Record<string, string> = {
   webm: "video/webm", ogv: "video/ogg", mov: "video/quicktime",
-  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif",
 };
 
-export type LoadedMedia = { url: string; release: () => void };
+export type LoadedMedia = { url: string; loadOriginal?: (signal: AbortSignal) => Promise<Blob>; release: () => void };
 export type MediaSourceContext = Pick<ReturnType<typeof useOpenTargets>, "client" | "workspaceId" | "workspaceRoot" | "sessionId" | "sessionFileEvidence">;
 
-export async function loadChatMedia(href: string, target: OpenTarget | null, context: MediaSourceContext, signal: AbortSignal): Promise<LoadedMedia> {
+export async function loadChatMedia(href: string, target: OpenTarget | null, context: MediaSourceContext, signal: AbortSignal, element?: Element): Promise<LoadedMedia> {
   if (/^https?:/i.test(href)) return { url: href, release: () => {} };
 
   const { client, workspaceId, workspaceRoot, sessionId, sessionFileEvidence } = context;
@@ -25,6 +25,7 @@ export async function loadChatMedia(href: string, target: OpenTarget | null, con
   if (plan.kind !== "workspace") throw new Error("Media unavailable");
 
   const path = plan.target.value;
+  if (/\.(png|jpe?g|gif|webp|avif)$/i.test(path)) return workspaceImagePreview(client, workspaceId, sessionId, plan.target, signal, element);
   const result = await client.downloadWorkspaceFile(workspaceId, path, { sessionId, fileScope: plan.target.fileScope });
   const extension = path.split(".").pop()?.toLowerCase();
   const fallbackType = MEDIA_TYPES[extension ?? ""] ?? "video/mp4";

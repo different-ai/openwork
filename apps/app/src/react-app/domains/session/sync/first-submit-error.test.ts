@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { GATEWAY_USAGE_LIMIT_ERROR_CODE } from "@openwork/types/den/gateway-usage-limits";
 import { AutoAccessRejected } from "@/app/lib/inference-access";
 import { AttachmentUploadError } from "./attachment-upload-error";
 import { firstSubmitErrorDetail, firstSubmitErrorReason } from "./first-submit-error";
@@ -17,6 +18,31 @@ test("first-submit detail distinguishes Auto access walls without changing the c
     assert.equal(firstSubmitErrorDetail(new AutoAccessRejected(wall)), wall.code);
     assert.equal(firstSubmitErrorReason(wall, "policy"), "policy");
   }
+});
+
+test("a new access code keeps its validated state without exposing the code or message", () => {
+  for (const [state, detail] of [
+    ["limit", "auto_access_limit"],
+    ["unavailable", "auto_access_unavailable"],
+    ["not_offered", "free_not_offered"],
+    ["sync", "model_sync_pending"],
+    ["update", "desktop_update_required"],
+  ] as const) {
+    const wall = { state, code: "private unknown code", message: "/private/account" };
+    assert.equal(firstSubmitErrorDetail(wall), detail);
+    assert.equal(firstSubmitErrorDetail(new AutoAccessRejected(wall)), detail);
+    assert.equal(firstSubmitErrorDetail({ ...wall, code: undefined }), detail);
+  }
+  assert.equal(firstSubmitErrorDetail({ state: "unrecognized", code: "private" }), "unknown");
+});
+
+test("gateway usage blocks stay distinct from temporary provider throttling", () => {
+  const error = { name: "APIError", data: { statusCode: 429, message: GATEWAY_USAGE_LIMIT_ERROR_CODE } };
+  assert.equal(firstSubmitErrorReason(error), "policy");
+  assert.equal(firstSubmitErrorDetail(error), "gateway_usage_limit");
+  const busy = { name: "APIError", data: { statusCode: 429, message: "Too many requests" } };
+  assert.equal(firstSubmitErrorReason(busy), "runtime");
+  assert.equal(firstSubmitErrorDetail(busy), "rate_limited");
 });
 
 test("first-submit detail never emits an arbitrary code or message", () => {

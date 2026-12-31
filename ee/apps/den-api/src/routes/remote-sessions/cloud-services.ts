@@ -173,7 +173,7 @@ export function registerCloudServices<T extends Env>(app: Hono<T>) {
   internal.get("/agent/manifest", describeRoute({ hide: true }), requireCloudActor("GET", "/agent/manifest"), async c => {
     const actor = c.get("cloudActor")
     try {
-      const tools = await denCloudAgentTools(request => app.fetch(request))
+      const tools = await denCloudAgentTools(request => app.fetch(request), c.req.header("x-openwork-chat-drive") === "1")
       return json(await tools.manifest(actor, c.req.raw.signal))
     } catch {
       return agentUnavailable("/agent/manifest", actor)
@@ -192,7 +192,7 @@ export function registerCloudServices<T extends Env>(app: Hono<T>) {
     if (!input.success) return invalidAgentToolRequest()
     const actor = c.get("cloudActor")
     try {
-      const tools = await denCloudAgentTools(request => app.fetch(request))
+      const tools = await denCloudAgentTools(request => app.fetch(request), c.req.header("x-openwork-chat-drive") === "1")
       const result = await tools.call(actor, input.data, c.req.raw.signal)
       return json(result.body, result.status)
     } catch {

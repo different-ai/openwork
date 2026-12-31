@@ -12,7 +12,7 @@ Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true)
 const { DenAuthProvider } = await import("../src/react-app/domains/cloud/den-auth-provider")
 const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform")
 const { MessageListProvider } = await import("../src/components/chat/message-list-provider")
-const { MessageList } = await import("../src/components/chat/message-list")
+const { CloudFileRenderer, MessageList } = await import("../src/components/chat/message-list")
 const { mapV2UserPart, v2PromptText } = await import("../src/app/lib/opencode-v2-adapter")
 const { snapshotToUIMessages } = await import("../src/react-app/domains/session/sync/usechat-adapter")
 const { composerPillPromptParts } = await import("../src/react-app/domains/session/surface/composer/composer-pills")
@@ -45,7 +45,7 @@ function reloadedTurn(): UIMessage {
   return message
 }
 
-async function render(messages: UIMessage[], onEditUserMessage: (...args: unknown[]) => void, status: "ready" | "streaming" = "ready") {
+async function render(messages: UIMessage[], onEditUserMessage: (...args: unknown[]) => void, status: "ready" | "streaming" = "ready", cloud = false) {
   const container = document.createElement("div")
   document.body.append(container)
   const root = createRoot(container)
@@ -58,7 +58,10 @@ async function render(messages: UIMessage[], onEditUserMessage: (...args: unknow
       dispatchAction: () => {}, setPrompt: () => {}, onRevertToUserMessage: () => {},
       onForkAtMessage: () => {}, onEditUserMessage,
       onMcpReconnect: async () => {}, onMcpReopenAuthorization: async () => {},
-      children: createElement(MessageList, { messages, status, activityStatus: status === "streaming" ? "responding" : "idle" }),
+      children: createElement(CloudFileRenderer.Provider, {
+        value: cloud ? () => null : null,
+        children: createElement(MessageList, { messages, status, activityStatus: status === "streaming" ? "responding" : "idle" }),
+      }),
     }),
   }) }) })))
   return container
@@ -93,4 +96,9 @@ test("a just-sent message keeps its action row while the reply starts", async ()
   const bubble = container.querySelector('[data-message-role="user"]')
   const labels = [...(bubble?.querySelectorAll("button") ?? [])].map((button) => button.getAttribute("aria-label"))
   expect(labels).toEqual(["Copy message", "Edit message", "Revert"])
+})
+
+test("Cloud makes clear that reverting a conversation leaves files unchanged", async () => {
+  const container = await render([reloadedTurn()], () => {}, "ready", true)
+  expect(container.querySelector('button[aria-label="Revert chat only (files stay unchanged)"]')).not.toBeNull()
 })

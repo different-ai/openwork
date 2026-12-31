@@ -5,6 +5,7 @@ import type { Context } from "../context.ts"
 import { CliError } from "../io.ts"
 import { registerComputerHost } from "../terminal/register.ts"
 import { sharingSession } from "./join.ts"
+import { targetModule } from "../terminal/sandbox-runtime.ts"
 
 type Host = Awaited<ReturnType<typeof registerComputerHost>>
 type RunTarget = (options: {
@@ -20,7 +21,7 @@ type RunTarget = (options: {
 }) => Promise<void>
 
 async function loadTarget(): Promise<RunTarget> {
-  const entry = new URL("../../target-host.mjs", import.meta.url)
+  const entry = await targetModule()
   try {
     const runtime = await import(entry.href)
     if (typeof runtime.runTarget === "function") return runtime.runTarget

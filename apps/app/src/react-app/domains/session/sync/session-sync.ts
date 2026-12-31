@@ -579,16 +579,6 @@ function questionNotificationText(question: QuestionRequest) {
   return prompt ? `Question: ${prompt}` : undefined;
 }
 
-function latestAssistantMessageId(messages: UIMessage[]) {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (!message || message.role !== "assistant") continue;
-    if (message.id.startsWith(SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX)) continue;
-    return message.id;
-  }
-  return null;
-}
-
 function partHasVisibleAssistantOutput(part: Part) {
   if (part.type === "text" && part.synthetic) return false;
   if (part.type === "text" && part.ignored) return false;
@@ -1469,9 +1459,10 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
       }
       if (errorPresentation.gatewayUsage) void queryClient.invalidateQueries({ queryKey: gatewayUsageQueryPrefix });
       const errorText = describeOpencodeSessionError(sessionError);
+      const failedMessageId = sessionTurnMessageId(event.properties);
       const terminal = taskTurns.fail(taskTurnScope(entry.input.baseUrl, sessionId),
         (model, routeModel) => taskRunErrorAnalytics(sessionError, errorPresentation, model, routeModel), {
-          messageId: sessionTurnMessageId(event.properties), aborted: errorPresentation.kind === "aborted",
+          messageId: failedMessageId, aborted: errorPresentation.kind === "aborted",
         });
       if (terminal?.outcome === "errored") trackTaskFailed(sessionId, terminal.duration);
       notifyDesktopEvent({ type: "task.failed", sessionId, errorText });
@@ -1483,7 +1474,8 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
         void refreshSessionTodos(workspaceId, sessionId);
         queryClient.setQueryData(statusKey(workspaceId, sessionId), idleStatus);
         queryClient.setQueryData<UIMessage[]>(transcriptKey(workspaceId, sessionId), (current = []) => {
-          const turnKey = latestAssistantMessageId(current) ?? sessionId;
+          const unlinkedUser = !failedMessageId && current.findLast(message => message.role === "user");
+          const turnKey = failedMessageId || (unlinkedUser ? `${sessionId}:${unlinkedUser.id}` : sessionId);
           const message = createSessionErrorUIMessage(turnKey, errorPresentation);
           if (terminal?.outcome === "errored") rememberFailedTurn(message, terminal.turnId);
           return upsertMessage(current, message);

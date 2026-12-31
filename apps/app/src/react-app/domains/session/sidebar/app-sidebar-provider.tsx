@@ -2,6 +2,7 @@
 import * as React from "react";
 import type { WorkbenchSessionTab } from "../chat/workbench-store";
 import type { SidebarSessionItem, WorkspaceConnectionState } from "../../../../app/types";
+import type { ChatHistoryPreview } from "../../../shell/desktop-chat-preview";
 import type { SessionNumberShortcutOs } from "../../../shell/session-number-shortcuts";
 import type { SessionWaitingKind } from "../status/session-activity-store";
 
@@ -9,6 +10,8 @@ export type SidebarContextValue = {
   projects?: boolean;
   chatGroups?: import("./chat-groups").ChatGroupControls;
   draftScope?: string | null;
+  chatHistoryPreview?: readonly ChatHistoryPreview[];
+  onRetryChatHistory?: () => void;
   parentSideChats?: boolean;
   sideChatStatusById?: Record<string, string>;
   sideChatDisclosure?: {
@@ -40,7 +43,7 @@ export type SidebarContextValue = {
   onOpenSession: (workspaceId: string, sessionId: string) => void;
   prefetchIntent?: import("../surface/session-history").SessionPrefetchIntent;
   onPrefetchSession?: (workspaceId: string, sessionId: string) => void | (() => void);
-  onCreateTaskInWorkspace: (workspaceId: string, groupId?: string) => void;
+  onCreateTaskInWorkspace: (workspaceId: string, groupId?: string, sectionId?: string) => void;
   onCreateSplitTaskInWorkspace: (workspaceId: string) => void;
   onOpenRenameSession?: (sessionId: string, workspaceId: string) => void;
   onOpenDeleteSession?: (sessionId: string, workspaceId: string) => void;

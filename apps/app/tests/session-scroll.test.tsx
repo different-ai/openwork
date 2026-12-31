@@ -527,6 +527,26 @@ describe("session reading position", () => {
     expect(view.container.scrollTop).toBe(180);
   });
 
+  test("dragging a divider keeps the reading offset through repeated image and text reflow", async () => {
+    const view = fixture();
+    view.layout.virtualized = true;
+    await view.render();
+    view.wheel(336);
+    now += 1_000;
+    for (let frame = 0; frame <= 60; frame++) {
+      const delta = Math.min(frame, 60 - frame) * 12;
+      view.layout.viewportWidth = 900 - delta;
+      view.layout.messages[0].height = 300 + delta;
+      view.layout.messages[1].top = 300 + delta;
+      view.layout.messages[2].top = 600 + delta;
+      view.layout.height = 1000 + delta;
+      view.resize();
+      runFrames();
+      expect(view.layout.messages[1].top - view.container.scrollTop).toBe(-36);
+    }
+    expect(state().anchor).toEqual({ messageId: "reading", offset: -36 });
+  });
+
   test("a resize cannot apply another pane's newer position for the same session", async () => {
     const first = fixture();
     const second = fixture();

@@ -21,8 +21,8 @@ import { ReactSessionRuntime } from "../sync/runtime-sync"
 import { useSessionInteractions } from "../sync/use-session-interactions"
 import { CloudChatApprovalMenu } from "./cloud-chat-approval-menu"
 import { CloudChatComputerPicker } from "./cloud-chat-computer-picker"
-import { CloudFileChip } from "./cloud-file-chip"
-import { cloudFileService, type CloudFileSource } from "./cloud-file-service"
+import { cloudCopyTarget, CloudCopyDestination, CloudFileChip } from "./cloud-file-chip"
+import { cloudFileService, useSelectedComputerFiles, type CloudFileSource } from "./cloud-file-service"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
 import { useCloudSurfaceProps } from "./use-cloud-surface-props"
 
@@ -73,6 +73,7 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
   const historyOwner = sessionHistoryRuntimeOwner({ draftScope: props.scope, opencodeBaseUrl: baseUrl, runtimeWorkspaceId: workspaceId })
   useSessionHistoryRuntimeOwners(useMemo(() => [{ owner: historyOwner, authToken: token }], [historyOwner, token]))
   const { surface, selection, busy, unavailable, fileReview, finishReview, folderDialog, mount } = useCloudSurfaceProps({ ...props, workspaceId, baseUrl, sessionId, client })
+  const files = useSelectedComputerFiles(selection)
   const platform = usePlatform()
   const [openFile, setOpenFile] = useState<OpenTarget | null>(null)
   const panelSessionForChat = useCallback((id: string) => JSON.stringify([props.scope, baseUrl, id]), [props.scope, baseUrl])
@@ -85,24 +86,26 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
     if (target.kind === "url") platform.openLink(target.value)
     else if (target.kind === "file") {
       closeArtifact()
-      setOpenFile(target)
+      setOpenFile({ ...target, computerRevision: target.computerRevision ?? files?.revision ?? undefined })
     }
-  }, [platform, closeArtifact])
+  }, [platform, closeArtifact, files?.revision])
   return (
     <div className="flex h-full min-h-0 min-w-0">
     <div ref={mount} className={openFile || artifactOpen ? "hidden h-full min-h-0 min-w-0 flex-1 flex-col md:flex" : "flex h-full min-h-0 min-w-0 flex-1 flex-col"} data-cloud-native-surface={sessionId}>
-      <CloudFileRenderer.Provider value={CloudFileChip}>
-        <SessionHeaderComputerContent>
-          <CloudChatComputerPicker selection={selection} busy={busy} unreachable={unavailable} />
-        </SessionHeaderComputerContent>
-        {fileReview ? <ConfirmCloudFiles paths={fileReview.paths} close={() => finishReview(false)} send={() => finishReview(true)} /> : null}
-        {folderDialog}
-        <ReactSessionRuntime workspaceId={workspaceId} sessionId={sessionId} opencodeBaseUrl={baseUrl} openworkToken={token} onSessionUpdated={props.onSessionUpdated} />
-        <PanelSessionProvider value={panelSessionForChat}>
-          <SessionSurface client={null} permissionScope="once" cloudRunModeControl={<CloudChatApprovalMenu selection={selection} />} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
-            opencodeBaseUrl={baseUrl} openworkToken={token} {...surface} {...interactions} onOpenTarget={openTarget} />
-        </PanelSessionProvider>
-      </CloudFileRenderer.Provider>
+      <CloudCopyDestination.Provider value={cloudCopyTarget(selection)}>
+        <CloudFileRenderer.Provider value={CloudFileChip}>
+          <SessionHeaderComputerContent>
+            <CloudChatComputerPicker selection={selection} busy={busy} unreachable={unavailable} />
+          </SessionHeaderComputerContent>
+          {fileReview ? <ConfirmCloudFiles paths={fileReview.paths} close={() => finishReview(false)} send={() => finishReview(true)} /> : null}
+          {folderDialog}
+          <ReactSessionRuntime workspaceId={workspaceId} sessionId={sessionId} opencodeBaseUrl={baseUrl} openworkToken={token} onSessionUpdated={props.onSessionUpdated} />
+          <PanelSessionProvider value={panelSessionForChat}>
+            <SessionSurface client={null} permissionScope="once" cloudRunModeControl={<CloudChatApprovalMenu selection={selection} />} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
+              opencodeBaseUrl={baseUrl} openworkToken={token} {...surface} {...interactions} computerFiles={files} onOpenTarget={openTarget} />
+          </PanelSessionProvider>
+        </CloudFileRenderer.Provider>
+      </CloudCopyDestination.Provider>
     </div>
     {artifactOpen ? (
       <aside className="h-full min-h-0 w-full min-w-0 border-border md:w-1/2 md:max-w-[760px] md:border-s" aria-label="Artifact preview">
@@ -124,10 +127,11 @@ export function CloudFilePanel({ files, target, workspaceId, sessionId, onClose 
   onClose: () => void
 }) {
   const preview = target.preview === "external" ? "code" : target.preview
+  const service = cloudFileService(files)
   return (
     <section aria-label={`Preview of ${target.name}`} data-cloud-file-pane={target.value} className="h-full min-h-0 w-full min-w-0 border-border md:w-1/2 md:max-w-[760px] md:border-s">
       <TooltipProvider>
-        <ArtifactPanel key={target.id} readOnly runPages client={cloudFileService(files)} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
+        <ArtifactPanel key={JSON.stringify([target.id, service.revision])} readOnly={!service.editable} runPages client={service} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
           tab={{ id: target.id, type: "artifact", label: target.name, preview, target: { ...target, preview } }} onClose={onClose} />
       </TooltipProvider>
     </section>

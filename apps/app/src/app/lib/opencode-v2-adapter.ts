@@ -2,7 +2,7 @@ import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET
 import { CLOUD_CHAT_MAX_FILES, CLOUD_CHAT_MAX_PATH_LENGTH, cloudChatSessionIdSchema, cloudChatStoredFileInfoSchema, cloudChatStoredFileName, cloudRunSchema } from "@openwork/types/den/remote-sessions";
 import { z } from "zod";
 import { personalProviderFailure, type PersonalProviderTestInput, type PersonalProviderTestResult } from "@openwork/types/personal-provider-test";
-import { providerKeyErrorCode } from "./inference-access";
+import { providerFailureEvidence, providerKeyErrorCode } from "./inference-access";
 import { readGatewayUsageScope } from "./gateway-usage-scope";
 import { DenApiError, resolveDenBaseUrls } from "./den";
 import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
@@ -1470,14 +1470,13 @@ const budgetReceipts = new WeakMap<object, BudgetReceipt>();
 
 export function mapV2SessionError(value: unknown): UnknownError | ApiError {
   const data = readRecord(value, "data") ?? value;
-  const reportedStatus = readNumber(data, "statusCode") ?? readNumber(data, "status");
-  const statuses = [readNumber(value, "statusCode"), readNumber(value, "status"), readNumber(data, "status"),
-    readNumber(readRecord(value, "response"), "status"), readNumber(readRecord(data, "response"), "status")];
-  const statusCode = reportedStatus === 429 ? statuses.find((status) => status !== undefined && status !== 429) ?? reportedStatus : reportedStatus ?? statuses.find((status) => status !== undefined);
+  const { status: statusCode, statusSource, transportCode } = providerFailureEvidence(value, { native: true });
   const responseBody = readString(data, "responseBody") ?? readString(value, "responseBody")
     ?? readString(readRecord(data, "response"), "body") ?? readString(readRecord(value, "response"), "body");
-  if (statusCode !== undefined) {
+  if (statusCode !== null) {
     const metadata = inferenceErrorTransportMetadata(value);
+    if (statusSource !== "error") metadata.httpStatusSource = statusSource;
+    if (statusCode === 200 && transportCode) metadata.transportCode = transportCode;
     if (!responseBody && (statusCode === 401 || statusCode === 403)) {
       const code = providerKeyErrorCode(readString(data, "code") ?? readString(readRecord(data, "error"), "code")
         ?? readString(value, "code") ?? readString(readRecord(value, "error"), "code"));
@@ -1521,6 +1520,11 @@ export function mapV2SessionError(value: unknown): UnknownError | ApiError {
       }
     })) budgetReceipts.set(mapped, receipt);
     return mapped;
+  }
+  if (transportCode) {
+    const message = readString(data, "message") ?? readString(value, "message") ?? "Provider connection failed";
+    const failure = { message, code: transportCode };
+    return { name: "UnknownError", data: failure };
   }
   return { name: "UnknownError", data: { message: errorMessage(value) } };
 }
@@ -2536,10 +2540,13 @@ export type V2ExternalPromptInput = {
 };
 
 export type V2ExternalEngineOperations = {
+  sideChats?: boolean;
   durableInbox?: boolean;
   archivedSessions?: "separate";
   create?: (input: V2ExternalCreateInput) => Promise<V2ExternalSession>;
   prompt?: (input: V2ExternalPromptInput) => Promise<void | { status: 202 }>;
+  commands?: V2CommandListItem[];
+  librarySkillContext?: (names: readonly string[]) => string;
   remove?: (sessionID: string, signal?: AbortSignal) => Promise<void>;
 };
 
@@ -3071,7 +3078,9 @@ export function createClientV2(
     const oldLink = readRecord(metadata, SESSION_LINK_METADATA_KEY) ?? {};
     const { owned: _owned, ...standaloneLink } = oldLink;
     const nextLink = owned ? { ...standaloneLink, kind: "side", parentID: parentId, owned: true } : standaloneLink;
-    const saved = await request("PATCH", path, { metadata: { ...metadata, [SESSION_LINK_METADATA_KEY]: nextLink } });
+    const saved = externalOperations?.sideChats
+      ? await request("PATCH", `${path}/side-chat`, { parentID: parentId, owned })
+      : await request("PATCH", path, { metadata: { ...metadata, [SESSION_LINK_METADATA_KEY]: nextLink } });
     const verifiedLink = saved.response.ok ? readSessionLink((await readMetadata())[SESSION_LINK_METADATA_KEY]) : undefined;
     if (verifiedLink?.kind !== "side" || verifiedLink.parentID !== parentId || Boolean(verifiedLink.owned) !== owned) {
       throw new Error(owned ? "Could not restore side chat ownership." : "Could not sync side chat promotion.");
@@ -3089,8 +3098,25 @@ export function createClientV2(
     const modelID = parameters.model?.id ?? parameters.model?.modelID;
     if (externalOperations) {
       if (!externalOperations.create) return unsupportedResult(baseUrl, "session.create");
-      if (parameters.link) return unsupportedResult(baseUrl, "session.create.link", "Linked chats aren’t available here. Start a new chat instead.");
+      const link = parameters.link;
+      if (link && (!externalOperations.sideChats || link.kind !== "side" || !cloudChatSessionIdSchema.safeParse(link.parentID).success)) {
+        return unsupportedResult(baseUrl, "session.create.link", "Linked chats aren’t available here. Start a new chat instead.");
+      }
       try {
+        if (link) {
+          const result = await request("POST", `/api/session/${link.parentID}/side-chat`, {
+            ...(parameters.title?.trim() ? { title: parameters.title.trim() } : {}),
+            owned: link.owned === true,
+          }, options?.signal);
+          if (!result.response.ok) return failedResult(result);
+          const created = mapV2Session(result.payload, directory, undefined, false, true);
+          const saved = created && readSessionLink(Reflect.get(created, SESSION_LINK_METADATA_KEY));
+          if (!created || !cloudChatSessionIdSchema.safeParse(created.id).success || created.id === link.parentID ||
+            saved?.kind !== "side" || saved.parentID !== link.parentID || Boolean(saved.owned) !== Boolean(link.owned)) {
+            throw new Error("Could not confirm the side chat. Refresh your chats and try again.");
+          }
+          return successfulResult(result, created);
+        }
         const created = mapV2Session(await externalOperations.create({
           ...(parameters.title === undefined ? {} : { title: parameters.title }),
           ...(parameters.model && modelID ? { model: { providerID: parameters.model.providerID, modelID } } : {}),
@@ -3354,11 +3380,19 @@ export function createClientV2(
         const path = `/api/session/${encodeURIComponent(parameters.sessionID)}/prompt`;
         const parts = parameters.parts ?? [];
         if (!externalOperations.prompt) return unsupportedResult(baseUrl, "session.prompt");
-        if (parts.some((part) => selectedSkill(part))) {
-          return unsupportedResult(baseUrl, "skill.attachment", "Selected skills can’t be sent to this chat. Remove them and send again. Nothing was sent.");
-        }
         const { words, context } = v2PromptSections(parts);
         const blocks = context.filter((block) => block.trim());
+        const skillNames = new Set<string>();
+        for (const part of parts) {
+          const skill = selectedSkill(part);
+          if (!skill) continue;
+          const name = readString(skill, "name")?.trim();
+          if (!externalOperations.librarySkillContext || !name || name.length > 160 || /[\\/\r\n]/.test(name)) {
+            return unsupportedResult(baseUrl, "skill.attachment", "Choose a skill from the Library and send again. Nothing was sent.");
+          }
+          skillNames.add(name);
+        }
+        if (skillNames.size && externalOperations.librarySkillContext) blocks.push(externalOperations.librarySkillContext([...skillNames]));
         try {
           const admission = await externalOperations.prompt({
             sessionID: parameters.sessionID,
@@ -3646,6 +3680,7 @@ export function createClientV2(
   };
 
   const listCommands = async (options?: RequestOptions): Promise<FieldsResult<V2CommandListItem[]>> => {
+    if (externalOperations?.commands) return localResult(baseUrl, "/api/command", [...externalOperations.commands]);
     let commands = await request("GET", "/api/command", undefined, options?.signal);
     for (const delay of [250, 750, 1_500]) {
       if (!commands.response.ok || responseItems(commands.payload).length > 0) break;

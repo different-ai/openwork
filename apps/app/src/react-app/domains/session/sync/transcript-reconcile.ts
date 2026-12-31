@@ -1,4 +1,4 @@
-import type { UIMessage } from "ai";
+import { isToolUIPart, type UIMessage } from "ai";
 
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "../../../../app/types";
 import { mergeSnapshotIntoCachedMessages } from "./message-merge";
@@ -61,6 +61,38 @@ export function applyRevertCursor(messages: UIMessage[], revertMessageId: string
 
 function isSyntheticMessageId(id: string) {
   return id.startsWith(SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX);
+}
+
+function parentId(message?: UIMessage) {
+  const metadata = message?.metadata;
+  if (!metadata || typeof metadata !== "object" || !("opencode" in metadata)) return;
+  const info = metadata.opencode;
+  if (!info || typeof info !== "object" || !("parentID" in info)) return;
+  const id = info.parentID;
+  return typeof id === "string" && id ? id : undefined;
+}
+
+export function failedTurnProgress(messages: readonly UIMessage[], error: UIMessage): "tool" | "text" | undefined {
+  if (!isSyntheticMessageId(error.id)) return;
+  const failedId = error.id.slice(SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX.length);
+  const user = messages.findLastIndex(message => message.role === "user");
+  const userId = messages[user]?.id;
+  const end = messages.indexOf(error, user + 1);
+  if (!failedId || end < 0) return;
+  const replies = messages.slice(user + 1, end).filter(message => message.role === "assistant" && !isSyntheticMessageId(message.id));
+  const failed = replies.find(message => message.id === failedId);
+  const owner = parentId(error) ?? parentId(failed) ?? (failedId === userId ? userId : undefined);
+  if (owner && userId && owner !== userId) return;
+  let progress: "text" | undefined;
+  for (const reply of replies) {
+    if (reply.id !== failedId && (!owner || parentId(reply) !== owner)) continue;
+    for (const part of reply.parts) {
+      if (isToolUIPart(part)) return "tool";
+      if (part.type === "text" && part.text.trim()) progress = "text";
+    }
+    if (reply === failed) break;
+  }
+  return progress;
 }
 
 export function resolveForkBoundaryId(messages: readonly Pick<UIMessage, "id">[], messageId: string): string | null {

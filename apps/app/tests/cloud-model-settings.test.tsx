@@ -32,7 +32,10 @@ test("hosted settings show the picker models from the registered organization wi
     expect(paths.sort()).toEqual(["/api/model", "/api/model/default", "/api/provider"]);
     expect(html).toContain("Available chat");
     expect(html).toContain("Second model");
+    expect(html.match(/<summary/g)).toHaveLength(1);
     expect(html).toContain("Team account");
+    expect(html).toContain("2 models");
+    expect(html).not.toContain("ipr_example");
     expect(html).not.toContain("Add provider");
     expect(html).not.toContain("Connect a provider");
   } finally {

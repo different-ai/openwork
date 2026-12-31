@@ -195,5 +195,11 @@ export function reconcile(readers: ReadChat[], owner: string, preserve: boolean)
       selected.push(sessions.size ? branch(selectedLegacy, sessions, messages) : selectedLegacy)
     }
   }
-  return { selected, reconciled, legacyBranches: sessions.size }
+  const available = selected.map(read => () => {
+    const result = read()
+    const link = result.chat.metadata?.openworkSessionLink
+    if (link && !groups.has(link.parentID)) delete result.chat.metadata
+    return result
+  })
+  return { selected: available, reconciled, legacyBranches: sessions.size }
 }

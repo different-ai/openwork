@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld("browser", {
   refreshWebsiteRules: () => ipcRenderer.invoke("openwork:browser:setAgentPermissionRules", []),
   selectSession: (id) => ipcRenderer.invoke("openwork:browser:setVisibleSession", id),
   show: (id) => ipcRenderer.invoke("openwork:browser:show", { x: 40, y: 40, width: 540, height: 400 }, id),
+  resize: (width) => ipcRenderer.invoke("openwork:browser:bounds", { x: 40, y: 40, width, height: 400 }),
   hide: () => ipcRenderer.invoke("openwork:browser:hide"),
   state: () => ipcRenderer.invoke("openwork:browser:state"),
   size: (id, key) => ipcRenderer.invoke("openwork:browser:setTabPageSize", id, key),

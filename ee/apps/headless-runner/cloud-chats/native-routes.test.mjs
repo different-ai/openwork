@@ -15,6 +15,8 @@ const allowed = [
   ["GET", "/api/experimental/job", { kind: "catalog", query: ["status", "sessionID"] }],
   ["PATCH", session, { kind: "update", sessionId, fields: ["title", "archived"] }],
   ["DELETE", session, { kind: "delete", sessionId }],
+  ["POST", `${session}/side-chat`, { kind: "sideCreate", sessionId, fields: ["title", "owned"] }],
+  ["PATCH", `${session}/side-chat`, { kind: "sideOwnership", sessionId, fields: ["parentID", "owned"] }],
   ["POST", `${session}/fork`, { kind: "fork", sessionId, fields: ["before"] }],
   ["POST", `${session}/revert/stage`, { kind: "revertStage", sessionId, fields: ["messageID", "files"] }],
   ["DELETE", `${session}/revert`, { kind: "revertClear", sessionId }],

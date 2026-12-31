@@ -28,6 +28,7 @@ import { createSecretInterception } from "./browser-secret-interception.mjs";
 import { installBrowserPartitionPermissionHandlers } from "./media-permissions.mjs";
 import { createWebMcpBroker } from "./webmcp-host.mjs";
 import { createWebMcpFramePolicy } from "./webmcp-policy.mjs";
+import { createBrowserTabUpdates } from "./browser-tab-updates.mjs";
 import { createBrowserPhonePasskeys } from "./browser-phone-passkeys.mjs";
 import { openPhonePasskeySheet } from "./phone-passkey-sheet.mjs";
 
@@ -387,6 +388,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     return webMcpFramePolicy;
   }
   const browserTabs = new Map();
+  const tabUpdates = createBrowserTabUpdates(() => {
+    sendToRenderer("openwork:browser:state", browserStatePayload());
+    phonePasskeys.refresh();
+  });
   const suspendedTabs = new Map();
   const restoringLookups = new Map();
   const registry = createBrowserTabRegistry();
@@ -586,12 +591,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     return "New tab";
   }
 
-  function browserTabToPanelTab(tabId, tab) {
-    const webContents = tab.view.webContents;
+  function browserTabToPanelTab(tabId, tab, fresh = true) {
+    const page = tabUpdates.read(tab.view.webContents, fresh);
     const failed = showsErrorPage(tab) ? tab.loadError : null;
-    const url = pageText(failed?.url ?? webContents.getURL());
-    const title = failed ? "" : pageText(webContents.getTitle());
-    const isLoading = webContents.isLoading();
+    const url = pageText(failed?.url ?? page.url);
+    const title = failed ? "" : pageText(page.title);
+    const isLoading = page.isLoading;
 
     return {
       id: tabId,
@@ -601,8 +606,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       favicon: pageText(tab.favicon ?? null),
       status: tab.suspending ? "suspending" : tab.operation ? "restoring" : isLoading ? "loading" : "ready",
       automationProtected: tab.automationProtected,
-      canGoBack: webContents.canGoBack(),
-      canGoForward: webContents.canGoForward(),
+      canGoBack: page.canGoBack,
+      canGoForward: page.canGoForward,
       ownerSessionId: registry.ownerOf(tabId),
       loadError: tab.loadError && "url" in tab.loadError ? { ...tab.loadError, url: pageText(tab.loadError.url) } : tab.loadError,
       browserTask: tab.browserTask,
@@ -615,23 +620,23 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     };
   }
 
-  function listBrowserTabs() {
+  function listBrowserTabs(fresh = true) {
     return registry
       .list()
       .map(({ tabId }) => {
         const tab = browserTabs.get(tabId);
         if (!tab || tab.view.webContents.isDestroyed()) return suspendedTabs.get(tabId) ?? null;
-        return browserTabToPanelTab(tabId, tab);
+        return browserTabToPanelTab(tabId, tab, fresh);
       })
       .filter(Boolean);
   }
 
-  function browserStatePayload() {
+  function browserStatePayload(fresh = false) {
     return {
       activeTabId: registry.onScreenTabId(),
       activeTabIdByOwner: registry.activeTabIdByOwner(),
       visibleSessionId: registry.visibleSessionId(),
-      tabs: listBrowserTabs(),
+      tabs: listBrowserTabs(fresh),
     };
   }
 
@@ -1260,6 +1265,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       if (!isMainFrame) phonePasskeys.frameNavigated(processId, routingId);
     });
     view.webContents.on("render-process-gone", () => {
+      tabUpdates.schedule(view.webContents);
       phonePasskeys.documentGone(tabId);
       tab.rendererGone = true;
       clearIdleTimer(tab);
@@ -1315,6 +1321,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       } };
     });
     view.webContents.on("did-start-navigation", (_event, targetUrl, isInPlace, isMainFrame) => {
+      tabUpdates.schedule(view.webContents);
       if (isMainFrame || !isInPlace) {
         invalidateWebMcpTab(tab);
         sendBrowserState();
@@ -1363,6 +1370,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       sendToRenderer("openwork:browser:panel-opened", { ownerSessionId: registry.ownerOf(tabId) });
     });
     view.webContents.on("did-navigate", (_event, url, status) => {
+      tabUpdates.schedule(view.webContents);
       // Only a main-frame commit replaces the document. Aborts and downloads
       // retain its warning; old resource failures cannot affect the new document.
       if (status !== 200 || tab.lookupUrl !== url || tab.documentGeneration > 0) tab.lookupUrl = null;
@@ -1385,6 +1393,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       sendBrowserState();
     });
     view.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      tabUpdates.schedule(view.webContents);
       if (isMainFrame) tab.websiteRecheck = false;
       // Aborts (including downloads and superseded navigations) and iframe
       // failures do not replace the page with a connection error.
@@ -1416,19 +1425,19 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       tab.view.setVisible(false);
       sendBrowserState();
     });
-    view.webContents.on("did-navigate-in-page", () => sendBrowserState());
-    view.webContents.on("page-title-updated", () => sendBrowserState());
+    view.webContents.on("did-navigate-in-page", () => tabUpdates.schedule(view.webContents));
+    view.webContents.on("page-title-updated", () => tabUpdates.schedule(view.webContents));
     view.webContents.on("page-favicon-updated", (_event, favicons) => {
       tab.favicon = Array.isArray(favicons) ? favicons[0] ?? null : null;
-      sendBrowserState();
+      tabUpdates.schedule(view.webContents);
     });
     view.webContents.on("did-start-loading", () => {
       wakeTab(tab);
-      sendBrowserState();
+      tabUpdates.schedule(view.webContents);
     });
     view.webContents.on("did-stop-loading", () => {
       updateTabActivity(tab);
-      sendBrowserState();
+      tabUpdates.schedule(view.webContents);
       scheduleWebMcpToolCountRefresh(tabId);
     });
     view.webContents.on("focus", () => {
@@ -2014,6 +2023,20 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     releaseEmptyBackgroundWindow();
   }
 
+  function resizeActiveBrowserView() {
+    const tab = getBrowserTab();
+    // Bounds have already been validated and clipped by acceptBrowserBounds.
+    // A divider drag should not reapply visibility or revisit every other tab.
+    if (!tab || tab.background || tab.agentViewportAwaitsPanel || showsErrorPage(tab)
+      || !browserTabVisible(tab.tabId)) {
+      attachActiveBrowserView();
+      return;
+    }
+    const placement = agentViewportPlacement(tab);
+    tab.view.setBounds(placement?.bounds ?? lastBrowserBounds);
+    if (placement && placement.scale !== tab.viewportScale) emulateAgentViewport(tab);
+  }
+
   function attachActiveBrowserView() {
     const host = viewHost();
     if (!host || !browserViewVisible) return;
@@ -2416,8 +2439,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   }
 
   function sendBrowserState() {
-    sendToRenderer("openwork:browser:state", browserStatePayload());
-    phonePasskeys.refresh();
+    tabUpdates.flush();
   }
 
   /**
@@ -2598,12 +2620,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     ipcMain.handle("openwork:browser:bounds", (event, bounds, target) => {
       if (!isMainRenderer(event)) return false;
       const accepted = acceptBrowserBounds(bounds, target);
-      if (accepted) attachActiveBrowserView();
+      if (accepted) resizeActiveBrowserView();
       phonePasskeys.refresh();
       return accepted;
     });
     ipcMain.handle("openwork:browser:state", () => ({
-      ...browserStatePayload(),
+      ...browserStatePayload(true),
       nativeViews: browserNativeViews(),
       backgroundWindowCount: Number(Boolean(backgroundWindow && !backgroundWindow.isDestroyed())),
       backgroundWindowVisible: Boolean(backgroundWindow && !backgroundWindow.isDestroyed() && backgroundWindow.isVisible()),

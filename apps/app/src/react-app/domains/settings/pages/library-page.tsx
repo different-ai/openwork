@@ -3,10 +3,14 @@ import { useEffect, type ReactNode } from "react";
 import { ChevronLeft } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { t } from "../../../../i18n";
 
 export function LibraryPage(props: {
   title: string;
+  dialog?: boolean;
+  onDismiss?: () => void;
   children: ReactNode;
   crumbs?: Array<{ label: string; onClick?: () => void }>;
   icon?: ReactNode;
@@ -19,13 +23,41 @@ export function LibraryPage(props: {
 }) {
   const { backDisabled, onBack } = props;
   useEffect(() => {
+    if (props.dialog) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || backDisabled) return;
       onBack();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [backDisabled, onBack]);
+  }, [backDisabled, onBack, props.dialog]);
+
+  if (props.dialog) {
+    return (
+      <PublicPart path="library.dialog" value={{ busy: Boolean(backDisabled) }}>
+      <Dialog open onOpenChange={(open) => { if (!open && !backDisabled) (props.onDismiss ?? onBack)(); }}>
+        <DialogContent aria-describedby={undefined} showCloseButton={!backDisabled} data-testid={props.testId}
+          className="flex max-h-[90dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+          <div className="flex items-center gap-2 px-5 pt-5 pe-12">
+            <PublicPart path="library.dialog.back" value={{ label: t("common.back"), disabled: Boolean(backDisabled) }}>
+              {({ label, disabled }) => <Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={label} onClick={onBack}><ChevronLeft /></Button>}
+            </PublicPart>
+            {props.icon}
+            <DialogTitle className="truncate text-base">{props.title}</DialogTitle>
+          </div>
+          <div className="flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain p-5">
+            {props.subtitle && <p className="text-sm text-muted-foreground">{props.subtitle}</p>}
+            {props.children}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border/60 p-4">
+            {props.footerNote && <p className="me-auto min-w-0 flex-1 basis-44 text-xs text-muted-foreground">{props.footerNote}</p>}
+            {props.actions}
+          </div>
+        </DialogContent>
+      </Dialog>
+      </PublicPart>
+    );
+  }
 
   return (
     <section

@@ -155,10 +155,11 @@ test("the ejected Library row keeps host actions, eligibility and protected stat
     connecting={connecting} onClick={details} nextActionLabel="Continue" onNextAction={connect}
     statusChip={{ label: "Needs setup", tone: "setup" }} />);
   await row();
-  const native = container.innerHTML;
+  const markup = () => container.innerHTML.replace(/id="base-ui-_r_[a-z0-9]+_"/g, 'id="base-ui-generated"');
+  const native = markup();
   const report = await apply(copies);
   expect(host.read("library.inventory.entry")?.render?.owner).toBe("my-library-entry/layout");
-  expect(container.innerHTML).toBe(native);
+  expect(markup()).toBe(native);
   expect(JSON.stringify(report)).not.toContain("Private");
   await click(get("[data-library-row]"));
   await click(get("[aria-label=Continue]"));
@@ -170,13 +171,13 @@ test("the ejected Library row keeps host actions, eligibility and protected stat
   await row();
   await apply([], { library: { inventory: { entry: { render: ({ slots }) => <aside>{slots.details}{slots.badge}</aside> } } } });
   expect(host.errors("library.inventory.entry")).toBe(1);
-  expect(container.innerHTML).toBe(native);
+  expect(markup()).toBe(native);
   await apply([], { library: { inventory: { entry: { render: ({ slots }) => (
     <aside>{slots.details}{slots.badge}<div>{slots.badge}</div>{slots.actions}</aside>
   ) } } } });
   expect(host.errors("library.inventory.entry")).toBe(1);
   expect(container.querySelectorAll("[data-library-status]")).toHaveLength(1);
-  expect(container.innerHTML).toBe(native);
+  expect(markup()).toBe(native);
   await apply([]);
   expect(host.errors("library.inventory.entry")).toBe(0);
   await click(get("[aria-label=Continue]"));
@@ -197,13 +198,13 @@ test("the copied project heading preserves disclosure, focus and the native sibl
     }}>
       <ChatGroupsSection index={{ ...index, key: "private-key", readable: true, sections: matchSections(index.groups) }}
         entries={[]} renderChat={() => null} renderSideChat={() => null}
-        controls={controls} editor={null} setEditor={noop} renderActions={() => null} />
+        controls={{ ...controls, homeId: "test" }} editor={null} setEditor={noop} renderActions={() => null} renderDraft={() => null} />
     </SidebarContext.Provider>
   </SidebarProvider></PlatformProvider>);
   const selector = "[data-chat-groups] > div:first-child > button";
   const title = { sidebar: { projects: { groups: { heading: { label: "Sections" } } } } };
   expect(container.querySelector(selector)).toBeNull();
-  const clean = get("[data-chat-groups]").innerHTML;
+  const clean = get("[data-chat-groups]").cloneNode(true);
   await apply([], title);
   const native = get(selector).outerHTML;
   const sibling = get("[data-chat-section] button:last-child");
@@ -232,6 +233,6 @@ test("the copied project heading preserves disclosure, focus and the native sibl
   await apply(copies, { sidebar: { projects: { groups: { item: { empty: { label: "Drop a chat" } } } } } });
   expect(section.textContent).toBe("Private projectDrop a chat");
   await apply([]);
-  expect(get("[data-chat-groups]").innerHTML).toBe(clean);
+  expect(get("[data-chat-groups]").isEqualNode(clean)).toBe(true);
   expect(get("[data-chat-section] button:last-child")).toBe(sibling);
 });

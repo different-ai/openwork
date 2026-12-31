@@ -29,6 +29,11 @@ const historyMessage = z.discriminatedUnion("type", [
 export const webHistoryChatSchema = z.strictObject({
   id: cloudChatSessionIdSchema,
   parentID: cloudChatSessionIdSchema.optional(),
+  metadata: z.strictObject({
+    openworkSessionLink: z.strictObject({
+      kind: z.literal("side"), parentID: cloudChatSessionIdSchema, owned: z.literal(true).optional(),
+    }),
+  }).optional(),
   title: z.string().optional(),
   revert: z.strictObject({ messageID: messageId }).optional(),
   outcome: outcome.optional(),
@@ -48,6 +53,7 @@ export type WebHistoryChat = z.infer<typeof webHistoryChatSchema>
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 const receipt = { sessionId: cloudChatSessionIdSchema, digest }
 export const webHistoryRequestSchema = z.discriminatedUnion("mode", [
+  z.strictObject({ mode: z.literal("lookup"), sessionId: cloudChatSessionIdSchema }),
   z.strictObject({ mode: z.literal("copy"), ...receipt, chat: webHistoryChatSchema }),
   z.strictObject({ mode: z.literal("verify"), ...receipt }),
 ])

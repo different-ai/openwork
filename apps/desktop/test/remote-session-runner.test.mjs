@@ -89,9 +89,12 @@ test("a claimed Desktop schedule reports runtime and completion status independe
 
 const scheduleModel = { providerId: "fixture-provider", modelId: "fixture-model" }
 
-async function finishSchedule(t, { replies = {}, assignment = {}, complete = () => json({}), ...options } = {}) {
+async function finishSchedule(t, {
+  replies = {}, assignment = {}, runs = 1, record = () => json({}), complete = () => json({}),
+  heartbeat = () => json({ leaseValid: true }), ...options
+} = {}) {
   const lifecycle = []
-  let claimed = false
+  let claimed = 0
   const root = `/workspace/${workspaceId}/opencode`
   const native = {
     "/workspaces": () => json({ activeId: workspaceId, items: [{ id: workspaceId }] }),
@@ -113,21 +116,22 @@ async function finishSchedule(t, { replies = {}, assignment = {}, complete = () 
     fetchImpl: async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input)
       if (url.origin === local) return native[url.pathname]?.() ?? json({}, 404)
-      if (url.pathname === "/v1/automation-runner/work") return json({ items: claimed ? [] : [{ runId: "schedule-fixture" }] })
+      if (url.pathname === "/v1/automation-runner/work") return json({ items: claimed >= runs ? [] : [{ runId: `schedule-${claimed}` }] })
+      const runId = url.pathname.split("/").at(-2)
       if (url.pathname.endsWith("/claim")) {
-        claimed = true
-        return json({ assignment: { runId: "schedule-fixture", attempt: 1, automationName: "private name", instructions: "private instructions",
+        claimed++
+        return json({ assignment: { runId, attempt: 1, automationName: "private name", instructions: "private instructions",
           model: scheduleModel, timeoutMs: 60_000, ...assignment } })
       }
-      if (url.pathname.endsWith("/heartbeat")) return json({ leaseValid: true })
-      if (url.pathname.endsWith("/complete")) return complete(JSON.parse(init.body))
-      if (url.pathname.endsWith("/schedule-fixture/events")) return json({})
+      if (url.pathname.endsWith("/heartbeat")) return heartbeat()
+      if (url.pathname.endsWith("/complete")) return complete(JSON.parse(init.body), runId)
+      if (url.pathname.startsWith("/v1/automation-runs/") && url.pathname.endsWith("/events")) return record(JSON.parse(init.body), runId, init.signal)
       return json({}, 404)
     },
   })
   t.after(() => runner.stop())
   runner.configure({ baseUrl: den, runnerId: account.runnerId, token })
-  await until(() => lifecycle.some(event => event.phase === "finished"), "finish lifecycle")
+  await until(() => lifecycle.filter(event => event.phase === "finished").length === runs, "finish lifecycle")
   assert.doesNotMatch(JSON.stringify(lifecycle), /private/)
   const { phase, outcome, ...finished } = lifecycle.at(-1)
   assert.equal(phase, "finished")
@@ -190,6 +194,117 @@ test("a schedule that cannot start says which local step refused it", async t =>
 const answerPart = { id: "part_answer", type: "text", text: "finished answer" }
 const toolPart = { id: "part_tool", type: "tool", tool: "write", state: { status: "completed", input: {}, output: "written" } }
 const turn = (parts, time = { created: 1, completed: 2 }) => [{ info: { id: "msg_turn", sessionID: "ses_schedule", role: "assistant", time }, parts }]
+
+const completedSchedule = {
+  "$/session/ses_schedule/message": () => json(turn([answerPart])),
+  "$/session/status": () => json({}),
+}
+
+test("schedule reporting retries the same event without repeating the prompt", async t => {
+  let prompts = 0
+  const events = []
+  const completions = []
+  const finished = await finishSchedule(t, {
+    replies: { ...completedSchedule, "$/session/ses_schedule/prompt_async": () => { prompts++; return new Response(null, { status: 204 }) } },
+    record: event => {
+      const first = !events.some(item => item.type === event.type)
+      events.push(event)
+      if (first && event.type === "assistant") return json({}, 503)
+      if (first && event.type === "terminal") throw new TypeError("lost acknowledgement")
+      return json({})
+    },
+    complete: body => { completions.push(body); return json({}) },
+  })
+  assert.equal(prompts, 1)
+  assert.deepEqual(events.map(e => [e.type, e.sequence]), [
+    ["user", 1], ["assistant", 2], ["assistant", 2], ["usage", 3], ["terminal", 4], ["terminal", 4],
+  ])
+  assert.deepEqual(events[1], events[2])
+  assert.deepEqual(events[4], events[5])
+  assert.deepEqual(completions.map(c => [c.status, c.resultSummary]), [["succeeded", answerPart.text]])
+  assert.equal(finished.delivered, true)
+})
+
+test("schedule reporting preserves completed work after a lost usage report and proceeds after a conflict", async t => {
+  const events = []
+  const completions = []
+  const finished = await finishSchedule(t, {
+    runs: 2,
+    replies: completedSchedule,
+    record: (event, runId) => {
+      if (runId === "schedule-0") {
+        events.push(event.type)
+        if (event.type === "usage") throw new TypeError("fetch failed")
+      }
+      return json({})
+    },
+    complete: (body, runId) => {
+      completions.push([runId, body.status, body.sessionId, body.resultSummary])
+      return runId === "schedule-0" ? json({ error: "terminal_result_conflict" }, 409) : json({})
+    },
+  })
+  assert.deepEqual(completions, [
+    ["schedule-0", "succeeded", "ses_schedule", answerPart.text],
+    ["schedule-1", "succeeded", "ses_schedule", answerPart.text],
+  ])
+  assert.deepEqual(events, ["user", "assistant", "usage", "usage"])
+  assert.equal(finished.delivered, true)
+})
+
+test("schedule reporting honors cancellation during a pending report", async t => {
+  let reporting = false
+  const released = Promise.withResolvers()
+  const events = []
+  const finished = await finishSchedule(t, {
+    replies: completedSchedule,
+    heartbeatIntervalMs: 10,
+    heartbeat: () => {
+      if (reporting) setImmediate(released.resolve)
+      return json({ leaseValid: true, cancelRequested: reporting })
+    },
+    record: async event => {
+      events.push(event.type)
+      if (event.type === "assistant") {
+        reporting = true
+        await released.promise
+      }
+      return json({})
+    },
+  })
+  assert.equal(finished.outcome, "cancelled")
+  assert.deepEqual(events, ["user", "assistant", "terminal"])
+})
+
+test("schedule reporting keeps the event deadline and acknowledges completion separately", async t => {
+  const events = []
+  const finished = await finishSchedule(t, {
+    replies: completedSchedule,
+    lifecycleRequestTimeoutMs: 25,
+    record: (event, runId, signal) => {
+      events.push(event.type)
+      if (event.type !== "assistant") return json({})
+      return new Promise((resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))
+    },
+  })
+  assert.deepEqual(events, ["user", "assistant"])
+  assert.deepEqual([finished.outcome, finished.eventFailure, finished.delivered], ["succeeded", "unreachable", true])
+})
+
+test("schedule reporting never starts work or retries a rejected lease", async t => {
+  let starts = 0
+  const events = []
+  let completions = 0
+  const lost = () => json({ error: "runner_lease_lost" }, 409)
+  const finished = await finishSchedule(t, {
+    getLocalRuntime: () => { starts++; return null },
+    record: event => { events.push(event.type); return lost() },
+    complete: () => { completions++; return lost() },
+  })
+  assert.equal(starts, 0)
+  assert.deepEqual(events, ["user"])
+  assert.equal(completions, 1)
+  assert.deepEqual([finished.failureStage, finished.failureDetail, finished.deliveryFailure], ["accept", "lease_lost", "lease_lost"])
+})
 
 async function runChat({ read, options = {} }) {
   const root = `/workspace/${workspaceId}/opencode`

@@ -60,7 +60,7 @@ export type ChatProjects = {
 };
 
 export function projectLayout(available: boolean, choice: LayoutChoice, workspaces: readonly WorkspaceWire[]) {
-  const homes = workspaces.filter((item) => item.chatHome === true && item.path?.trim() && item.workspaceType === "local");
+  const homes = workspaces.filter((item) => item.chatHome === true && (item.path?.trim() || item.id.startsWith("cloud:")) && item.workspaceType === "local");
   const home = homes.length === 1 ? homes[0] : undefined;
   const fresh = workspaces.length === 1 && home?.firstLaunchChatHome === true;
   const active = available && (choice === "projects" || (choice === null && fresh));
