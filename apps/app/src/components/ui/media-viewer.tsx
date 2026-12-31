@@ -16,11 +16,12 @@ export function MediaViewer({ items, index, onIndexChange }: {
   onIndexChange: (index: number | null) => void;
 }) {
   const popupRef = useRef<HTMLDivElement>(null);
-  const item = index === null ? undefined : items[index];
+  const selected = index === null ? undefined : items[index];
 
-  const load = item?.loadOriginal;
+  const load = selected?.loadOriginal;
   const [original, setOriginal] = useState<{ load: typeof load; url: string | null } | null>(null);
-  const full = load ? original?.load === load ? original.url : undefined : item?.url;
+  const full = load ? original?.load === load ? original.url : undefined : selected?.url;
+  const item = full && load && selected ? { ...selected, url: full } : selected;
   const showOriginal = useCallback((image: HTMLImageElement | null) => {
     if (!image || !load) return;
     const controller = new AbortController();
@@ -82,7 +83,7 @@ export function MediaViewer({ items, index, onIndexChange }: {
               </DialogTitle>
               <div className="flex shrink-0 items-center gap-1">
                 {full && savable(full) ? (
-                  <Button variant="ghost" size="icon-sm" nativeButton={false} aria-label={t("chat_media.download", undefined, { name: item.name })} render={<a href={full} download={item.file ?? item.name} />}>
+                  <Button variant="ghost" size="icon-sm" nativeButton={false} aria-label={t("chat_media.download", undefined, { name: item.name })} render={<a href={item.url} download={item.file ?? item.name} />}>
                     <DownloadIcon strokeWidth={1.5} />
                   </Button>
                 ) : null}
@@ -105,7 +106,7 @@ export function MediaViewer({ items, index, onIndexChange }: {
               <img
                 key={item.key}
                 ref={showOriginal}
-                src={full ?? item.url}
+                src={item.url}
                 alt={item.name}
                 className="mx-auto block h-auto max-h-[min(80dvh,calc(100dvh-8rem))] w-auto max-w-full shrink-0 rounded-xl object-contain"
               />

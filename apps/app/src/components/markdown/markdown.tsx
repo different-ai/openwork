@@ -11,8 +11,6 @@ import {
   DialogContent,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { workspaceImagePreview } from "@/react-app/domains/session/surface/chat-media/image-preview";
-import type { LoadedMedia } from "@/react-app/domains/session/surface/chat-media/media-source";
 import { MediaViewer, type MediaViewerItem } from "@/components/ui/media-viewer";
 import { cn } from "@/lib/utils";
 import { desktopBridge } from "@/app/lib/desktop";
@@ -68,13 +66,19 @@ export function MarkdownTableExpand({ children }: { children: ReactNode }) {
 
 export type MarkdownMediaLink = { href: string; name: string; kind: "image" | "video"; anchor: HTMLElement };
 export type MarkdownMedia = Omit<MarkdownMediaLink, "anchor"> & { key: string; target: OpenTarget | null };
-export type MarkdownMediaRenderer = { collect: (root: HTMLElement) => MarkdownMediaLink[]; render: ((media: MarkdownMedia[]) => ReactNode) | null };
+type LoadedImage = Pick<MediaViewerItem, "url" | "loadOriginal"> & { release: () => void };
+export type MarkdownMediaRenderer = {
+  collect: (root: HTMLElement) => MarkdownMediaLink[];
+  render: ((media: MarkdownMedia[]) => ReactNode) | null;
+  preview?: (client: NonNullable<ReturnType<typeof useOpenTargets>["client"]>, workspaceId: string, sessionId: string | undefined,
+    file: OpenTarget, signal: AbortSignal, element: Element) => Promise<LoadedImage>;
+};
 export const MarkdownMediaContext = createContext<MarkdownMediaRenderer | null>(null);
 const NO_MEDIA: MarkdownMedia[] = [];
 
 export function MarkdownMediaLinksOnly({ children }: { children: ReactNode }) {
   const media = useContext(MarkdownMediaContext);
-  const value = useMemo(() => media && { collect: media.collect, render: null }, [media]);
+  const value = useMemo(() => media && { ...media, render: null }, [media]);
   return <MarkdownMediaContext.Provider value={value}>{children}</MarkdownMediaContext.Provider>;
 }
 
@@ -132,9 +136,9 @@ function MarkdownBlockInner({
   ...props
 }: MarkdownBlockInnerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const localImageUrls = useRef(new Map<string, Promise<LoadedMedia | null>>());
+  const localImageUrls = useRef(new Map<string, Promise<LoadedImage | null>>());
   const localImageReads = useRef<AbortController | null>(null);
-  const originals = useRef(new WeakMap<HTMLImageElement, LoadedMedia["loadOriginal"]>());
+  const originals = useRef(new WeakMap<HTMLImageElement, LoadedImage["loadOriginal"]>());
   const codeCopyResetTimers = useRef(new Map<HTMLButtonElement, number>());
   const codeWrapStates = useMemo(() => new Map<number, boolean>(), [text]);
   const { openTargets, sessionFileEvidence, onOpenTarget, client, workspaceId, workspaceRoot, sessionId, offersFileActions, fileActionController } = useOpenTargets();
@@ -446,8 +450,16 @@ function MarkdownBlockInner({
       findInWorkspace: (lookup, options) => resolveCollectibleOpenTarget(client, workspaceId, lookup, sessionId, options),
     });
     if (plan.kind !== "workspace") return null;
-    return workspaceImagePreview(client, workspaceId, sessionId, plan.target, signal, node.closest("[data-openwork-image]") ?? node);
-  }, [client, workspaceId, workspaceRoot, sessionId, sessionFileEvidence, targetAt]);
+    signal.throwIfAborted();
+    if (mediaRenderer?.preview) {
+      return mediaRenderer.preview(client, workspaceId, sessionId, plan.target, signal, node.closest("[data-openwork-image]") ?? node);
+    }
+    const result = await client.downloadWorkspaceFile(workspaceId, plan.target.value, { sessionId, fileScope: plan.target.fileScope, signal });
+    signal.throwIfAborted();
+    const type = result.contentType && result.contentType !== "application/octet-stream" ? result.contentType : "";
+    const url = URL.createObjectURL(new Blob([result.data], { type }));
+    return { url, release: () => URL.revokeObjectURL(url) };
+  }, [client, workspaceId, workspaceRoot, sessionId, sessionFileEvidence, targetAt, mediaRenderer]);
 
   useEffect(() => {
     const root = rootRef.current;
