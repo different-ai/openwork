@@ -4,9 +4,11 @@ import { CliError } from "./io.ts"
 import type { Context } from "./context.ts"
 import type { ModuleFlags } from "./commands/modules.ts"
 import type { DevAccount } from "./dev-account.ts"
+import { installationAdvice } from "./extension-installation.ts"
 
 type ReviewedBuild = {
   digest: string
+  clientServerModules: string[]
   metadata: {
     organizationId: string
     apps: Array<{ name: string; version: string }>
@@ -42,11 +44,14 @@ function requestedTools(build: ReviewedBuild, value: string | undefined): string
 }
 
 function reviewEvent(build: ReviewedBuild, requested: string[], prompt = "") {
+  const installation = installationAdvice(build.clientServerModules)
   const tools = toolNames(build)
   const selected = requested.filter(key => tools.includes(key))
   const withdrawn = requested.filter(key => !tools.includes(key))
   const message = [
     digestMessage(build),
+    ...(installation.modules.length ? ["Local client and server in " + installation.modules.join(", ")] : []),
+    installation.message,
     ...(tools.length ? ["Eligible chat tools " + tools.join(", ")] : []),
     ...(withdrawn.length ? ["No longer available " + withdrawn.join(", ")] : []),
     ...(selected.length ? [
@@ -55,7 +60,7 @@ function reviewEvent(build: ReviewedBuild, requested: string[], prompt = "") {
     ] : ["No module tools granted to chat."]),
     prompt,
   ].filter(Boolean).join("\n")
-  return { type: "review", digest: build.digest, review: build.metadata, tools, grantedTools: selected, message }
+  return { type: "review", digest: build.digest, review: build.metadata, installation, tools, grantedTools: selected, message }
 }
 
 function digestMessage(build: ReviewedBuild): string {
