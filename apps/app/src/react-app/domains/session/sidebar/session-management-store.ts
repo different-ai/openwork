@@ -230,12 +230,17 @@ export async function assignNewSessionGroup(workspaceId: string, sessionId: stri
 }
 
 function syncServerState(request: Promise<SessionGroupServerState | null> | undefined, workspaceId: string): void {
-  if (!request) return;
+  const cloud = workspaceId.startsWith("cloud:");
+  if (!request && !cloud) return;
   const version = beginSessionGroupMutation(workspaceId);
-  void request
-    .then((state) => completeSessionGroupMutation(workspaceId, version, state))
+  void Promise.resolve(request)
+    .then((state) => {
+      if (cloud && !state) throw new Error("Cloud is disconnected.");
+      completeSessionGroupMutation(workspaceId, version, state ?? null);
+    })
     .catch((error) => {
       completeSessionGroupMutation(workspaceId, version, null);
+      if (cloud) void import("@/components/ui/sonner").then(({ toast }) => toast.error("Couldn’t save the project change. Reconnect and try again."));
       reportSyncError(error);
     });
 }
@@ -356,7 +361,7 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
         )),
 
       assignGroup: (workspaceId, sessionId, groupId) => {
-        set((state) => {
+        if (!workspaceId.startsWith("cloud:")) set((state) => {
           const ws = state.groupsByWorkspace[workspaceId] ?? EMPTY_GROUP_STATE;
           const nextGroupId = groupId && ws.groups.some((group) => group.id === groupId) ? groupId : null;
           if ((ws.assignments[sessionId] ?? null) === nextGroupId) return state;
@@ -382,7 +387,7 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
       createGroup: (workspaceId, label) => {
         const id = `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
         const group = { id, label };
-        set((state) => {
+        if (!workspaceId.startsWith("cloud:")) set((state) => {
           const ws = state.groupsByWorkspace[workspaceId] ?? EMPTY_GROUP_STATE;
           return {
             groupsByWorkspace: {
@@ -395,7 +400,7 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
       },
 
       renameGroup: (workspaceId, groupId, label) => {
-        set((state) => {
+        if (!workspaceId.startsWith("cloud:")) set((state) => {
           const ws = state.groupsByWorkspace[workspaceId] ?? EMPTY_GROUP_STATE;
           const target = ws.groups.find((group) => group.id === groupId);
           if (!target || target.label === label) return state;
@@ -413,7 +418,7 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
       },
 
       reorderGroups: (workspaceId, groupIds) => {
-        set((state) => {
+        if (!workspaceId.startsWith("cloud:")) set((state) => {
           const ws = state.groupsByWorkspace[workspaceId] ?? EMPTY_GROUP_STATE;
           const byId = new Map(ws.groups.map((group) => [group.id, group]));
           const used = new Set<string>();
@@ -487,7 +492,7 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
         const sessionIds = Object.entries(ws.assignments)
           .filter(([, assignedGroupId]) => assignedGroupId === groupId)
           .map(([sessionId]) => sessionId);
-        set((state) => {
+        if (!workspaceId.startsWith("cloud:")) set((state) => {
           const ws = state.groupsByWorkspace[workspaceId] ?? EMPTY_GROUP_STATE;
           const groups = ws.groups.filter((g) => g.id !== groupId);
           const assignments = { ...ws.assignments };
@@ -529,6 +534,10 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
     {
       name: "openwork.react.sessionManagement",
       storage: createJSONStorage(sessionManagementStorage),
+      partialize: state => ({
+        ...state,
+        groupsByWorkspace: Object.fromEntries(Object.entries(state.groupsByWorkspace).filter(([id]) => !id.startsWith("cloud:"))),
+      }),
       version: 1,
       migrate: migrateSessionManagementState,
     },

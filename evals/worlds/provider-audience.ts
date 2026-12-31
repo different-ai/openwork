@@ -6,7 +6,7 @@ import type { Seed } from "@openwork/env";
 import { denForAppWeb, signedInAppWeb } from "./signed-in-app-web.ts";
 import { record, rows, text } from "./org-invite.ts";
 
-export async function providerAudience(seed: Seed, scenario: "providerAudience" | "onboardingImprovement" = "providerAudience") {
+export async function providerAudience(seed: Seed, scenario: "signed-out" | "signed-in" = "signed-out") {
   if (process.env.OPENWORK_EVAL_DEN_API_URL) throw new Error("This proof needs an isolated Den deployment");
   const [memberPort] = await allocateFreePorts(1);
   if (!memberPort) throw new Error("No port available for the second workspace");
@@ -71,7 +71,7 @@ export async function providerAudience(seed: Seed, scenario: "providerAudience" 
     };
     const owner = options("studio-admin");
     const app = await seed.appWeb({ ...owner, webPort, den: den.ref });
-    if (scenario === "onboardingImprovement") await seed.signIn(app, den.admin, "admin");
+    if (scenario === "signed-in") await seed.signIn(app, den.admin, "admin");
     const workspace = await seed.workspace(app, owner.workspacePath);
     const member = await signedInAppWeb(seed, { ...options("studio-member"), den, webPort: memberPort, as: "member" });
     return {

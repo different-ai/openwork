@@ -75,7 +75,7 @@ export function chatGroupIndex(
       const owner = groupId && !parentId ? local.get(groupId) : undefined;
       owner?.assigned.add(key);
       const location = projectLabel(workspaceId, homeId, folder, state, groupId);
-      chats.set(key, { ...ref, key, parentId, session, groupId: owner && groupId, title: getDisplaySessionTitle(session.title),
+      chats.set(key, { ...ref, key, parentId, session, groupId: workspaceId === homeId || owner ? groupId : undefined, title: getDisplaySessionTitle(session.title),
         project: workspaceId === homeId ? location : folder, location });
     }
   }

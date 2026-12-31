@@ -123,6 +123,9 @@ declare global {
       select: (id: string) => Promise<unknown>;
     };
     __OPENWORK_ELECTRON__?: {
+      requestCamera?: (enable: boolean) => Promise<boolean>;
+      floatingSurfaces?: boolean;
+      pickApplicationAudio?: (notify: (data: "ready" | "cancelled" | "ended" | "failed" | ArrayBuffer) => void) => () => void;
       openFetchStream?: (
         url: string,
         init: { method: string; headers: Record<string, string> },

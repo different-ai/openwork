@@ -69,3 +69,20 @@ The host reviews the declared contract and an operator policy separately. An ope
 ## Host boundary
 
 The internal JavaScript adapter implements `describe({signal})` and `invoke(call, {signal})`. The latter returns the unwrapped result. Clients use the existing authenticated `GET /v1/actions` and `POST /v1/call` paths. A reviewed reader such as `getMeeting` maps to `rpc-meetings.get-meeting@1`. The generated client hides action IDs. A workerd service receives Fetch requests at the same two backend paths. Neither transport needs the caller's OpenWork bearer token.
+
+## Optional workspace view for an installed function
+
+Only for a server binding with a matching `workspaces` entry (see the extension installation guide), the host adds a top-level `workspace` object to `/v1/invoke`. This object is **not** function input. Verify the operator bearer before using it. Reject a missing view if the function needs one. No workspace credentials travel over the wire.
+
+```json
+{
+  "id": "12345678-1234-4123-8123-123456789abc",
+  "installationRevision": 2,
+  "collection": "notes",
+  "permissions": ["create"],
+  "write": false,
+  "rows": []
+}
+```
+
+`permissions` lists collection actions checked for this caller, not global entitlements. Without `read`, `rows` is always empty. With `read`, each visible top-level record has `id`, `revision` and `data`. `write` separately permits returning one `mutation` alongside `requestId` and `result`. Use `{ "id": "<new UUID v4>", "expected": 0, "data": { "text": "example" } }` to create, or a visible record's ID and positive revision to replace it. The host fixes the workspace, collection and author, checks the response and reauthorizes the caller before committing. A conflict or revocation rejects the call. The provider must not assume commit on sending its response. No direct calls, detached access, deletion or changes to sharing are authorized by this envelope.

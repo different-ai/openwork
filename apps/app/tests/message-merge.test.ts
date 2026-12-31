@@ -17,6 +17,7 @@ import {
   transcriptKey,
 } from "../src/react-app/domains/session/sync/session-sync";
 import { snapshotToUIMessages } from "../src/react-app/domains/session/sync/usechat-adapter";
+import { failedTurnProgress } from "../src/react-app/domains/session/sync/transcript-reconcile";
 import { getReactQueryClient } from "../src/react-app/infra/query-client";
 
 function row(id: string, created?: number | null): UIMessage {
@@ -153,17 +154,57 @@ test("an existing reply keeps its position when another streaming block starts a
   }
 });
 
-test("keeps a failed assistant turn's visible reply before its same-timestamp synthetic error", () => {
+test("a live failure uses its own message ID and never borrows a previous reply", () => {
+  const sessionID = "ses_failure";
+  const sync = { workspaceId: "ws_failure", baseUrl: "http://127.0.0.1:9/opencode2", openworkToken: "fixture" };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = Object.assign(async () => Response.json({ data: [] }), { preconnect: originalFetch.preconnect });
+  const dispose = __createWorkspaceSessionSyncForTest(sync);
+  const release = trackWorkspaceSessionSync(sync, sessionID);
+  const key = transcriptKey(sync.workspaceId, sessionID);
+  const client = getReactQueryClient();
+  const failure = (messageID?: string) => {
+    __applySessionSyncEventForTest(sync, { type: "session.error", properties: { sessionID, messageID, error: { name: "TimeoutError" } } });
+    return client.getQueryData<UIMessage[]>(key)?.at(-1)?.id;
+  };
+  try {
+    const current: UIMessage[] = [row("old"), { id: "new", role: "user", parts: [] }];
+    client.setQueryData(key, current);
+    expect(failure()).toBe(`${SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX}${sessionID}:new`);
+    client.setQueryData(key, [...current, row("failed"), row("unrelated")]);
+    expect(failure("failed")).toBe(`${SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX}failed`);
+  } finally {
+    release();
+    dispose();
+    globalThis.fetch = originalFetch;
+    client.removeQueries({ queryKey: key });
+  }
+});
+
+function failedReply(withText: boolean) {
   const sessionID = "session-fixture";
-  const [reply, error] = snapshotToUIMessages({ messages: [{
+  return snapshotToUIMessages({ messages: [{
     info: {
       id: "reply", sessionID, role: "assistant", parentID: "user", time: { created: 2 },
       modelID: "model", providerID: "fixture", mode: "build", agent: "build", path: { cwd: "/fixture", root: "/fixture" },
       cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
       error: { name: "UnknownError", data: { message: "The stream stopped" } },
     },
-    parts: [{ type: "text", id: "text", sessionID, messageID: "reply", text: "Partial answer" }],
+    parts: withText ? [{ type: "text", id: "text", sessionID, messageID: "reply", text: "Partial answer" }] : [],
   }] });
+}
+
+test("an empty failed reply can recover an earlier tool step only through the same parent ID", () => {
+  const [error] = failedReply(false);
+  const step: UIMessage = { ...row("earlier"), metadata: { opencode: { parentID: "user" } }, parts: [
+    { type: "dynamic-tool", toolName: "write", toolCallId: "call", state: "input-available", input: {} },
+  ] };
+  expect(failedTurnProgress([step, error], error)).toBe("tool");
+  expect(failedTurnProgress([{ ...step, metadata: { opencode: { parentID: "other" } } }, error], error)).toBeUndefined();
+});
+
+test("keeps a failed assistant turn's visible reply before its same-timestamp synthetic error", () => {
+  const [reply, error] = failedReply(true);
   expect(reply.parts[0]).toMatchObject({ type: "text", text: "Partial answer" });
   expect(error.id).toBe(`${SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX}${reply.id}`);
   expect(messageCreated(reply)).toBe(2);

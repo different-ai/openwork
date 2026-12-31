@@ -24,6 +24,8 @@ export type Parts = {
   "session.header.maximize": { label: string; Icon: Glyph; disabled: boolean }
   /** @preserve */
   "session.header.archive": { label: string; Icon: Glyph; archived: boolean }
+  "session.selection.addToChat": { label: string }
+  "session.selection.askInSideChat": { label: string }
   "session.header.panel": { label: string; Icon: Glyph; pressed: boolean; invoke: () => void }
   /** @preserve */
   "session.header.closeSettings": { label: string; Icon: Glyph }

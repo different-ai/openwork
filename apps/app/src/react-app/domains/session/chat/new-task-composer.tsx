@@ -382,14 +382,14 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         void connectPromise.then((connect) => {
           if (mcpConnectPushRef.current !== pushId) return;
           const freshServers = [...localServers, ...connect.mcpServers];
-          const freshStatus = freshServers.length ? null : "No MCP servers loaded.";
+          const freshStatus = freshServers.length ? null : "No connectors loaded.";
           setMcpServers(freshServers);
           setMcpStatuses(connect.mcpStatuses);
           setMcpStatus(freshStatus);
         });
         const servers = [...localServers, ...cachedConnect.mcpServers];
         const statuses = cachedConnect.mcpStatuses;
-        const status = servers.length ? null : "No MCP servers loaded.";
+        const status = servers.length ? null : "No connectors loaded.";
         setMcpServers(servers);
         setMcpStatuses(statuses);
         setMcpStatus(status);
@@ -398,15 +398,16 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     : undefined;
 
   const listImportedPlugins = async (): Promise<CloudImportedPlugin[]> => {
+    const cloudEngine = isCloudEngineScope(workspaceId);
     const pushId = ++pluginConnectPushRef.current;
     const scope = readCloudInventoryScope();
     const cachedConnect = (scope ? readCachedConnectCapabilities(scope) : null) ?? EMPTY_CONNECT_CAPABILITY_INVENTORY;
     const connectPromise = loadSessionConnectCapabilities();
     void connectPromise.then((connect) => {
       if (pluginConnectPushRef.current !== pushId) return;
-      setImportedPlugins(connectPluginsForComposer(connect.plugins));
+      setImportedPlugins(connectPluginsForComposer(connect.plugins, cloudEngine));
     });
-    const plugins = connectPluginsForComposer(cachedConnect.plugins);
+    const plugins = connectPluginsForComposer(cachedConnect.plugins, cloudEngine);
     setImportedPlugins(plugins);
     return plugins;
   };
@@ -511,13 +512,15 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     : null;
   const needsCloudModel = !registeredSession && !cloudOptions.ready;
   const cloudSendPending = Boolean(inCloud && !cloudBlock && (cloudThread?.sendPending || (needsCloudModel && !cloudOptions.error)));
+  const missingModel = Boolean(context && (!context.selectedModel.providerID || !context.selectedModel.modelID));
+  const localSendDisabled = !inCloud && (missingModel || Boolean(context?.modelUnavailable));
   const cloudSendDisabled = inCloud && Boolean(cloudBlock || cloudSendPending || needsCloudModel);
 
   const handleRunTask = async (confirmedKey?: string, persistent?: PersistentTurn) => {
     const submissionHolder = continuationHolderRef.current;
     const originalDraft = submissionHolder.state.draft;
     if (submittingRef.current || controlsBusy || submissionHolder.frozen || (!originalDraft.trim() && !submissionHolder.state.attachments.length)) return;
-    if (cloudSendDisabled) return;
+    if (cloudSendDisabled || localSendDisabled) return;
     const revision = draftRevisionRef.current;
     const submitted = snapshotComposerSessionState(submissionHolder.state);
     const resolved = resolvePastedTextPlaceholders(originalDraft, submitted.pasteParts);
@@ -754,7 +757,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         }}
       />
     ) : null;
-  const disabled = cloudRunning ? submissionPreparing : inCloud ? cloudSendDisabled : Boolean(context?.modelUnavailable);
+  const disabled = cloudRunning ? submissionPreparing : inCloud ? cloudSendDisabled : localSendDisabled;
   const editor = (
     <ReactSessionComposer
       key={inCloud ? JSON.stringify(["cloud", draftKey, remoteHelperScope]) : "device"}

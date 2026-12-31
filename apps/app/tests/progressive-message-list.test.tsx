@@ -68,3 +68,9 @@ test("reserved space below shrinks as newer messages load into it", () => {
   expect(reserved(4)).toBe(10_000)
   expect(reserved(20)).toBe(12_000 - 20 * 248)
 })
+
+test("short rows leave a viewport of messages ready on either side of the reader", () => {
+  // 100px per group including the gap, with a 600px viewport.
+  const rendered = openingGroups({ scrollHeight: 1992, scrollTop: 700, stickyBottom: () => false })
+  for (const key of groups.slice(1, 19)) expect(rendered.has(key)).toBe(true)
+})

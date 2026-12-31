@@ -89,13 +89,13 @@ async function fixture(t, catalog) {
     for await (const line of lines) {
       const listener = JSON.parse(line)
       if (listener.event !== "listen" || listener.socket !== "http") continue
-      return async (path, body, member = false) => {
+      return async (path, body, member = false, method = body === undefined ? "GET" : "POST") => {
         const response = await fetch(`http://127.0.0.1:${listener.port}${path}`, {
           headers: { authorization: `Bearer ${cellToken}`, "x-openwork-chat-owner": owner, "content-type": "application/json",
             ...(member ? { "x-openwork-chat-surface": "member" } : {}) },
-          ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }), signal: AbortSignal.timeout(15_000),
+          method, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000),
         })
-        return { status: response.status, body: await response.json() }
+        return { status: response.status, body: response.status === 204 ? null : await response.json() }
       }
     }
     throw new Error("No workerd listener")
@@ -107,6 +107,31 @@ function ok({ status, body }) {
   assert.equal(status, 200, JSON.stringify(body))
   return body
 }
+
+test("migrated side chat keeps its link in the live session list and a fresh verified export", options, async t => {
+  const { webHistoryDigest } = await import("@openwork/types/den/web-history")
+  const { boot } = await fixture(t, () => [200, { modelId: model.id, models: [model] }])
+  const request = await boot()
+  const main = {
+    id: "ses_webMain", time: { created: 1000, updated: 2000 }, title: "Main", cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, messages: [],
+  }
+  const metadata = { openworkSessionLink: { kind: "side", parentID: main.id, owned: true } }
+  const side = { ...main, id: "ses_webSide", title: "Side", metadata }
+  for (const chat of [main, side]) {
+    const digest = await webHistoryDigest(owner, chat)
+    const copy = await request("/internal/history", { mode: "copy", sessionId: chat.id, digest, chat })
+    assert.deepEqual(ok(copy), { digest, imported: true })
+  }
+  const reopened = await boot()
+  const result = ok(await reopened("/internal/history", {
+    mode: "verify", sessionId: side.id, digest: await webHistoryDigest(owner, side),
+  }))
+  assert.equal(result.imported, false)
+  const saved = ok(await reopened("/api/session", undefined, true)).data.find(chat => chat.id === side.id)
+  assert.deepEqual(saved.metadata, metadata)
+  assert.equal(saved.parentID, undefined)
+})
 
 async function assertDegraded(t, denReply, status, error) {
   const { boot, requests } = await fixture(t, () => denReply)
@@ -152,6 +177,27 @@ test("catalog with an unknown default uses its first model", options, async t =>
   assert.deepEqual(await modelIds(request), [model.id, secondModel.id])
 })
 
+test("member projects and instructions survive a restart without a model or Computer", options, async t => {
+  const { boot } = await fixture(t, () => [503, { error: "fixture_unavailable" }])
+  const seed = await boot("0")
+  ok(await seed("/api/session", session))
+  const path = "/api/chat-projects"
+  const id = "grp_example"
+  assert.equal((await seed(path)).status, 404)
+  ok(await seed(path, { action: "create", id, label: "Example" }, true))
+  assert.equal((await seed(path, { action: "assign", id, sessionId: "ses_missing" }, true)).status, 404)
+  ok(await seed(path, { action: "assign", id, sessionId: session.id }, true))
+  const instructions = { action: "save", id, content: "Use a short summary", baseUpdatedAt: null }
+  const saved = ok(await seed(path, instructions, true))
+  const request = await boot()
+  const result = ok(await request(path, undefined, true))
+  assert.deepEqual(result.state.assignments, { [session.id]: id })
+  assert.deepEqual(ok(await request(path + "?instructions=" + id, undefined, true)), saved)
+  assert.equal((await request(path, instructions, true)).status, 409)
+  ok(await request(path, { action: "remove", id, destination: null }, true))
+  assert.equal(ok(await request("/api/session/" + session.id, undefined, true)).data.id, session.id)
+})
+
 test("catalog recovers after the retry window without losing existing sessions", options, async t => {
   let reply = [503, { error: "fixture_unavailable" }]
   const { boot, requests } = await fixture(t, () => reply)
@@ -176,4 +222,40 @@ test("healthy catalog lists both models and uses its configured default for crea
   assert.deepEqual(await modelIds(request), [model.id, secondModel.id])
   assert.equal(ok(await request("/api/model/default")).data.id, secondModel.id)
   assert.equal(ok(await request("/api/session", session)).data.model.id, secondModel.id)
+})
+
+test("side chats survive a restart and promotion without copying parent context or accepting arbitrary metadata", options, async t => {
+  const { boot } = await fixture(t, () => [200, { modelId: model.id, models: [model] }])
+  let request = await boot()
+  const parent = `/api/session/${session.id}`
+  ok(await request("/api/session", { ...session, metadata: { privateNote: "only on parent" } }))
+  const link = { kind: "side", parentID: session.id }
+  const created = ok(await request(parent + "/side-chat", { title: "Questions", owned: true }, true)).data
+  assert.notEqual(created.id, session.id)
+  assert.equal(created.parentID, undefined)
+  assert.equal(created.title, "Questions")
+  assert.deepEqual(created.metadata, { openworkSessionLink: { ...link, owned: true } })
+  const path = `/api/session/${created.id}`
+  request = await boot()
+  const listed = ok(await request("/api/session", undefined, true)).data
+  assert.deepEqual(listed.find(chat => chat.id === created.id).metadata.openworkSessionLink, { ...link, owned: true })
+  const nested = ok(await request(path + "/side-chat", {}, true)).data
+  assert.deepEqual(nested.metadata.openworkSessionLink, { kind: "side", parentID: created.id })
+  assert.equal((await request(`/api/session/${nested.id}/side-chat`, {}, true)).status, 409)
+  const change = body => request(path + "/side-chat", body, true, "PATCH")
+  assert.equal((await change({ parentID: "ses_bad", owned: true })).status, 409)
+  assert.equal((await change({ parentID: session.id, owned: false, metadata: {} })).status, 400)
+  for (const owned of [false, true]) {
+    assert.equal((await change({ parentID: session.id, owned })).status, 204)
+    const saved = ok(await request(path, undefined, true)).data
+    assert.deepEqual(saved.metadata.openworkSessionLink, owned ? { ...link, owned } : link)
+  }
+  assert.equal((await request(path, { metadata: {} }, true, "PATCH")).status, 400)
+  assert.equal((await request(parent + "/side-chat", { parentID: "ses_other" }, true)).status, 400)
+  assert.equal((await request(parent + "/side-chat", {}, false)).status, 404)
+  assert.equal((await request(parent + "/side-chat", { metadata: {} }, true)).status, 400)
+  assert.equal((await request("/api/session/ses_missing/side-chat", {}, true)).status, 404)
+  assert.equal((await request(parent + "/side-chat", { owned: "yes" }, true)).status, 400)
+  assert.equal((await request(parent, { archived: true }, true, "PATCH")).status, 204)
+  assert.equal((await request(parent + "/side-chat", {}, true)).status, 409)
 })

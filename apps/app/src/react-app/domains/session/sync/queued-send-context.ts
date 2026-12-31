@@ -7,6 +7,7 @@ export type QueuedSendContext = {
   owner?: string;
   workspaceId: string;
   workspaceRoot: string;
+  workspaceType?: string;
   opencodeBaseUrl: string;
   openworkToken: string;
   client: OpenworkServerClient;

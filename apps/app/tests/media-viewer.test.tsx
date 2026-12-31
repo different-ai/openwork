@@ -167,3 +167,21 @@ describe("MediaViewer", () => {
     expect(onIndexChange.mock.calls).toEqual([[null]]);
   });
 });
+
+test("only offers the full original for download and releases it on navigation", async () => {
+  const original = Promise.withResolvers<Blob>();
+  const loadOriginal = mock((_signal: AbortSignal) => original.promise);
+  const gallery: MediaViewerItem[] = [{ key: "photo", name: "photo.jpg", kind: "image", url: "blob:small", loadOriginal }, ...items];
+  await render(0, mock(), gallery);
+  expect(viewer().querySelector("img")?.getAttribute("src")).toBe("blob:small");
+  expect(viewer().querySelector("a[download]")).toBeNull();
+  await act(async () => original.resolve(new Blob(["full quality"])));
+  const src = required(viewer().querySelector("img")).src;
+  expect(src).not.toBe("blob:small");
+  expect(viewer().querySelector("a[download]")?.getAttribute("href")).toBe(src);
+  await render(1, mock(), gallery);
+  expect(loadOriginal.mock.calls[0]?.[0].aborted).toBe(true);
+  await render(0, mock(), gallery);
+  expect(loadOriginal).toHaveBeenCalledTimes(2);
+  expect(required(viewer().querySelector("img")).src).not.toBe(src);
+});

@@ -6,6 +6,7 @@ import { copyFile, mkdtempDisposable, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
+import { webHistoryDigest } from "@openwork/types/den/web-history"
 import { relayOrigin } from "../den-callback.mjs"
 import { fleetConfig } from "./bundle.mjs"
 import { callbackRelay } from "./relay.mjs"
@@ -157,6 +158,27 @@ const runs = async () => (await json(`/runs/${sessionId}`)).runs
 const currentRun = async () => (await runs()).find(run => run.messageId === turn.input.id)
 const replay = async () => assert.equal((await json(`${path}/prompt`, turn.input)).alreadyPresent, true)
 
+async function importLongChat() {
+  const chat = {
+    id: "ses_longhistory", title: "Long conversation", time: { created: 1000, updated: 2000 }, cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    messages: Array.from({ length: 201 }, (_, i) => ({
+      id: `msg_history${i}`, type: "user", text: `Entry ${i}`, time: { created: 1000 + i },
+    })),
+  }
+  const digest = await webHistoryDigest(owner, chat)
+  const entry = { sessionId: chat.id, digest }
+  const copy = { ...entry, mode: "copy", chat }
+  const endpoint = "/internal/history"
+  assert.deepEqual(await json(endpoint, copy), { digest, imported: true })
+  return async () => {
+    assert.equal((await json(`/api/session/${chat.id}`)).data.id, chat.id)
+    assert.deepEqual(await json(endpoint, { ...entry, mode: "verify" }), { digest, imported: false })
+    assert.deepEqual(await json(endpoint, copy), { digest, imported: false })
+    console.log("Verified a 201-message chat after restart and retry.")
+  }
+}
+
 async function waitForPermission(label) {
   return eventually(label, async () => {
     const items = await permissions()
@@ -184,6 +206,7 @@ try {
   relay.listen(Number(address.port), address.hostname)
   await once(relay, "listening")
   await boot()
+  const verifyHistory = await importLongChat()
   const created = await json("/api/session", { id: sessionId, title: "Connector continuity fixture", model: { providerID: "openwork", id: model.id } })
   assert.equal(created.data.id, sessionId)
   const mode = await request(`/binding/${sessionId}`, { computerId: null, revision: null, approval: "ask" }, "PUT")
@@ -260,6 +283,7 @@ try {
       ? `Verified cold boot on port ${port}: original run resumed with an interrupted tool, and its old approval was refused.`
       : `Verified live reconnect: ${label} used the original approval and run IDs.`)
   }
+  await verifyHistory()
   await stop()
   assert.deepEqual(dispatches, [{ action: "search", ...query }, { action: "call", ...read }])
   if (callbackFailure) throw callbackFailure

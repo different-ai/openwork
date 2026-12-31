@@ -8,7 +8,7 @@ import { filterCloudManagedModelOptions, markDisabledModelOptions, mergeModelOpt
 import { isCloudManagedProviderKey } from "../connections/provider-auth/cloud-provider-config";
 import { filterEntitledModelOptions, hideBuiltInZenFallback, isProviderAllowedByDesktopPolicy } from "../connections/provider-auth/provider-policy";
 import { modelRefKey } from "../session/models/model-collections-store";
-import { freeAutoCoveredByOpenWorkModels, isAutoModel, isFreeAutoModel, withAutoDefaultPin, withImportedModelMetadata, type ModelCatalogOption, type ModelPickerCatalogState, type RetainedModelSelection } from "./model-catalog";
+import { freeAutoCoveredByOpenWorkModels, isAutoModel, isFreeAutoModel, starterModel, withAutoDefaultPin, withImportedModelMetadata, type ModelCatalogOption, type ModelPickerCatalogState, type RetainedModelSelection } from "./model-catalog";
 
 type ProviderList = Parameters<typeof getConnectedProviderItems>[0];
 
@@ -65,6 +65,23 @@ export function buildModelCatalog(input: ModelCatalogInput): ModelCatalog {
   const offered = entitled.filter((option) => autoHidden ? !isAutoModel(option) : !(freeAutoCovered && isFreeAutoModel(option)));
   const listed = input.restrictToCloud ? offered : hideBuiltInZenFallback(offered);
   return { known, options: withAutoDefaultPin(listed, input.autoStatus) };
+}
+
+export function resolveNewChatModel(input: {
+  configured: { model: ModelRef | null; variant: string | null };
+  options: readonly Pick<ModelOption, "providerID" | "modelID" | "isFree" | "disabled" | "gatewayAuthorization">[];
+  recent?: { model: ModelRef; variant: string | null } | null;
+  signedOut: boolean;
+  autoReady: boolean;
+  connected: (model: ModelRef) => boolean;
+}) {
+  const usable = input.options.filter((option) => option.providerID && option.modelID && !option.disabled
+    && !option.gatewayAuthorization && (!isAutoModel(option) || input.autoReady) && input.connected(option));
+  const eligible = (model: ModelRef) => usable.some((option) => modelRefKey(option) === modelRefKey(model));
+  if (input.recent && eligible(input.recent.model)) return input.recent;
+  if (!input.signedOut || (input.configured.model && eligible(input.configured.model))) return input.configured;
+  const next = starterModel(usable) ?? usable.find((option) => option.isFree) ?? usable[0];
+  return { model: next ? { providerID: next.providerID, modelID: next.modelID } : null, variant: null };
 }
 
 export function withAutoActionState(options: readonly ModelCatalogOption[], auto: { blocked: boolean }): ModelCatalogOption[] {

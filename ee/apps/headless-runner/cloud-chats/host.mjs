@@ -5,10 +5,9 @@ import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { renderConfig } from "../../../packages/cell-host/src/workerd-config.mjs"
-import { binary, run, writeConfig } from "../../../packages/cell-host/src/workerd-process.mjs"
+import { binary, writeConfig } from "../../../packages/cell-host/src/workerd-process.mjs"
+import { buildChatWorker } from "./build-worker.mjs"
 
-const worker = fileURLToPath(new URL("./worker.mjs", import.meta.url))
-const esbuild = fileURLToPath(new URL("../node_modules/.bin/esbuild", import.meta.url))
 const envNames = [
   "OPENWORK_CHAT_CELL_TOKEN",
   "OPENWORK_CHAT_CATALOG",
@@ -83,8 +82,7 @@ export async function startChatHost({ root, env = process.env, port = 0 }) {
   await mkdir(resolve(root), { recursive: true, mode: 0o700 })
   await privateDirectory(dir)
   await privateDirectory(disk)
-  await run(esbuild, [worker, "--bundle", "--conditions=workerd,browser", "--main-fields=module,main", "--platform=node",
-    "--format=esm", "--external:cloudflare:*", `--outfile=${join(dir, "index.js")}`], { discard: true })
+  await buildChatWorker(join(dir, "index.js"))
   await copyFile(fileURLToPath(import.meta.resolve("quickjs-wasi/quickjs.wasm")), join(dir, "quickjs.wasm"))
   const config = join(dir, "chat.capnp")
   await writeConfig(config, renderConfig({ kind: "standalone", outbound: "127.0.0.1/32", bundle: {

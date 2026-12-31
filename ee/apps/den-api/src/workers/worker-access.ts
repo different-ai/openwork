@@ -4,7 +4,7 @@ import type { DenTypeId } from "@openwork-ee/utils/typeid"
 import type { ComputerSize } from "@openwork/types/den/computer-sizes"
 import { db } from "../db.js"
 import { appLogger } from "../observability/logger.js"
-import type { RuntimeInstanceInspection, RuntimeInstanceRecord } from "@openwork-ee/cloud-runtime/orchestrator"
+import type { RuntimeInstanceInspection, RuntimeInstanceRecord, WakeInput } from "@openwork-ee/cloud-runtime/orchestrator"
 import { CLOUD_INSTANCE_BACKEND } from "./cloud-constants.js"
 import { cloudRuntimeStore, currentCloudImageVersion, getCloudRuntime } from "./cloud-runtime.js"
 import { recoverClaimedCloudWorker, wakeCloudWorker } from "./cloud-lifecycle.js"
@@ -91,6 +91,7 @@ export type ResolveCloudRuntimeStateOptions = {
 }
 
 export type ResolveCloudRuntimeAccessOptions = Partial<ResolveCloudRuntimeStateOptions> & {
+  existingInstance?: WakeInput["existingInstance"]
   loadWorker?: (ownership: CloudRuntimeOwnership) => Promise<CloudRuntimeWorker | null>
 }
 
@@ -275,16 +276,16 @@ export async function probeCloudRuntimeSignedPreview(signedPreviewUrl: string) {
   }
 }
 
-function startDefaultWake(workerId: WorkerId) {
+function startDefaultWake(workerId: WorkerId, existingInstance?: WakeInput["existingInstance"]) {
   if (wakingWorkers.has(workerId)) return
   wakingWorkers.add(workerId)
-  void wakeCloudWorker(workerId).catch(() => undefined).finally(() => wakingWorkers.delete(workerId))
+  void wakeCloudWorker(workerId, { existingInstance }).catch(() => undefined).finally(() => wakingWorkers.delete(workerId))
 }
 
-function startDefaultRecovery(workerId: WorkerId) {
+function startDefaultRecovery(workerId: WorkerId, existingInstance?: WakeInput["existingInstance"]) {
   if (wakingWorkers.has(workerId)) return
   wakingWorkers.add(workerId)
-  void recoverClaimedCloudWorker(workerId).catch(() => undefined).finally(() => wakingWorkers.delete(workerId))
+  void recoverClaimedCloudWorker(workerId, { existingInstance }).catch(() => undefined).finally(() => wakingWorkers.delete(workerId))
 }
 
 function cachedPreviewIsHealthy(workerId: WorkerId, url: string, now: number) {
@@ -606,11 +607,11 @@ export async function resolveCloudRuntimeAccess(
     getSandboxRecord: options.getSandboxRecord ?? ((workerId) => cloudRuntimeStore().get(workerId)),
     inspectSandbox: options.inspectSandbox ?? ((workerId) => getCloudRuntime().inspect(workerId)),
     probeSignedPreview: options.probeSignedPreview ?? probeCloudRuntimeSignedPreview,
-    startWake: options.startWake ?? startDefaultWake,
-    startRecovery: options.startRecovery ?? startDefaultRecovery,
+    startWake: options.startWake ?? (id => startDefaultWake(id, options.existingInstance)),
+    startRecovery: options.startRecovery ?? (id => startDefaultRecovery(id, options.existingInstance)),
     store,
     now: options.now ?? Date.now,
-    currentImageVersion: options.currentImageVersion,
+    currentImageVersion: options.existingInstance ? () => null : options.currentImageVersion,
     forceFailedRecovery: options.forceFailedRecovery,
     probeActivity: options.probeActivity,
     unreachableGraceMs: options.unreachableGraceMs,

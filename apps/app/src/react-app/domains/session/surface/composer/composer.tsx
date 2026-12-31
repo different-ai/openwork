@@ -180,6 +180,7 @@ type ComposerProps = CloudCatalogControls & {
   importedPlugins?: CloudImportedPlugin[];
   onOpenSettingsSection?: (section: ComposerSettingsSection) => void;
   recentFiles: string[];
+  computerFileSearch?: boolean;
   searchFiles: (query: string) => Promise<string[]>;
   onInsertMention: (kind: ComposerMentionKind, value: string, draft?: string) => void;
   inputHistory?: string[];
@@ -1946,7 +1947,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       }}
     >
       <div className={props.flush ? "" : "max-w-[800px] mx-auto"}>
-        <ComposerFrame panelRef={panelRef} topAccessory={props.topAccessory}>
+        <ComposerFrame lifted={props.flush} panelRef={panelRef} topAccessory={props.topAccessory}>
           {renderMentionMenu()}
           {renderSlashMenu()}
           {renderSessionMenu()}
@@ -1963,6 +1964,15 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
           <div className={`px-4 pt-3 pb-2${props.answeringQuestion || props.questionPlaceholder ? "" : moduleSlots.toneClass}`}>
             {view ? <ComposerView view={view} editorRef={editorRef} text={props.draft} dictation={dictation}
               onChange={handleEditorChange} onSubmit={handleEditorSubmit} disabled={sendPreparing} label={t("composer.run_task")} /> : <>
+            {engineCatalog && (mentionSearchActive || props.attachments.length > 0) ? (
+              <div role="status" className="mb-1 text-xs text-muted-foreground">
+                {mentionSearchActive
+                  ? props.computerFileSearch
+                    ? "Search earlier attachments and the selected computer. Computer files start with /shared/."
+                    : "Search this chat for earlier attachments. Attach other files from your device."
+                  : "Files are attached to this chat. The selected computer does not receive a copy."}
+              </div>
+            ) : null}
             <LexicalPromptEditor
               ref={editorRef}
               value={props.draft}

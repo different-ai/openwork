@@ -7,6 +7,8 @@ type Section = "mac" | "mine" | "openwork"
 type Status = "hidden" | "blocked" | "attention" | "setup" | "ready"
 
 export type Parts = {
+  /** @preserve */
+  "library.accountView": {}
   "library.view": {}
   "library.heading": { label: string }
   /** @preserve */
@@ -29,6 +31,9 @@ export type Parts = {
   /** @preserve */
   "library.catalog": { guided: boolean; preview: boolean; state: "ready" | "error" | "loading" }
   "library.inventory": { category: Category; searching: boolean; onlyNeedsSignIn: boolean; count: number; loading: boolean; signedOut: boolean }
+  "library.inventory.preview": { disabled: boolean }
+  "library.dialog": { busy: boolean }
+  "library.dialog.back": { label: string; disabled: boolean }
   "library.inventory.section": { section: Section; count: number; slots: { heading: ReactNode; rows: ReactNode } }
   "library.inventory.section.heading": { section: Section; label: string; locked: boolean }
   "library.inventory.entry": {
@@ -43,6 +48,10 @@ export type Parts = {
   "library.inventory.entry.badge": { kind: Kind; status: Status }
   /** @preserve */
   "library.inventory.entry.actions": { kind: Kind; status: Status; connecting: boolean }
+  /** @preserve */
+  "library.detail.options": { canCheck: boolean }
+  /** @preserve */
+  "library.inventory.entry.options": { canShare: boolean }
   /** @preserve */
   "library.inventory.entry.menu": { canEdit: boolean; canDuplicate: boolean; shared: boolean }
   "library.inventory.empty": { title: string; category: Category; searching: boolean; failed: boolean; unavailable: boolean }

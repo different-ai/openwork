@@ -63,6 +63,71 @@ node -p 'require(process.argv[1]).client.code' "$out/release.json"
 
 Read the generated code as well as the source, permissions, ID and version. The **release digest** covers the entire release including the optional backend. The client hash only covers JavaScript. A digest verifies content, so authenticate the publisher separately.
 
+### Guide Mac permission setup
+
+Use `openwork:permissions` only to help the person set up OpenWork Computer Use on the local Mac. It does **not** give the extension a screenshot, accessibility tree, keyboard or pointer access. To request an actual video or audio track, use the media API instead. Never request Accessibility or Screen Recording just to record audio.
+
+```json
+{
+  "systemPermissions": {
+    "accessibility": "Check that Computer Use can interact with the controls of an approved app.",
+    "screenRecording": "Check that Computer Use can see an approved app window."
+  }
+}
+```
+
+```ts
+import { available, request } from "openwork:permissions"
+
+async function onSetupClick(signal: AbortSignal) {
+  if (!available("accessibility")) return "Open this in OpenWork for Mac."
+  const result = await request("accessibility", { signal })
+  return result.ok ? "Accessibility verified" : result.message
+}
+```
+
+`available` indicates platform and declaration support only. Each `request` needs a user action. If the permission is already on, it succeeds without a prompt. Otherwise one guide names the signed helper to turn on, watches for the change and closes itself. The person can cancel at any point. A fresh check of the same local target must confirm the requested permission; opening Settings never counts as success. System grants belong to the helper, persist after closing the guide and can be removed in Privacy & Security. Every computer action still needs the normal Computer Use authorization. No remote, guest, reset or silent grant API is exposed.
+
+### Ask for media access
+
+For trusted, installed member clients, declare each optional source and its purpose in `openwork.json`. Include where the data goes. The release digest covers the wording. Installing the release does **not** grant device access.
+
+```json
+{
+  "media": {
+    "microphone": "Transcribe your voice on this device.",
+    "appAudio": "Transcribe all windows of your chosen app on this device. No video is saved."
+  }
+}
+```
+
+Call `request` from a click, before awaiting other work. OpenWork shows the reviewed name, scope and purpose the first time, then remembers the answer on this device for that member, source and approved release. A new release asks again, and the camera asks every time. Tabs, apps and screens always go through their picker. The OS or browser may ask separately. Each successful request returns one track, a release function and an abort signal. Do not clone tracks. Keep Stop available while sharing, even after navigating away. Release on teardown or use your own abort signal. Stopping one source does not release another.
+
+```ts
+import { available, request } from "openwork:media"
+
+async function onChooseApp(signal: AbortSignal) {
+  if (!available("appAudio")) return "App audio needs a compatible Mac."
+  const capture = await request("appAudio", { signal })
+  if (!capture.ok) return capture.message
+  try {
+    await transcribe(capture.stream, capture.signal)
+  } finally {
+    capture.release()
+  }
+}
+```
+
+| Source | Where | What the extension receives |
+| --- | --- | --- |
+| `microphone` | Web and Desktop | Audio input only |
+| `camera` | Supported browsers | Camera video only |
+| `screen` | Supported browsers | Video only from the user's picker selection |
+| `tabAudio` | Browsers that identify the shared tab | One tab's audio. The required video track is stopped before delivery. |
+| `appAudio` | Compatible Mac Desktop, macOS 15.2+ | Audio from one application selected in the system picker, including its other windows. No screen track or system-wide fallback. |
+
+`available` reports declared platform support, not authorization. A request can return `undeclared`, `unsupported`, `gesture`, `busy`, `cancelled`, `denied`, `missing`, `unavailable` or `revoked`. Do not retry automatically. Losing the activation releases current grants and cancels pending requests; some OS pickers can stay visible, but late tracks are discarded. Use a session hold for background work. This API is a consent flow for trusted code, **not a sandbox**: review full-page client code for raw device calls, copied streams and network destinations. Guest and backend entries cannot import this peer.
+
 ### Start with one tester
 
 Sign in with your [CLI profile](/cloud/cli). Choose a test organization from `org list`. Enter its immutable ID and the release digest you reviewed. Pick a member from the directory. The dry run shows the version, requested permissions and resolved audience. Check the membership ID before installing.
@@ -126,9 +191,11 @@ node "$cli" extensions review "$source_url" --out "$out/candidate.json"
 
 Review and install the saved file with its digest. Git resolution uses GitHub raw files or a GitLab-compatible `/-/raw/` endpoint. The CLI checks resolved public addresses, pins the connection, uses HTTPS and sends no OpenWork credentials. It rejects redirects, embedded credentials, query strings and compressed responses. For private hosts, use your usual authenticated checkout or download, then review a local file.
 
-Den stores the approved content in the organization's database. Startup never executes a source URL. A source outage blocks new downloads only. An unavailable bound service prevents a mixed release from activating.
+Den stores the approved content in the organization's database. Startup never executes a source URL. A source outage blocks new downloads only. An unavailable file-backed service prevents a mixed release from activating. An [outbound computer service](/extensions/computer-services) can be offline without preventing the extension from loading; its control calls fail closed.
 
 ## Connect an independently hosted backend
+
+Choose an [outbound computer service](/extensions/computer-services) for a workspace-scoped control backend that polls Den over HTTPS. It uses a dedicated host token and an approved release instead of a file-backed Den binding. The rest of this section covers file-backed providers.
 
 The [Daily brief example](https://github.com/different-ai/openwork/tree/dev/examples/modules/installed) pairs a React page with a read-only service. Select **Daily brief** to see the signed-in member's example assignments.
 
@@ -212,3 +279,35 @@ node "$cli" extensions remove team-home --org "$org" --approve "$approved"
 ```
 
 Removal requires the currently installed digest. If the installation changed, review the current release again. Den stores up to 32 active installations per organization. This alpha excludes hot swapping, marketplace distribution and managed provisioning of extension workers.
+
+## Use an existing workspace from a provider
+
+A function on a [Node provider](/extensions/live-services) can work as the signed-in person. The client passes `workspaceId` (a UUID string in the function's input schema). The operator adds `workspaces` to that extension's server binding. Pin the **release** digest here, not the descriptor digest. Keep the normal descriptor check too.
+
+```json
+{
+  "workspaces": [{
+    "name": "addNote",
+    "digest": "REPLACE_WITH_RELEASE_SHA256",
+    "collection": "notes",
+    "actions": ["create"],
+    "write": true
+  }]
+}
+```
+
+Declare `workspace.read` and, for create or update, `workspace.write` in the client manifest. A workspace function must be private to its installation, not an agent tool or a published function. Do not list writers in `reads`.
+
+```ts
+import { workspace } from "@openwork/module-host/server"
+
+// Inside createProvider's functions map; context.workspace works too.
+async function addNote({ workspaceId, text }: { workspaceId: string; text: string }) {
+  const room = workspace.open(workspaceId)
+  return room.collection("notes").create({ text })
+}
+```
+
+Den checks every listed action before dispatch and again before accepting the result. `room.can(["data", "notes"], "create")` reports the approved collection scope. Leave `write` false (the default) to verify access without authorizing a write. Only `read` sends visible top-level records to the provider. Add it for `list()` or `update(row, data)`. Choose a provider trusted to receive that data. There is no access to other collections, sharing controls, nested records, or the person's login token.
+
+One create or update can be staged per call. Its returned ID is not a receipt: wait for the client RPC to succeed. A changed snapshot, stale revision or revoked access can reject the write. On an uncertain result inspect the workspace before trying again. A provider cannot retain the binding for later jobs. Long-running clients need fresh calls to check access; this is not a subscription or a background credential.

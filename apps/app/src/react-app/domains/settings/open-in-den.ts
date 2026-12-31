@@ -22,37 +22,20 @@ export function denAddUrl(baseUrl: string, kind: LibraryAddKind): string | null 
   return new URL(path, trimmed).toString();
 }
 
-export function denLibraryFocus(target: DenLibraryTarget): string | null {
-  if (target.id.startsWith("org-mcp:")) {
-    const connectionId = target.id.slice("org-mcp:".length);
-    return connectionId ? `connection-${connectionId}` : null;
-  }
-  if (target.pluginId) return `plugin-${target.pluginId}`;
-  if (target.id.startsWith("openwork-connect:")) {
-    const pluginId = target.id.split(":")[1];
-    return pluginId ? `plugin-${pluginId}` : null;
-  }
-  if (target.id.startsWith("openwork-connect://")) {
-    const pluginId = target.id.slice("openwork-connect://".length).split("/")[1];
-    return pluginId ? `plugin-${pluginId}` : null;
-  }
-  if (target.id.startsWith("marketplace:")) {
-    const pluginId = target.id.split(":").at(-1);
-    return pluginId ? `plugin-${pluginId}` : null;
-  }
-  return null;
+function libraryPluginId({ id, pluginId }: DenLibraryTarget) {
+  if (pluginId) return pluginId;
+  if (id.startsWith("openwork-connect://")) return id.slice("openwork-connect://".length).split("/")[1];
+  if (id.startsWith("openwork-connect:")) return id.split(":")[1];
+  if (id.startsWith("marketplace:")) return id.split(":").at(-1);
 }
 
-export function openInDenLibraryUrl(baseUrl: string, target: DenLibraryTarget): string | null {
-  const focus = denLibraryFocus(target);
-  if (!baseUrl.trim() || !focus) return null;
-  return new URL(`/dashboard/library?focus=${encodeURIComponent(focus)}`, baseUrl).toString();
-}
-
-export function shouldShowOpenInDenAction(
-  baseUrl: string,
-  hasCloudSession: boolean,
-  target: DenLibraryTarget,
-): boolean {
-  return hasCloudSession && Boolean(baseUrl.trim()) && denLibraryFocus(target) !== null;
+export function denLibraryDestination(target: DenLibraryTarget) {
+  const connector = target.id.startsWith("org-mcp:");
+  const id = connector ? target.id.slice("org-mcp:".length) : libraryPluginId(target);
+  if (!id || id === "." || id === ".." || /[/\\]/.test(id)) return null;
+  const segment = encodeURIComponent(id);
+  return {
+    admin: `${connector ? "mcp-connections" : "plugins"}/${segment}`,
+    library: `/dashboard/library/${connector ? "connectors" : "plugins"}/${segment}`,
+  };
 }

@@ -33,6 +33,7 @@ export type QueuedMessagesPanelProps = {
   onEdit: (id: string, text: string) => void;
   sending?: boolean;
   sendingId?: string;
+  requestState?: "stopping" | "checking" | "waiting" | "model" | "input" | "paused";
 };
 
 function isImageAttachment(attachment: ComposerAttachment) {
@@ -165,6 +166,7 @@ function QueuedDraftRow(props: {
   onKeyboardMove: (position: number) => void;
   sending?: boolean;
   active?: boolean;
+  requestState?: QueuedMessagesPanelProps["requestState"];
   canReorder: boolean;
   editing: boolean;
   setEditingId: (id: string | null) => void;
@@ -284,7 +286,16 @@ function QueuedDraftRow(props: {
           </button>
         )}
         {props.item.held ? <span role="status" className="block px-0.5 text-xs text-gray-10">{t(props.item.held === "binding_changed" ? "composer.queue_computer_changed" : "composer.queue_not_sent")}</span> : null}
-        {props.active || props.item.steer ? <span role="status" className="block px-0.5 text-xs text-gray-10">{props.active ? "Sending..." : t("composer.queued_send_requested")}</span> : null}
+        {props.active || props.item.steer ? <span role="status" className="block px-0.5 text-xs text-gray-10">
+          {props.requestState === "checking" ? t("composer.queue_checking")
+            : props.requestState === "stopping" ? t("composer.queue_stopping")
+            : props.active ? "Sending..."
+            : props.requestState === "waiting" ? t("composer.queue_waiting")
+            : props.requestState === "model" ? t("composer.queue_model")
+            : props.requestState === "input" ? t("composer.queue_input")
+            : props.requestState === "paused" && actions.onSendNow ? t("composer.queue_retry")
+            : t("composer.queued_send_requested")}
+        </span> : null}
       </div>
       <div className="flex shrink-0 items-center gap-0.5">
         {actions.onSendNow ? <Button
@@ -315,7 +326,7 @@ function QueuedDraftRow(props: {
   );
 }
 
-const QueuedDraftList = memo(function QueuedDraftList({ items, sending, sendingId, onReorder }: Omit<QueuedMessagesPanelProps, keyof QueueActions>) {
+const QueuedDraftList = memo(function QueuedDraftList({ items, sending, sendingId, requestState, onReorder }: Omit<QueuedMessagesPanelProps, keyof QueueActions>) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState({ serial: 0, text: "" });
   const { requested, pending } = useMemo(() => splitQueuedDraftsByPriority(items), [items]);
@@ -339,6 +350,7 @@ const QueuedDraftList = memo(function QueuedDraftList({ items, sending, sendingI
       position={index + 1 + (pinned ? 0 : requestedIds.length)}
       sending={sending}
       active={sendingId === item.id}
+      requestState={requestState}
       canReorder={!pinned && canReorder}
       editing={editingId === item.id}
       setEditingId={setEditingId}
@@ -368,7 +380,7 @@ const QueuedDraftList = memo(function QueuedDraftList({ items, sending, sendingI
   );
 });
 
-export function QueuedMessagesPanel({ items, sending, sendingId, onReorder, onEdit, onRemove, onSendNow, onRestore }: QueuedMessagesPanelProps) {
+export function QueuedMessagesPanel({ items, sending, sendingId, requestState, onReorder, onEdit, onRemove, onSendNow, onRestore }: QueuedMessagesPanelProps) {
   const actionsRef = useRef<QueueActions>({ onEdit, onRemove, onSendNow, onRestore });
   actionsRef.current = { onEdit, onRemove, onSendNow, onRestore };
   const canSendNow = Boolean(onSendNow);
@@ -395,7 +407,7 @@ export function QueuedMessagesPanel({ items, sending, sendingId, onReorder, onEd
       </div>
 
       <QueueActionsContext.Provider value={actions}>
-        <QueuedDraftList items={items} sending={sending} sendingId={sendingId} onReorder={onReorder} />
+        <QueuedDraftList items={items} sending={sending} sendingId={sendingId} requestState={requestState} onReorder={onReorder} />
       </QueueActionsContext.Provider>
     </div>
   );

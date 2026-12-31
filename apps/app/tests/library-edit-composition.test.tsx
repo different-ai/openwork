@@ -161,6 +161,31 @@ test("two plugin components keep independent drafts when an icon and placeholder
   expect(create.mock.calls[0]?.[0].components?.map(item => item.content)).toEqual(["private-text-0", "private-text-1"]);
 });
 
+test("a delayed failure cannot unlock a replacement connector address", async () => {
+  const first = Promise.withResolvers<never>();
+  const next = Promise.withResolvers<never>();
+  const create = mock(async (_input: CreateLibraryItemInput) => {});
+  const check = mock((url: string) => url === "https://first.invalid/mcp" ? first.promise : next.promise);
+  await show(<AddLibraryItemPage dialog kind="mcp" cloud canConfigureMcpConnections
+    checkMcpServer={check} onCreate={create} onClose={() => {}} />);
+  const [name, endpoint] = document.querySelectorAll("input");
+  await enter(name, "docs");
+  await enter(endpoint, "https://first.invalid/mcp");
+  await click(get('[role="radio"]:nth-of-type(3)'));
+  await click(button("Add connector"));
+  await click(button("Change address"));
+  await enter(document.querySelectorAll("input")[1], "https://next.invalid/mcp");
+  await click(button("Add connector"));
+  expect(check).toHaveBeenCalledTimes(2);
+  await act(async () => { first.reject(new Error("offline")); });
+  expect(get("[data-mcp-check-state]").dataset.mcpCheckState).toBe("checking");
+  expect(button("Add anyway").disabled).toBe(true);
+  expect(create).not.toHaveBeenCalled();
+  await act(async () => { next.reject(new Error("offline")); });
+  await click(button("Continue"));
+  expect(create.mock.calls[0]?.[0].instructions).toBe("https://next.invalid/mcp");
+});
+
 test("custom MCP credentials, endpoints and check results remain in the host until native confirmation", async () => {
   const create = mock(async (_input: CreateLibraryItemInput) => {});
   const check = mock(async (_url: string): Promise<never> => { throw new Error("private-check-error"); });
@@ -182,7 +207,7 @@ test("custom MCP credentials, endpoints and check results remain in the host unt
   await enter(name, "private-service");
   await enter(endpoint, "https://private-server.invalid/mcp");
   await click(get('[role="radio"]:nth-of-type(2)'));
-  expect(button("Add MCP").disabled).toBe(true);
+  expect(button("Add connector").disabled).toBe(true);
   const secret = get<HTMLInputElement>("#library-mcp-api-key");
   await enter(secret, "private-credential");
   secret.focus();
@@ -191,7 +216,7 @@ test("custom MCP credentials, endpoints and check results remain in the host unt
   expect(secret.value).toBe("private-credential");
   await apply(change);
   expect(get("#library-mcp-api-key")).toBe(secret);
-  await click(button("Add MCP"));
+  await click(button("Add connector"));
   expect(check).toHaveBeenCalledWith("https://private-server.invalid/mcp");
   expect(create).not.toHaveBeenCalled();
   expect(secret.value).toBe("");

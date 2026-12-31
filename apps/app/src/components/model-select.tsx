@@ -84,7 +84,7 @@ function CloudModelSelect({ open, value, onOpenChange, onChange, disabled, fallb
   } : { state: cloudCatalogState };
   return <Popover open={open} onOpenChange={onOpenChange}>
     <ModelSelectTrigger label={label} ariaLabel={unavailableLabel} disabled={disabled || (!unavailableLabel && !options.length)} />
-    <PopoverContent ref={popup} tabIndex={-1} align="start" initialFocus={() => isMobile ? popup.current : search.current} data-testid="composer-model-picker" className="flex max-h-[min(var(--available-height),36rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl p-0">
+    <PopoverContent ref={popup} tabIndex={-1} align="start" collisionAvoidance={{ fallbackAxisSide: "none" }} initialFocus={() => isMobile ? popup.current : search.current} data-testid="composer-model-picker" className="flex max-h-[min(var(--available-height),36rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl p-0">
       <ModelPickerPanel searchInputRef={search} options={unavailableLabel ? [] : options} current={value} behaviorValue={behaviorValue}
         persistent={persistent} onPersistentChange={onPersistentChange}
         autoVisible={false} catalogState={catalogState} onSelect={option => {
@@ -148,7 +148,7 @@ function WorkspaceModelSelect({ open, value, hideValue = false, onOpenChange, on
     setFocusAlternative(false); onOpenChange(next);
   }}>
     <ModelSelectTrigger label={unavailableLabel ?? label} ariaLabel={unavailableLabel} fast={!unavailableLabel && !persistent && fastOn} disabled={disabled} />
-    <PopoverContent ref={popupRef} tabIndex={-1} align="start" initialFocus={() => isMobile || focusAlternative ? popupRef.current : searchInputRef.current} data-testid="composer-model-picker" className="flex max-h-[min(var(--available-height),36rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl p-0">
+    <PopoverContent ref={popupRef} tabIndex={-1} align="start" collisionAvoidance={{ fallbackAxisSide: "none" }} initialFocus={() => isMobile || focusAlternative ? popupRef.current : searchInputRef.current} data-testid="composer-model-picker" className="flex max-h-[min(var(--available-height),36rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl p-0">
       <ModelPickerPanel searchInputRef={searchInputRef} options={options} current={value} behaviorValue={behaviorValue} fallbackBehaviorOptions={behaviorOptions}
         persistent={persistent} onPersistentChange={onPersistentChange}
         onSelect={select} onBehaviorChange={onBehaviorChange} focusAlternative={focusAlternative} catalogState={catalogState} retainedSelection={retainedSelection}

@@ -64,6 +64,7 @@ export const denSessionSchema = z.object({
   activationChecklist: z.boolean().default(true),
   sideChats: z.boolean().default(false),
   conversationMentions: z.boolean().default(false),
+  driveFolder: z.string().uuid().optional(),
   officeVisualReview: z.boolean().catch(false),
   calmChat: z.boolean().default(false),
   model: z.string().nullable().default(null),

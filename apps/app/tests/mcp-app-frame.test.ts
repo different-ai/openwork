@@ -1,7 +1,6 @@
 import { afterAll, describe, expect, jest, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { act, createElement } from "react"
-import { createRoot } from "react-dom/client"
 import { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js"
@@ -26,6 +25,7 @@ import { markCloudCredentialRefreshed } from "../src/react-app/domains/connectio
 
 // happy-dom 21 loads no iframe page by default, so frames would have no window to talk to.
 GlobalRegistrator.register({ url: "https://web.example/", settings: { enableIframePageLoading: true } })
+const { createRoot } = await import("react-dom/client")
 const originalObserver = globalThis.IntersectionObserver
 class VisibleFrameObserver {
   constructor(private readonly report: (entries: Pick<IntersectionObserverEntry, "target" | "isIntersecting">[]) => void) {}
@@ -316,7 +316,7 @@ describe("MCP App connection diagnostics", () => {
       }))
       expect(host.container.querySelector("p")?.textContent).toContain("Original failure reason")
       expect(host.container.querySelector("summary")?.textContent).toContain("MCP_APP_RESOURCE_RESOLUTION_FAILED")
-      expect(host.container.querySelector("button")?.textContent).toBe("Retry")
+      expect(host.container.querySelector("button")?.textContent).toBe("Retry view")
     } finally { await host.dispose() }
   })
 })
@@ -668,7 +668,7 @@ describe("MCP App retry ownership", () => {
       await host.notify(0, "ui/notifications/sandbox-diagnostic")
       expect(host.container.querySelector("iframe")).toBeNull()
       const retry = host.container.querySelector<HTMLButtonElement>("button")
-      expect(retry?.textContent).toBe("Retry")
+      expect(retry?.textContent).toBe("Retry view")
       expect(retry?.getAttribute("data-slot")).toBe("button")
       await act(async () => retry?.click())
       expect(host.frame(0)).not.toBe(original)
@@ -690,7 +690,7 @@ describe("MCP App retry ownership", () => {
       await host.notify(0, "ui/notifications/sandbox-diagnostic")
       const diagnostic = host.container.querySelector('[role="status"]')
       const retry = host.container.querySelector<HTMLButtonElement>("button")
-      expect(retry?.textContent).toBe("Retry")
+      expect(retry?.textContent).toBe("Retry view")
       await act(async () => retry?.click())
       await host.renderView()
       expect(retryOwner).toHaveBeenCalledTimes(1)
@@ -754,7 +754,7 @@ describe("MCP App retry ownership", () => {
       expect(shell(0).querySelector("iframe")).toBeNull()
       expect(resolutions).toEqual([1, 1])
       expect(calls).toHaveLength(2)
-      const retry = Array.from(shell(0).querySelectorAll("button")).find(button => button.textContent === "Retry")
+      const retry = Array.from(shell(0).querySelectorAll("button")).find(button => button.textContent === "Retry view")
       if (!retry) throw new Error("Missing child Retry")
       await act(async () => retry.click())
       expect(resolutions).toEqual([2, 1])
@@ -2231,7 +2231,7 @@ describe("MCP App resolution", () => {
       expect(host.container.textContent).toContain("MCP_APP_RESOURCE_RESOLUTION_FAILED")
       expect(host.container.textContent).toContain(code)
       expect(host.container.querySelector("iframe")).toBeNull()
-      const retry = Array.from(host.container.querySelectorAll("button")).find(button => button.textContent === "Retry")
+      const retry = Array.from(host.container.querySelectorAll("button")).find(button => button.textContent === "Retry view")
       if (!retry) throw new Error("Missing resolution Retry")
       await act(async () => retry.click())
       expect(host.resolveSpy).toHaveBeenCalledTimes(2)
@@ -2366,7 +2366,7 @@ describe("MCP App resolution", () => {
       if (cause instanceof OpenworkServerError) expect(status?.textContent).toContain(`Cause code: ${cause.code}`)
       expect(host.resolveSpy).toHaveBeenCalledTimes(1)
       expect(host.container.querySelector("iframe")).toBeNull()
-      const retry = Array.from(host.container.querySelectorAll("button")).find(button => button.textContent === "Retry")
+      const retry = Array.from(host.container.querySelectorAll("button")).find(button => button.textContent === "Retry view")
       if (!retry) throw new Error("Missing resolution Retry")
       await act(async () => retry.click())
       expect(host.resolveSpy).toHaveBeenCalledTimes(2)

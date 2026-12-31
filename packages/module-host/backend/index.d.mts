@@ -58,7 +58,13 @@ export interface Backend {
   /** The adapter unwraps the matching response. The installer validates its schema. */
   invoke(call: Call, options?: Options): Promise<unknown>
 }
+export type WorkspaceView = {
+  id: string; installationRevision: number; collection: string; write: boolean
+  permissions: ("read" | "create" | "update")[]
+  rows: import("../server.mjs").WorkspaceRow[]
+}
 export type ProviderTransport = Backend & {
+  invokeWorkspace(call: Call, workspace: WorkspaceView, options?: Options): Promise<{ result: unknown; mutation?: unknown }>
   channel(call: { operation: { op: "next" | "open" | "send" | "close" }; [key: string]: unknown }, options?: Options): Promise<unknown>
   machine(call: { operation: { op: "execute" | "file" }; [key: string]: unknown }, options?: Options): Promise<unknown>
 }
@@ -83,7 +89,7 @@ export function createProvider(options: {
   channels?: Record<string, ChannelHandler>
   machines?: Record<string, MachineHandler>
   functions?: Record<string, (input: Record<string, Value>, context: {
-    actor: Actor; signal: AbortSignal; requestId: string
+    actor: Actor; signal: AbortSignal; requestId: string; workspace: import("../server.mjs").WorkspaceBinding
   }) => Awaitable<Value>>
 }): { fetch(request: Request): Promise<Response>; close(): void }
 type Fetch = (request: Request) => Promise<Response>

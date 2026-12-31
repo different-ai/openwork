@@ -72,6 +72,7 @@ import {
   resolveMcpAppResource,
   resolveSameServerMcpAppResource,
   releaseMcpAppLaunch,
+  serveMcpView,
   type McpAppLaunchContext,
 } from "./mcp-app-host.js";
 import { CONNECT_MCP_SERVER_NAME_PREFIX } from "./connect-mcp-server-catalog.js";
@@ -203,6 +204,8 @@ import { startThreadApprovalReplayer, type ThreadApprovalReplayer } from "./thre
 import { CloudProviderSync, parseCloudProviderDenSession } from "./cloud-provider-sync.js";
 import { shareDeviceProvider } from "./device-provider-share.js";
 import { changeProviderAccount } from "./provider-account.js";
+import { personalProviderTestInput } from "@openwork/types/personal-provider-test";
+import { testPersonalProvider } from "./personal-provider-test.js";
 import { assertProviderKeyAccepted } from "./provider-key-check.js";
 import { readLocalProviderApiKeys, removeSkippedLocalKey } from "./opencode-v2-local-auth.js";
 import { createEngineV2Preview, shouldSyncLiveProviderOwnerTransition, type EngineV2Preview } from "./engine-v2-preview.js";
@@ -914,6 +917,8 @@ export async function startServer(
     port: config.port,
     fetch: async (request: Request) => {
       const url = new URL(request.url);
+      const view = serveMcpView(config, request, url);
+      if (view) return view;
       const startedAt = Date.now();
       let authMode: AuthMode = "none";
       let proxyService: "opencode" | undefined;
@@ -1505,6 +1510,7 @@ async function forwardOpencodeV2Request(input: {
 
   const headers = new Headers(input.request.headers);
   headers.delete(AUTOMATION_ENGINE_HEADER);
+  headers.delete("x-openwork-save-refused-key");
   headers.delete("authorization");
   headers.delete("x-openwork-host-token");
   headers.delete("x-openwork-client-id");
@@ -1545,6 +1551,7 @@ async function forwardOpencodeV2Request(input: {
   const checkKey = async (provider: string) => {
     const body: unknown = await input.request.clone().json().catch(() => null);
     await assertProviderKeyAccepted({
+      saveRefusedKey: input.request.headers.get("x-openwork-save-refused-key") === "yes",
       provider, key: isRecord(body) ? body.key : undefined,
       readBaseUrl: async () => {
         const result = await readNative(`/api/provider/${encodeURIComponent(provider)}`);
@@ -2087,6 +2094,7 @@ export async function proxyOpencodeRequest(input: Parameters<typeof forwardOpenc
     ensureWritable(input.config);
     const { workspace } = input;
     await assertProviderKeyAccepted({
+      saveRefusedKey: input.request.headers.get("x-openwork-save-refused-key") === "yes",
       provider: savingKey, key: input.requestBody.key,
       readBaseUrl: async () => {
         const client = createWorkspaceOpencodeClient(input.config, workspace);
@@ -2581,7 +2589,7 @@ function withCors(response: Response, request: Request, config: ServerConfig) {
   headers.set("Access-Control-Allow-Origin", allowOrigin);
   headers.set(
     "Access-Control-Allow-Headers",
-    "Authorization, Content-Type, X-OpenWork-Host-Token, X-OpenWork-Client-Id, X-OpenCode-Directory, X-Opencode-Directory, x-opencode-directory",
+    "Authorization, Content-Type, X-OpenWork-Host-Token, X-OpenWork-Client-Id, X-OpenWork-Save-Refused-Key, X-OpenCode-Directory, X-Opencode-Directory, x-opencode-directory",
   );
   headers.set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
   const exposed = headers.get("Access-Control-Expose-Headers");
@@ -3730,6 +3738,24 @@ function createRoutes(
       throw new ApiError(400, "invalid_payload", "Only the active orgId and optional credentialSetId are accepted");
     }
     return jsonResponse(await cloudProviderSync.startProviderOAuth(ctx.params.id, body.orgId, body.credentialSetId));
+  });
+
+  addRoute(routes, "POST", "/device-providers/test", "host-token", async (ctx) => {
+    ensureWritable(config);
+    const host = new URL(ctx.request.url);
+    const origin = ctx.request.headers.get("origin");
+    if (!["localhost", "127.0.0.1", "[::1]"].includes(host.hostname) ||
+      (origin && origin !== host.origin && !config.corsOrigins.includes("*") && !config.corsOrigins.includes(origin))) {
+      throw new ApiError(403, "invalid_origin", "Test this provider from the desktop app.");
+    }
+    const parsed = personalProviderTestInput.safeParse(await readJsonBody(ctx.request));
+    if (!parsed.success || /^(?:ipr_|lpr_|openwork(?:-|$)|claude-agent$)/i.test(parsed.data.provider)) {
+      throw new ApiError(400, "invalid_payload", "Choose a personal provider and model.");
+    }
+    await managedDesktopPolicy(config).assert("model", { providerID: parsed.data.provider });
+    return jsonResponse(await testPersonalProvider(parsed.data, ctx.request.signal, {
+      readKey: async id => (await readLocalProviderApiKeys()).get(id) ?? null,
+    }));
   });
 
   addRoute(routes, "POST", "/cloud-provider-sync/device-providers/:id/share", "host-token", async (ctx) => {

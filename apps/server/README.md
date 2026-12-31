@@ -47,6 +47,11 @@ Set `OPENWORK_OPENCODE_BIN` to use your own OpenCode install instead of the
 managed download; `/health` reports both the pinned `opencodeVersion` and the
 `opencodeInstalledVersion` actually running.
 
+If a V1 engine is still running with no output after the default minute,
+OpenWork stops it and retries once in the same workspace. Both attempts
+share a 90-second window. An explicit caller deadline or a longer configured
+wait disables this retry.
+
 For slow cold starts, set `OPENWORK_ENGINE_SPAWN_TIMEOUT_MS=120000` in the
 server or desktop process environment before launch. This allows two minutes
 per managed engine start, not per request. Use decimal whole milliseconds.

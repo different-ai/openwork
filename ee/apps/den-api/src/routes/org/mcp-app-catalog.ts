@@ -71,6 +71,7 @@ const deployFailures = {
   409: jsonResponse("A Plugin already has this name, or the artifact changed since it was read.", deployError),
   413: jsonResponse("The artifact is too large.", deployError),
   422: jsonResponse("The source did not compile.", deployError),
+  503: jsonResponse("Drive could not read or save the artifact.", deployError),
 }
 
 const noNewTools: ResolveMcpAppTools = async (tools) => {
@@ -107,6 +108,7 @@ function describePublicSharing(write: boolean) {
       401: jsonResponse("The caller must be signed in.", unauthorizedSchema),
       403: jsonResponse("The caller must manage this artifact.", forbiddenSchema),
       404: jsonResponse("The artifact is unavailable.", notFoundSchema),
+      503: jsonResponse("Drive could not read or save the artifact.", publicSharingError),
       ...(write ? {
         409: jsonResponse("The artifact has changed, uses tools, or saves data.", publicSharingError),
         422: jsonResponse("The revision failed its integrity check.", publicSharingError),
@@ -154,6 +156,7 @@ export function registerOrgMcpAppCatalogRoutes<T extends { Variables: OrgRouteVa
         401: jsonResponse("The caller must be signed in.", unauthorizedSchema),
         403: jsonResponse("The caller must be an organization member.", forbiddenSchema),
         404: jsonResponse("The artifact or feature is unavailable.", notFoundSchema),
+        503: jsonResponse("Drive could not read the artifact.", publicSharingError),
       },
     }),
     orgMemberRoute(),

@@ -34,7 +34,24 @@ export async function buildPublicCli(cliRoot: string) {
         bindings.push({ name, root });
       }
     }
-    return buildCliTarGz(cliRoot, [{ name: "node-pty", root: wrapper }, ...bindings]);
+    const repo = join(cliRoot, "../..");
+    const binary = join(repo, "ee/apps/landing/node_modules/.bin/esbuild");
+    const bundle = (entry: string) => execFileSync(binary, [
+      join(repo, entry), "--bundle", "--platform=node", "--format=esm", "--conditions=development",
+      "--external:bun:sqlite", "--external:drizzle-orm/bun-sqlite", "--external:microsandbox",
+    ], { maxBuffer: 12 * 1024 * 1024 });
+    const version = JSON.parse(readFileSync(join(repo, "packages/sandbox-microsandbox/package.json"), "utf8")).dependencies.microsandbox;
+    const runtime = ["microsandbox", "@microsandbox/types", ...["darwin-arm64", "linux-arm64-gnu", "linux-x64-gnu", "win32-x64-msvc"]
+      .map(platform => `@superradcompany/microsandbox-${platform}`)].map(name => {
+      const integrity = packages[`${name}@${version}`]?.resolution?.integrity;
+      if (!integrity?.startsWith("sha512-")) throw new Error(`Missing locked sandbox dependency: ${name}`);
+      return { name, version, integrity };
+    });
+    return buildCliTarGz(cliRoot, [{ name: "node-pty", root: wrapper }, ...bindings], [
+      { rel: "target-host.mjs", mode: 0o644, content: bundle("apps/server/src/computers/target-host.ts") },
+      { rel: "sandbox-adapter.mjs", mode: 0o644, content: bundle("packages/sandbox-microsandbox/src/index.ts") },
+      { rel: "sandbox-runtime.json", mode: 0o644, content: Buffer.from(JSON.stringify(runtime)) },
+    ]);
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }

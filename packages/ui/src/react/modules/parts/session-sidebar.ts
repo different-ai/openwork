@@ -8,6 +8,7 @@ export type Parts = {
   "sidebar.navigation.automations": { label: string; Icon: Glyph; selected: boolean; standalone: boolean; needsAttention: boolean; invoke: () => void }
   /** @preserve */
   "sidebar.navigation.automations.attention": { notice: boolean }
+  "sidebar.navigation.drive": { label: string; Icon: Glyph; selected: boolean; standalone: boolean; invoke: () => void }
   "sidebar.navigation.library": { label: string; Icon: Glyph; selected: boolean; standalone: boolean; invoke: () => void }
   /** @preserve */
   "sidebar.pinned.list": { count: number }

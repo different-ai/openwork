@@ -1,3 +1,7 @@
+import { chatProjects, chatId, projectContext } from "./projects.mjs"
+import { WEB_HISTORY_REQUEST_BYTES, webHistoryRequestSchema } from "@openwork/types/den/web-history"
+import { transferHistory } from "./history.mjs"
+import { admitsOwner } from "./fleet/admission.mjs"
 import { cloudChatInterruptRequestSchema } from "@openwork/types/den/remote-sessions"
 import { createQueueAlarm } from "./queue-alarm.mjs"
 import { createQueueEvents, drainQueuedTurns, inboxEvent, inboxItem, reconcileQueuedTurns } from "./turn-queue.mjs"
@@ -7,6 +11,7 @@ import { DurableChat, isChatOwner } from "./durable-chat.mjs"
 import { delegatedRoute, delegationPermissions, interruptDelegation, permissionPath, rootPermissionResponse } from "./delegation-routes.mjs"
 import { nativeModel } from "./model.mjs"
 import { persistentVariant, publicVariants, supportedVariant } from "./persistent.mjs"
+import { sideChatRequest } from "./side-chats.mjs"
 import { nativeRouteFor } from "./native-routes.mjs"
 import { publicEventStream } from "./event-stream.mjs"
 import { readSharedFile, sharedFileTarget } from "./shared-file.mjs"
@@ -39,7 +44,7 @@ async function authorizedOwner(request, env) {
   const owner = request.headers.get("x-openwork-chat-owner")
   if (!value?.startsWith("Bearer ") || !isChatOwner(owner)) return null
   const digest = env.OPENWORK_CHAT_CELL_DIGEST
-  if (digest && (token || !/^[0-9a-f]{64}$/.test(digest) || !env.OPENWORK_CHAT_ORG_ID || owner.split(":")[0] !== env.OPENWORK_CHAT_ORG_ID)) return null
+  if (digest && (token || !/^[0-9a-f]{64}$/.test(digest) || !env.OPENWORK_CHAT_ORG_ID || !await admitsOwner(owner, env.OPENWORK_CHAT_ORG_ID, env.OPENWORK_CHAT_MEMBER_HASHES))) return null
   if (!digest && !token) return null
   const received = await crypto.subtle.digest("SHA-256", encoder.encode(value.slice(7)))
   const expected = digest ? Uint8Array.from(digest.match(/../g), byte => parseInt(byte, 16))
@@ -99,9 +104,15 @@ function routeFor(path, method) {
 }
 
 function requestRoute(request, path, method) {
+  if (path === "/internal/history" && method === "POST") {
+    return request.headers.has("x-openwork-chat-surface") ? null : { kind: "history" }
+  }
   const route = routeFor(path, method)
   if (request.headers.get("x-openwork-chat-surface") !== memberSurface) return route
   if (route) return memberKinds.has(route.kind) ? route : null
+  if (path === "/api/chat-projects" && (method === "GET" || method === "POST")) {
+    return { kind: "projects", query: method === "GET" ? ["instructions", "revision"] : [] }
+  }
   return nativeRouteFor(path, method)
 }
 
@@ -269,11 +280,14 @@ function publicModel(model) {
   }
 }
 
+const privateMetadata = new Set([
+  "openworkPromptContext", "openworkServerContext", "openworkHistoryFileNames", "openworkHistorySummary", "openworkHistoryDiagnostics",
+])
+
 async function publicNativeResponse(response, view, routes) {
   if (!response.body || !/^application\/json\b/i.test(response.headers.get("content-type") ?? "")) return response
   // Native views can nest metadata, e.g. the inbox embeds the prompt payload.
-  const payload = JSON.parse(await response.text(), (key, value) =>
-    key === "openworkPromptContext" || key === "openworkServerContext" ? undefined : value)
+  const payload = JSON.parse(await response.text(), (key, value) => privateMetadata.has(key) ? undefined : value)
   if (response.ok && view) {
     const items = Array.isArray(payload?.data) ? payload.data : [payload?.data]
     for (const item of items) {
@@ -430,7 +444,7 @@ export class ChatCell {
     return publicNativeResponse(await cell.host.fetch(nativeRequest(`${path}/model`, "POST", "", { model })), cell.catalog !== undefined ? "session" : undefined)
   }
 
-  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext, modelId, modelVariant, delivery, showReasoning }, attachments) {
+  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext, modelId, modelVariant, delivery, showReasoning }, attachments, headers) {
     const { bindings, catalog, conversations, host, runs } = cell
     const path = `/api/session/${sessionId}`
     const session = await nativeData(host, path, "record", true)
@@ -502,7 +516,7 @@ export class ChatCell {
     }
     const payload = {
       text, agent: agent ?? (busy ? session.agent ?? "build" : undefined), model, persistentPin,
-      context: [promptContext, documentText].filter(Boolean).join("\n\n"),
+      context: [projectContext(this.ctx.storage, cell.owner, session, headers), promptContext, documentText].filter(Boolean).join("\n\n"),
       inline: attachments.inline, manifest: attachments.manifest, showReasoning,
       visibleFiles: attachments.inline?.map(({ name }, index) => ({ name, mime: files[index].mime })) ?? [],
       originalBytes: attachments.originals?.reduce((sum, file) => sum + file.data.length, 0),
@@ -716,6 +730,23 @@ export class ChatCell {
   async #member(cell, route, request, url) {
     const { host, bindings, catalog, conversations } = cell
     const { kind, sessionId } = route
+    if (kind === "projects") {
+      const projects = chatProjects(this.ctx.storage, cell.owner)
+      if (request.method === "GET") {
+        const id = url.searchParams.get("instructions")
+        if (id !== null) return Response.json(projects.instructions(id))
+        if (url.searchParams.has("revision")) return Response.json({ revision: projects.revision() })
+        return Response.json(projects.read())
+      }
+      const change = await jsonBody(request, ["action", "id", "ids", "sessionId", "label", "destination", "content", "baseUpdatedAt"], 512 * 1024)
+      if (change.action !== "assign") return Response.json(projects.update(change))
+      if (!chatId(change.sessionId)) throw invalidBody()
+      return this.#chat.serialize(change.sessionId, async () => {
+        const target = await nativeData(host, `/api/session/${change.sessionId}`, "record", true)
+        if (target?.id !== change.sessionId || target.parentID != null) return notFound()
+        return Response.json(projects.update(change))
+      })
+    }
     if (kind === "event") return this.#events(cell, request)
     if (kind === "permissionList") return publicNativeResponse(await rootPermissionResponse(cell, nativeData))
     if (kind === "empty") return Response.json({ data: [] }, { headers: { "cache-control": "no-store" } })
@@ -738,6 +769,25 @@ export class ChatCell {
       const session = await nativeData(host, `/api/session/${sessionId}`, "record", true)
       if (session?.id !== sessionId || session.parentID != null) return notFound()
       const body = route.fields ? await jsonBody(request, route.fields) : undefined
+      if (kind === "sideCreate" || kind === "sideOwnership") {
+        const response = await sideChatRequest({
+          kind, session, body, invalidBody,
+          read: id => nativeData(host, `/api/session/${id}`, "record", true),
+          create: async fields => {
+            const model = selectedModel(undefined, this.env, catalog, true)
+            await this.#chat.ensureModels(cell)
+            const result = await host.fetch(nativeRequest("/api/session", "POST", "", { ...fields, model }))
+            if (result.ok) {
+              const { data } = await result.clone().json()
+              if (data?.id !== fields.id || data.parentID != null || data.fork) return unavailable()
+              await conversations.ensure(data.id)
+            }
+            return result
+          },
+          update: metadata => host.fetch(nativeRequest(`/api/session/${sessionId}`, "PATCH", "", { metadata })),
+        })
+        return publicNativeResponse(response, "session")
+      }
       if (kind === "update") {
         const { title, archived } = body
         if ((title === undefined && archived === undefined) ||
@@ -759,6 +809,7 @@ export class ChatCell {
         const response = await forward()
         if (!response.ok) return publicNativeResponse(response)
         await response.body?.cancel()
+        chatProjects(this.ctx.storage, cell.owner).update({ action: "assign", sessionId, id: null })
         await conversations.retire(sessionId)
         await cell.runs.remove(sessionId)
         await bindings.remove(sessionId)
@@ -805,11 +856,17 @@ export class ChatCell {
       if (!cell) return unauthorized()
       const { host, bindings, catalog, conversations, runs } = cell
       const { kind, sessionId, view } = route
+      if (kind === "history") {
+        const body = await jsonBody(request, ["mode", "sessionId", "digest", "chat"], WEB_HISTORY_REQUEST_BYTES)
+        const parsed = webHistoryRequestSchema.safeParse(body)
+        if (!parsed.success) throw invalidBody()
+        return await this.#chat.serialize(parsed.data.sessionId, () => transferHistory(cell, this.ctx.storage, parsed.data))
+      }
       const member = request.headers.get("x-openwork-chat-surface") === memberSurface
       const access = await delegatedRoute(cell, nativeData, url, method, member, memberKinds.has(kind))
       if (!access) return notFound()
       if (access.permission && method === "GET") return publicNativeResponse(await rootPermissionResponse(cell, nativeData, access.sessionId))
-      if (cell.catalogError && (kind === "create" || kind === "prompt" || kind === "model")) {
+      if (cell.catalogError && (kind === "sideCreate" || kind === "create" || kind === "prompt" || kind === "model")) {
         const { status, code, message, retryable } = cell.catalogError
         return error(status, code, message, retryable)
       }
@@ -879,7 +936,7 @@ export class ChatCell {
           (body.agent !== undefined && body.agent !== "build" && body.agent !== "plan") ||
           (body.id === undefined && (body.files !== undefined || body.agent !== undefined))) throw invalidBody()
         const attachments = prepareNativeFiles(body.files, body.imagePreviews)
-        return await this.#chat.serialize(sessionId, () => this.#prompt(cell, sessionId, body, attachments))
+        return await this.#chat.serialize(sessionId, () => this.#prompt(cell, sessionId, body, attachments, request.headers))
       }
 
       let body

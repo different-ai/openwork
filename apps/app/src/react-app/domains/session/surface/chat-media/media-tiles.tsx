@@ -9,7 +9,7 @@ import { MediaViewer } from "@/components/ui/media-viewer";
 
 import type { LoadedMedia } from "./media-source";
 
-export type MediaTile = { key: string; missingFileKey?: string; name: string; kind: "image" | "video"; load: (signal: AbortSignal) => Promise<LoadedMedia> };
+export type MediaTile = { key: string; missingFileKey?: string; name: string; kind: "image" | "video"; load: (signal: AbortSignal, element?: Element) => Promise<LoadedMedia> };
 
 type MediaTilesProps = { items: MediaTile[]; onOpen?: () => void };
 type MediaPreview =
@@ -57,6 +57,7 @@ function createMediaQueue() {
   let published: ReadonlyMap<string, MediaPreview> = new Map();
   let pending = 0;
   let eligible: MediaTile[] = [];
+  let grid: Element | undefined;
 
   function publish() {
     const previews = new Map<string, MediaPreview>();
@@ -86,7 +87,7 @@ function createMediaQueue() {
       active++;
       const { signal } = request.controller;
       void Promise.resolve()
-        .then(() => signal.aborted ? undefined : item.load(signal))
+        .then(() => signal.aborted ? undefined : item.load(signal, grid))
         .then((source) => {
           if (!source) return;
           if (signal.aborted) {
@@ -133,7 +134,8 @@ function createMediaQueue() {
         if (!listeners.size) dispose();
       };
     },
-    update(items: MediaTile[], limit: number) {
+    update(items: MediaTile[], limit: number, element: Element) {
+      grid = element;
       eligible = items.slice(0, limit);
       const keys = new Set(items.map((item) => item.key));
       let changed = published.size > 0 && requests.size === 0;
@@ -170,7 +172,7 @@ function MediaTileRow({ items, onOpen }: MediaTilesProps) {
   const previews = useSyncExternalStore(queue.subscribe, queue.previews);
   const limit = near ? expanded ? items.length : INITIAL_TILES : 0;
   const watchViewport = useCallback((root: HTMLDivElement | null) => root ? enhanceNearViewport([root], () => setNear(true)) : undefined, []);
-  const syncQueue = useCallback((grid: HTMLDivElement | null) => { if (grid) queue.update(items, limit); }, [items, limit, queue]);
+  const syncQueue = useCallback((grid: HTMLDivElement | null) => { if (grid) queue.update(items, limit, grid); }, [items, limit, queue]);
 
   const tiles = items.flatMap((item, index) => {
     const preview = previews.get(item.key);
@@ -181,7 +183,7 @@ function MediaTileRow({ items, onOpen }: MediaTilesProps) {
     return (expanded || index < INITIAL_TILES) && status !== "ready" && status !== "failed" && !(item.missingFileKey && missing.has(item.missingFileKey));
   };
   const viewerItems = tiles.flatMap(({ item, preview }) => preview.status === "ready"
-    ? [{ key: item.key, name: item.name, url: preview.source.url, kind: item.kind }]
+    ? [{ key: item.key, name: item.name, url: preview.source.url, loadOriginal: preview.source.loadOriginal, kind: item.kind }]
     : []);
   const viewerIndex = viewerItems.findIndex((item) => item.key === selectedKey);
   if (selectedKey !== null && viewerIndex === -1) setSelectedKey(null);

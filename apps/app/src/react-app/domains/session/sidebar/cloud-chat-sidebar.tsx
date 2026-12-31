@@ -9,6 +9,7 @@ import { PublicPart } from "@/react-app/kernel/modules/public-part"
 import { usePlatform } from "@/react-app/kernel/platform"
 import { CloudChats } from "./cloud-chats"
 import { SidebarActions, SidebarBrand, SidebarNewSession, SidebarTitlebar } from "../../../shell/sidebar-chrome"
+import { MyDriveDestination } from "./my-drive-destination"
 import { SidebarDestination } from "./sidebar-destination"
 
 type Props = {
@@ -35,6 +36,7 @@ export function CloudChatSidebar({ threadKey, onOpen, onNew, signOut, searchOpen
     <SidebarHeader className="mb-0 mt-2">
       <SidebarMenu>
         <SidebarNewSession onCreate={onNew} />
+        <MyDriveDestination standalone />
         {automations && <PublicPart path="sidebar.navigation.automations" value={{
           selected: false, standalone: true, Icon: Clock3, label: "Automations", needsAttention: false, invoke: () => destination("automations"),
         }}>

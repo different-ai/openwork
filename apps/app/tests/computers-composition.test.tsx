@@ -1,5 +1,6 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, type ReactNode } from "react"
 import type { Root } from "react-dom/client"
 import { compose, createPartHost, partDefinitions, PublicParts, type UI } from "@openwork/ui/modules"
@@ -10,7 +11,7 @@ import { inspectPresentation } from "../src/react-app/kernel/modules/presentatio
 const ownsDom = !GlobalRegistrator.isRegistered && typeof document === "undefined"
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" })
 const { createRoot } = await import("react-dom/client")
-const { createOpenworkServerClient } = await import("../src/app/lib/openwork-server")
+const { createOpenworkServerClient, OpenworkServerError } = await import("../src/app/lib/openwork-server")
 const { TooltipProvider } = await import("../src/components/ui/tooltip")
 const { ComputerPicker } = await import("../src/react-app/domains/session/surface/composer/computer-picker")
 const { ComputerSetupDialog } = await import("../src/react-app/domains/session/surface/composer/computer-setup-dialog")
@@ -49,13 +50,20 @@ function review(computers: UI["computers"]) {
   expect(report.features[0]?.error).toBeUndefined()
   const host = createPartHost(parts)
   const environment = { host }
+  const queries = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
   const draw = (children: ReactNode) => act(async () => root.render(
-    <PublicParts environment={environment} plan={parts}>
-      <TooltipProvider>{children}</TooltipProvider>
-    </PublicParts>,
+    <QueryClientProvider client={queries}>
+      <PublicParts environment={environment} plan={parts}>
+        <TooltipProvider>{children}</TooltipProvider>
+      </PublicParts>
+    </QueryClientProvider>,
   ))
+  const settle = () => act(async () => {
+    while (queries.isFetching()) await Bun.sleep(1)
+    await Bun.sleep(0)
+  })
   const restore = () => act(async () => host.commit(new Map()))
-  return { host, draw, restore, inspect: () => inspectPresentation(report.tree, host) }
+  return { host, draw, settle, restore, inspect: () => inspectPresentation(report.tree, host) }
 }
 
 function query<T extends HTMLElement = HTMLElement>(selector: string) {
@@ -203,6 +211,18 @@ test("the native sandbox state remains visible during preparation, attention and
   expect(permissions).toHaveBeenCalledTimes(1)
 })
 
+test.each([
+  { name: "is hidden when the workspace has no cloud computer", status: 404, shown: 0 },
+  { name: "stays reachable when an existing cloud computer is failing", status: 503, shown: 1 },
+])("the cloud computer button $name", async ({ status, shown }) => {
+  const client = createOpenworkServerClient({ baseUrl: "https://example.test", token: "private-token" })
+  spyOn(client, "cloudComputerStatus").mockRejectedValue(new OpenworkServerError(status, "computer_unavailable", "Unavailable"))
+  const { draw, settle } = review({})
+  await draw(<CloudComputerControl client={client} />)
+  await settle()
+  expect(document.querySelectorAll('[data-testid="session-cloud-computer"]')).toHaveLength(shown)
+})
+
 test("cloud additions cannot send keys, remote text or Stop, and frame content remains private", async () => {
   const client = createOpenworkServerClient({ baseUrl: "https://example.test", token: "private-token" })
   spyOn(client, "cloudComputerStatus").mockResolvedValue({ ready: true, paused: true, busy: false, sessionId: "private-session" })
@@ -211,7 +231,7 @@ test("cloud additions cannot send keys, remote text or Stop, and frame content r
   })
   const interact = spyOn(client, "cloudComputerInteract").mockResolvedValue(undefined)
   const observed: object[] = []
-  const { draw, restore, inspect } = review({ cloud: {
+  const { draw, settle, restore, inspect } = review({ cloud: {
     open: { icon: () => <span data-testid="remote-symbol" /> },
     heading: { label: "Team desktop" },
     viewport: { after: [{ id: "keyboard", render: props => { observed.push(props); return <button>Keyboard guide</button> } }] },
@@ -219,6 +239,7 @@ test("cloud additions cannot send keys, remote text or Stop, and frame content r
     stop: { before: [{ id: "policy", render: props => { observed.push(props); return <button>Stop policy</button> } }] },
   } })
   await draw(<CloudComputerControl client={client} />)
+  await settle()
   expect(query('[data-testid="remote-symbol"]').isConnected).toBe(true)
   await click(query('[data-testid="session-cloud-computer"]'))
   expect(query('[role="dialog"]').textContent).toContain("Team desktop")

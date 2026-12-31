@@ -292,6 +292,7 @@ export function renderOpencodeV2Config(input: {
     };
   }
   const keyedProviders = enabledProviders.filter(provider => !provider.native && !provider.engineKey && provider.apiKey !== UNSET_API_KEY).map(provider => provider.id);
+  const groq = Boolean(input.desktopSession) || enabledProviders.some(provider => provider.id === "groq");
   const gatewayProviders = Object.fromEntries(enabledProviders.flatMap((provider) => {
     const base = gatewayBase(provider.id, provider.baseUrl);
     return base ? [[provider.id, base.href]] : [];
@@ -308,9 +309,9 @@ export function renderOpencodeV2Config(input: {
       options: { desktopSession: input.desktopSession },
     }] : []),
     ...(input.contextTools && input.contextPluginDirectory ? [{ package: pathToFileURL(input.contextPluginDirectory).href, options: input.contextTools }] : []),
-    ...((Object.keys(gatewayProviders).length || input.desktopSession) && input.gatewayQuotaPluginDirectory ? [{
+    ...((Object.keys(gatewayProviders).length || groq) && input.gatewayQuotaPluginDirectory ? [{
       package: pathToFileURL(input.gatewayQuotaPluginDirectory).href,
-      options: { providers: gatewayProviders, ...(input.desktopSession ? { liveProviders: true } : {}) },
+      options: { providers: gatewayProviders, ...(groq ? { groq: true } : {}), ...(input.desktopSession ? { liveProviders: true } : {}) },
     }] : []),
     ...(keyedProviders.length && input.providerKeysPluginDirectory ? [{
       package: pathToFileURL(input.providerKeysPluginDirectory).href,
@@ -769,7 +770,8 @@ async function createManagedOpencodeV2ServerInner(
     close,
   };
 
-  const deadline = Date.now() + bootTimeoutMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + bootTimeoutMs;
   while (Date.now() < deadline) {
     if (spawnError !== undefined) {
       await close();
@@ -807,7 +809,13 @@ async function createManagedOpencodeV2ServerInner(
   }
 
   const exited = child.exitCode !== null || child.signalCode !== null;
+  const engineWaitMs = Date.now() - startedAt;
   await close();
   if (exited) throw diagnostics(child.exitCode, stdout, stderr);
-  throw new Error(`Timed out waiting ${bootTimeoutMs}ms for OpenCode v2 health\nstdout:\n${stdout.slice(-4_000)}\nstderr:\n${stderr.slice(-4_000)}`);
+  throw Object.assign(new Error(`Timed out waiting ${bootTimeoutMs}ms for OpenCode v2 health\nstdout:\n${stdout.slice(-4_000)}\nstderr:\n${stderr.slice(-4_000)}`), {
+    code: "ENGINE_HEALTH_TIMEOUT",
+    configuredTimeoutMs: bootTimeoutMs,
+    effectiveTimeoutMs: bootTimeoutMs,
+    engineWaitMs,
+  });
 }

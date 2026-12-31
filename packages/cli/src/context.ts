@@ -65,6 +65,10 @@ export type Flags = {
   channel?: string
   as?: string
   allow?: string
+  computerSources?: string[]
+  temporary?: boolean
+  sandbox?: boolean
+  pairingCode?: boolean
   block?: string
   ask?: string
   run?: string

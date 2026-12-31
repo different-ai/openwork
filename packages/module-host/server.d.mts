@@ -30,3 +30,19 @@ export const models: {
   /** Runs through the operator's metered inference gateway. */
   generate(prompt: string): Promise<{ text: string; operation: string; cents: number }>
 }
+
+export type WorkspaceFields = Record<string, string | number | boolean | null>
+export type WorkspaceRow = { id: string; revision: number; data: WorkspaceFields }
+export type WorkspaceBinding = {
+  open(id: string): {
+    readonly id: string
+    readonly installationRevision: number
+    can(path: readonly string[], action: "read" | "create" | "update"): boolean
+    collection(name: string): {
+      list(): WorkspaceRow[]
+      create(data: WorkspaceFields): string
+      update(row: Pick<WorkspaceRow, "id" | "revision">, data: WorkspaceFields): string
+    }
+  }
+}
+export const workspace: WorkspaceBinding

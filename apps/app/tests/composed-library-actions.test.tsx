@@ -143,6 +143,24 @@ test("a picker stays open on restore, closes on access loss and cannot dispatch 
   expect(select).toHaveBeenCalledWith("plugin");
 });
 
+test("a local skill offers sharing without cloud management actions, and a viewer can only copy the link", async () => {
+  const share = mock(() => {});
+  const copy = mock(() => {});
+  await show(<LibraryRowMenu name="Local skill" readOnly canEdit={false} canDuplicate={false} shared={false}
+    onAction={() => {}} onShare={share} />);
+  await key(button("More for Local skill"), "ArrowDown");
+  expect(menuItems().map(item => item.textContent)).toEqual(["Open", "Share…"]);
+  await click(menuItems()[1]);
+  expect(share).toHaveBeenCalledTimes(1);
+  await show(<LibraryRowMenu name="Shared connector" readOnly canEdit={false} canDuplicate={false} shared={false}
+    onAction={() => {}} onCopyLink={copy} />);
+  await key(button("More for Shared connector"), "ArrowDown");
+  expect(menuItems().map(item => item.textContent)).toEqual(["Open", "Copy link"]);
+  await click(menuItems()[1]);
+  expect(copy).toHaveBeenCalledTimes(1);
+  expect(share).toHaveBeenCalledTimes(1);
+});
+
 test("menu edits retain portal items and the native deletion request as permissions change", async () => {
   const action = mock(() => {});
   const render = (allowed: boolean) => show(<LibraryRowMenu name="private-row" canEdit={allowed} canDuplicate={allowed}

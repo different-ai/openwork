@@ -10,11 +10,9 @@ import type { ProviderOAuthStartResult } from "./store";
 type Result = { connected: boolean; pending?: boolean };
 
 export function NativeOAuthPanel(props: {
-  name: string;
   session: ProviderOAuthStartResult;
   check: (code?: string) => Promise<Result>;
   openBrowser: () => Promise<void>;
-  onBack: () => void;
   onConnected: () => void;
 }) {
   const { authorization, paste } = props.session;
@@ -67,11 +65,7 @@ export function NativeOAuthPanel(props: {
     }
   };
 
-  return <div ref={panel} className="space-y-4 rounded-xl border border-gray-6/40 bg-gray-2/50 p-5">
-    <div className="flex items-center justify-between gap-3">
-      <div className="text-sm font-medium">{props.name}</div>
-      <Button variant="outline" onClick={props.onBack}>Back</Button>
-    </div>
+  return <div ref={panel} className="space-y-4">
     <PublicPart path="connections.signIn.browser" value={{ phase: errorMessage ? "error" : polling ? "waiting" : "instructions" }}>
       <div className="text-sm">{authorization.instructions}</div>
       {errorMessage && <p role="alert" className="text-sm text-red-11">{errorMessage}</p>}

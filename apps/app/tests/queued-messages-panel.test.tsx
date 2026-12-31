@@ -355,3 +355,20 @@ test("keeps grips disabled while sending or with only one row", async () => {
     await assertDisabled();
   });
 });
+
+test("a requested send explains a stop, uncertain delivery and a paused queue without sending automatically", async () => {
+  const [item] = drafts("Follow up");
+  const items = [{ ...item, steer: { owner: "here", generation: 0, agent: null } }];
+  await withPanel(async panel => {
+    expect(panel.host.textContent).toContain("Waiting for the chat to stop");
+    await panel.render({ requestState: "checking" });
+    expect(panel.host.textContent).toContain("Checking whether");
+    expect(panel.host.textContent).not.toContain("Send requested");
+    await panel.render({ requestState: "paused" });
+    expect(panel.host.textContent).toContain("Send now");
+    expect(panel.onSendNow).not.toHaveBeenCalled();
+    await act(async () => panel.action(item.id, "Send now").click());
+    expect(panel.onSendNow).toHaveBeenCalledTimes(1);
+    expect(panel.onSendNow).toHaveBeenCalledWith(item.id);
+  }, { items, requestState: "stopping" });
+});

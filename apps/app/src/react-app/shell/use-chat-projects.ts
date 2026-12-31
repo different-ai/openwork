@@ -55,8 +55,9 @@ export function useChatProjects(workspaces: readonly WorkspaceWire[], client: Op
     hasCloudCredential: Boolean(readDenSettings().authToken?.trim()),
     verifiedIdentity: useDenAuth().verifiedIdentity,
   });
-  const hasWorkspaceServer = useHostedWebRuntime() === "workspace";
-  const available = flag && !!scope && hasWorkspaceServer;
+  const runtime = useHostedWebRuntime();
+  const cloudHome = runtime === "cloud" && workspaces.length === 1 && workspaces[0]?.chatHome && workspaces[0].id.startsWith("cloud:");
+  const available = flag && !!scope && (runtime === "workspace" || Boolean(cloudHome));
   const key = `openwork.chat-layout.v1:${scope}`;
   const initial = projectLayout(available, null, workspaces);
   const subscribeToChoice = useCallback((listener: () => void) => {

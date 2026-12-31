@@ -75,3 +75,39 @@ test("a closed lease aborts a pending frame and allows no late output", async ()
   server.close()
   await assert.rejects(reading)
 })
+
+test("workspace bindings are isolated, invocation-scoped and fail closed", async t => {
+  const { workspace } = await import("@openwork/module-host/server")
+  const first = crypto.randomUUID(), second = crypto.randomUUID()
+  const held = []
+  const server = createProvider({
+    token, organizationId: "demo", descriptor,
+    functions: { async echo({ text }, ctx) {
+      const room = ctx.workspace.open(text)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(workspace.open(text).id, text)
+      assert.throws(() => workspace.open(text === first ? second : first))
+      const notes = room.collection("notes")
+      held.push(notes)
+      assert.throws(() => notes.list())
+      if (text === second) assert.throws(() => notes.create({ text }))
+      else notes.create({ text })
+      return text
+    } },
+  })
+  t.after(() => server.close())
+  const client = connect(server)
+  const call = text => ({ protocol: descriptor.protocol, name: "echo", id: descriptor.id, revision: descriptor.revision,
+    requestId: crypto.randomUUID(), actor: { ...actor, actorId: actor.memberId, installationId: descriptor.id },
+    input: { text }, permissions: [] })
+  const [a, b] = await Promise.all([first, second].map(id => client.invokeWorkspace(call(id), {
+    id, collection: "notes", installationRevision: 1, permissions: ["create"], write: id === first, rows: [],
+  })))
+  assert.equal(a.result, first)
+  assert.equal(a.mutation.data.text, first)
+  assert.equal(b.result, second)
+  assert.equal(b.mutation, undefined)
+  for (const notes of held) assert.throws(() => notes.create({ text: "late" }))
+  await assert.rejects(client.invoke(call(first)))
+  assert.throws(() => workspace.open(first))
+})

@@ -1,3 +1,5 @@
+import { run } from "../source/scope.mjs"
+import { workspaceContext } from "./workspace.mjs"
 import { timingSafeEqual } from "node:crypto"
 import { z } from "zod"
 import { parseDescriptor, validated } from "./contract.mjs"
@@ -158,9 +160,18 @@ export function createProvider({ token, organizationId, descriptor: raw, functio
       actor.actorId === actor.memberId && id.safeParse(actor.memberId).success && actor.organizationId === organizationId)
     const fn = descriptor.functions.find(item => item.name === name)
     requireAccess(fn && Object.hasOwn(functions, name) && JSON.stringify(data.permissions) === JSON.stringify(fn.permissions))
-    const result = await functions[name](validated(fn.input, data.input), { actor, requestId, signal })
-    signal.throwIfAborted()
-    return json({ requestId, result: validated(fn.output, result, true) })
+    const context = workspaceContext(data.workspace, signal)
+    const invoke = () => functions[name](validated(fn.input, data.input), {
+      actor, requestId, signal, workspace: context.workspace,
+    })
+    try {
+      const result = await run({ workspace: context.workspace }, invoke)
+      signal.throwIfAborted()
+      const mutation = context.close()
+      return json({ requestId, result: validated(fn.output, result, true), ...(mutation && { mutation }) })
+    } finally {
+      context.close()
+    }
   }
 
   return {

@@ -44,7 +44,7 @@ function appId(ref: StorageDatabaseRef) {
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
-async function organizationKeepsBindings(tx: Transaction, organizationId: string) {
+export async function organizationKeepsBindings(tx: Transaction, organizationId: string) {
   const [org] = await tx.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
     .where(eq(OrganizationTable.id, normalizeDenTypeId("organization", organizationId))).for("share")
   return org && !(ORGANIZATION_DELETION_METADATA_KEY in readOrganizationMetadata(org.metadata))

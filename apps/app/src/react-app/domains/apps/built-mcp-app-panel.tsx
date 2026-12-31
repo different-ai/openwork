@@ -9,7 +9,7 @@ import type { McpAppPanelTab } from "../session/panel/panel-tab-store";
 import { BuiltAppShareButton } from "./built-app-share-button";
 import { BuiltAppPinButton } from "./built-app-pin-button";
 import { builtAppSummary } from "./built-mcp-app-model";
-import { ArtifactWindow } from "@/react-app/shell/artifact-window";
+import { ArtifactWindow, WindowActions } from "@/react-app/shell/artifact-window";
 
 export function BuiltMcpAppPanel({
   tab,
@@ -20,43 +20,46 @@ export function BuiltMcpAppPanel({
 }) {
   const summary = builtAppSummary(tab.part);
   const opened = useRef(false);
-  const renderPreview = (popOutControl: ReactNode, floating: boolean) => (
-    <section
+  const renderPreview = (popOutControl: ReactNode, floating: boolean) => {
+    const actions = <>
+      <BuiltAppPinButton appId={tab.appId} />
+      {!tab.origin.readOnly && summary ? (
+        <BuiltAppShareButton
+          appId={tab.appId}
+          pluginId={summary.pluginId}
+          title={summary.title}
+        />
+      ) : (
+        <PublicPart path="catalog.preview.share" value={{ label: "Share", disabled: true }}>
+          {({ label }) => <Button variant="ghost" size="sm" disabled>{label}</Button>}
+        </PublicPart>
+      )}
+    </>;
+    return <section
       className="min-h-0 flex-1 overflow-y-auto"
       aria-label={`${tab.label} preview`}
       data-built-app-preview={tab.appId}
     >
-      <PublicPart path="catalog.preview.toolbar" value={{ floating, readOnly: Boolean(tab.origin.readOnly), updating: Boolean(tab.updating) }}>
+      {floating ? <WindowActions>{actions}</WindowActions> : <PublicPart path="catalog.preview.toolbar" value={{ floating, readOnly: Boolean(tab.origin.readOnly), updating: Boolean(tab.updating) }}>
         <header className="flex h-10 items-center justify-between border-b px-3">
           <div className="flex min-w-0 items-center gap-2">
             <img src={resolveExtensionIconSrc("/openwork-mark.svg")} alt="" className="size-4 dark:invert" />
-            {floating ? null : <span className="truncate text-sm font-medium">{tab.label}</span>}
+            <span className="truncate text-sm font-medium">{tab.label}</span>
             <PublicPart path="catalog.preview.status" value={{ label: tab.updating ? "Updating" : "Ready", updating: Boolean(tab.updating) }}>
               {({ label }) => <span role="status" className={`shrink-0 text-xs ${tab.updating ? "text-muted-foreground" : "text-emerald-700 dark:text-emerald-400"}`}>{label}</span>}
             </PublicPart>
           </div>
           <div className="flex items-center gap-1">
-            <BuiltAppPinButton appId={tab.appId} />
-            {!tab.origin.readOnly && summary ? (
-              <BuiltAppShareButton
-                appId={tab.appId}
-                pluginId={summary.pluginId}
-                title={summary.title}
-              />
-            ) : (
-              <PublicPart path="catalog.preview.share" value={{ label: "Share", disabled: true }}>
-                {({ label }) => <Button variant="ghost" size="sm" disabled>{label}</Button>}
-              </PublicPart>
-            )}
+            {actions}
             {popOutControl}
-            {floating ? null : <PublicPart path="catalog.preview.close" value={{ Icon: X, label: "Close panel" }}>
+            <PublicPart path="catalog.preview.close" value={{ Icon: X, label: "Close panel" }}>
               {({ Icon, label }) => <Button variant="ghost" size="icon-sm" aria-label={label} onClick={onClose}>
                 <Icon className="size-4" />
               </Button>}
-            </PublicPart>}
+            </PublicPart>
           </div>
         </header>
-      </PublicPart>
+      </PublicPart>}
       <div className={`p-3 ${tab.updating ? "opacity-60" : ""}`} aria-busy={tab.updating || undefined}>
         <McpAppFrame part={tab.part} origin={tab.origin} onReady={() => {
           if (opened.current) return;
@@ -64,8 +67,8 @@ export function BuiltMcpAppPanel({
           featureAnalytics.artifactOpened();
         }} />
       </div>
-    </section>
-  );
+    </section>;
+  };
   return <ArtifactWindow title={tab.label}
     artifactKey={JSON.stringify([tab.id, tab.origin.workspaceId, tab.origin.sessionId, tab.origin.client.baseUrl, tab.origin.readOnly])}>
     {renderPreview}
