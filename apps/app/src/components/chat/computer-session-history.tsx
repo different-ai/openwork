@@ -92,7 +92,8 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
   const currentFrameId = frame?.id
   const nextFrameId = frames[index + 1]?.id
   const unfinished = parts.some(isToolPartInFlight)
-  const title = unfinished ? active ? "Using computer" : "Computer status unavailable" : "Used computer"
+  const working = active && (unfinished || !history.movedOn)
+  const title = working ? "Using computer" : unfinished ? "Computer status unavailable" : "Used computer"
   const several = history.apps.length > 1
 
   useEffect(() => {
@@ -117,7 +118,7 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
     setSelectedId(next === frames.length - 1 ? null : target.id)
   }
 
-  const running = active && (unfinished || Boolean(live))
+  const running = working || (active && Boolean(live))
   const playbackDisabled = frames.length < 2
   return (
     <PublicPart path="computers.history" value={{ expanded: open, running }}>
@@ -142,7 +143,7 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
             </CollapsibleTrigger>}
           </PublicPart>
           {latest && !open && <PublicPart path="computers.history.preview" value={{}}>
-            <img src={latest.file.url} alt="" className="ms-3 h-7 w-11 shrink-0 rounded object-contain" loading="lazy" decoding="async" />
+            <img src={latest.file.url} alt="" className="ms-3 h-7 w-11 shrink-0 rounded object-contain" loading="lazy" decoding="sync" />
           </PublicPart>}
           {live ? <PublicPart path="computers.history.live" value={{ watching: live.watching }}>
             <Button variant="ghost" size="sm" className="ms-2 shrink-0 text-foreground underline decoration-foreground/20 underline-offset-4" aria-pressed={live.watching} onClick={() => live.onWatch(!live.watching)}>
@@ -196,7 +197,7 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
           <div className="mt-2 space-y-3 border-s border-foreground/10 ps-4">
             <PublicPart path="computers.history.summary" value={{ running }}>
               <div className="flex min-w-0 flex-wrap gap-x-3 text-sm">
-                <span data-computer-session-description="" className="wrap-anywhere">{unfinished && active ? history.latest : history.purpose ?? history.latest}</span>
+                <span data-computer-session-description="" className="wrap-anywhere">{working ? history.latest : history.purpose ?? history.latest}</span>
                 <PublicPart path="computers.history.summary.count" value={{ count: parts.length }}>
                   {({ count }) => <span>{count} {count === 1 ? "action" : "actions"}</span>}
                 </PublicPart>
