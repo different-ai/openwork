@@ -11,6 +11,8 @@ import {
   DialogContent,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { workspaceImagePreview } from "@/react-app/domains/session/surface/chat-media/image-preview";
+import type { LoadedMedia } from "@/react-app/domains/session/surface/chat-media/media-source";
 import { MediaViewer, type MediaViewerItem } from "@/components/ui/media-viewer";
 import { cn } from "@/lib/utils";
 import { desktopBridge } from "@/app/lib/desktop";
@@ -130,7 +132,9 @@ function MarkdownBlockInner({
   ...props
 }: MarkdownBlockInnerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const localImageUrls = useRef(new Map<string, Promise<string | null>>());
+  const localImageUrls = useRef(new Map<string, Promise<LoadedMedia | null>>());
+  const localImageReads = useRef<AbortController | null>(null);
+  const originals = useRef(new WeakMap<HTMLImageElement, LoadedMedia["loadOriginal"]>());
   const codeCopyResetTimers = useRef(new Map<HTMLButtonElement, number>());
   const codeWrapStates = useMemo(() => new Map<number, boolean>(), [text]);
   const { openTargets, sessionFileEvidence, onOpenTarget, client, workspaceId, workspaceRoot, sessionId, offersFileActions, fileActionController } = useOpenTargets();
@@ -145,7 +149,9 @@ function MarkdownBlockInner({
     return openTargetForHref(value, openTargets, workspaceRoot);
   }, [openTargets, workspaceRoot]);
   useEffect(() => () => {
-    for (const pending of localImageUrls.current.values()) void pending.then((url) => { if (url) URL.revokeObjectURL(url); });
+    localImageReads.current?.abort();
+    localImageReads.current = null;
+    for (const pending of localImageUrls.current.values()) void pending.then((source) => source?.release());
     localImageUrls.current.clear();
   }, [client, workspaceId, workspaceRoot, sessionId]);
   const [linkMenu, setLinkMenu] = useState<LinkMenuState | null>(null);
@@ -423,11 +429,15 @@ function MarkdownBlockInner({
     setMedia((current) => current.length === next.length && current.every((item, index) => item.key === next[index]?.key) ? current : next);
   }, [collectMedia, targetAt, rendered]);
 
-  const loadLocalImage = useCallback(async (href: string, node: Element, decode: boolean) => {
+  const loadLocalImage = useCallback(async (href: string, node: Element, decode: boolean, signal: AbortSignal) => {
     const literal = openTargetFromLocalPath(href, { decode })?.value;
     if (literal && sessionId && isElectronRuntime()) {
       const saved = await desktopBridge.computerChatImage({ sessionId, path: literal }).catch(() => null);
-      if (saved) return URL.createObjectURL(new Blob([saved.data], { type: saved.contentType }));
+      signal.throwIfAborted();
+      if (saved) {
+        const url = URL.createObjectURL(new Blob([saved.data], { type: saved.contentType }));
+        return { url, release: () => URL.revokeObjectURL(url) };
+      }
     }
     const target = targetAt(href, node, decode);
     if (!client || !workspaceId || !target) return null;
@@ -436,9 +446,7 @@ function MarkdownBlockInner({
       findInWorkspace: (lookup, options) => resolveCollectibleOpenTarget(client, workspaceId, lookup, sessionId, options),
     });
     if (plan.kind !== "workspace") return null;
-    const result = await client.downloadWorkspaceFile(workspaceId, plan.target.value, { sessionId, fileScope: plan.target.fileScope });
-    const type = result.contentType && result.contentType !== "application/octet-stream" ? result.contentType : "";
-    return URL.createObjectURL(new Blob([result.data], { type }));
+    return workspaceImagePreview(client, workspaceId, sessionId, plan.target, signal, node.closest("[data-openwork-image]") ?? node);
   }, [client, workspaceId, workspaceRoot, sessionId, sessionFileEvidence, targetAt]);
 
   useEffect(() => {
@@ -452,19 +460,21 @@ function MarkdownBlockInner({
       const key = `${decode}:${href}`;
       let pending = localImageUrls.current.get(key);
       if (!pending) {
-        pending = loadLocalImage(href, image, decode).catch(() => null);
+        localImageReads.current ??= new AbortController();
+        pending = loadLocalImage(href, image, decode, localImageReads.current.signal).catch(() => null);
         localImageUrls.current.set(key, pending);
       }
       const cache = localImageUrls.current;
-      void pending.then((url) => {
-        if (!url) { if (cache.get(key) === pending) cache.delete(key); return; }
-        if (!image.isConnected) return;
+      void pending.then((source) => {
+        if (!source) { if (cache.get(key) === pending) cache.delete(key); return; }
+        if (!image.isConnected || cache.get(key) !== pending) return;
         image.addEventListener("load", () => {
           const box = image.closest("[data-openwork-image]");
           const preview = image.closest("[data-openwork-image-preview]");
           if (box && preview) box.replaceWith(preview);
         }, { once: true });
-        image.src = url;
+        originals.current.set(image, source.loadOriginal);
+        image.src = source.url;
       });
     }
   }, [loadLocalImage, rendered]);
@@ -627,7 +637,7 @@ function MarkdownBlockInner({
       preview.focus();
       const images = [...root.querySelectorAll<HTMLImageElement>("[data-openwork-image-preview] img")].filter((item) => item.src && !item.closest("[hidden]"));
       setImagePreview({
-        items: images.map((item, index) => ({ key: String(index), name: item.alt || "Image", url: item.src, kind: "image", file: markdownFileName(item.dataset.openworkImagePath ?? "") || undefined })),
+        items: images.map((item, index) => ({ key: String(index), name: item.alt || "Image", url: item.src, loadOriginal: originals.current.get(item), kind: "image", file: markdownFileName(item.dataset.openworkImagePath ?? "") || undefined })),
         index: images.indexOf(image),
       });
     };
