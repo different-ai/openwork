@@ -97,6 +97,7 @@ export const extensionManifest = z.strictObject({
   media: z.partialRecord(z.enum(["microphone", "camera", "screen", "tabAudio", "appAudio"]), permissionPurpose)
     .refine(value => Object.keys(value).length > 0).optional(),
   servicePermissions: servicePermissions.optional(),
+  sessions: permissionPurpose.optional(),
   modelRoute: modelRoute.optional(),
   backend: z.strictObject({
     binding: slug,
@@ -117,7 +118,7 @@ export const extensionRelease = extensionManifest.extend({
   }).optional(),
 }).refine(value => {
   if (!!value.client?.guest !== !!value.workspacePermissions?.includes("workspace.app")) return false
-  if ((value.workspacePermissions || value.media || value.systemPermissions) && !value.client) return false
+  if ((value.workspacePermissions || value.media || value.systemPermissions || value.sessions) && !value.client) return false
   if (value.servicePermissions && (!value.client || value.servicePermissions.some(key => key.split(".")[1] === value.id))) return false
   const published = value.backend?.provides?.functions
   if (published && !published.every(name => {
@@ -189,6 +190,7 @@ export const extensionSourcePin = extensionPin.extend({
   media: extensionManifest.shape.media,
   systemPermissions: extensionManifest.shape.systemPermissions,
   servicePermissions: extensionManifest.shape.servicePermissions,
+  sessions: extensionManifest.shape.sessions,
   provides: extensionOffers.optional(),
   permissions: extensionManifest.shape.permissions, requiredPermissions: extensionManifest.shape.requiredPermissions,
   audience: extensionAudience,
@@ -215,6 +217,19 @@ export type ExtensionSourceCatalog = z.infer<typeof extensionSourceCatalog>
 export type ExtensionStatus = z.infer<typeof extensionStatus>
 
 export const extensionSnapshot = z.strictObject({ ...member, pin: extensionPin, release: extensionRelease })
+export const assignmentChat = z.strictObject({
+  requestId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9_:-]*$/),
+  title: z.string().trim().min(1).max(120).regex(/^[^\p{Cc}\p{Cf}]+$/u),
+  prompt: z.string().trim().min(1).max(16_384).regex(/^[^\ud800-\udfff\u0000]+$/u),
+})
+export const extensionSessionRequest = z.discriminatedUnion("op", [
+  assignmentChat.extend({ op: z.literal("create"), memberId: identifier }),
+  z.strictObject({ op: z.literal("open"), memberId: identifier, ref: digest }),
+])
+export const extensionSessionResult = z.discriminatedUnion("op", [
+  z.strictObject({ op: z.literal("create"), ref: digest }),
+  z.strictObject({ op: z.literal("open"), sessionId: z.string().regex(/^ses_[a-f0-9]{32}$/), title: z.string() }),
+])
 export const extensionInvocation = z.strictObject({
   action, input: jsonObject, request: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,95}$/),
 })

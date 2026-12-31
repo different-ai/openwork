@@ -98,6 +98,30 @@ function mount() {
 }
 
 export function confirmMedia(prompt: Prompt, signal: AbortSignal) {
+  return confirmAction(signal, answer => <MediaConsent prompt={prompt} answer={answer} />);
+}
+
+export function confirmChat(name: string, purpose: string, chat: { title: string; prompt: string }, signal: AbortSignal) {
+  return confirmAction(signal, answer => <ChatConsent name={name} purpose={purpose} chat={chat} answer={answer} />);
+}
+
+function ChatConsent({ name, purpose, chat, answer }: {
+  name: string; purpose: string; chat: { title: string; prompt: string }; answer: (yes: boolean) => void;
+}) {
+  return <ConsentFrame Icon={AppWindow} close={() => answer(false)}
+    title={<>Start a private Cloud chat from <bdi>{name}</bdi>?</>} detail={purpose}
+    actions={<>
+      <Button type="button" variant="ghost" onClick={() => answer(false)}>Cancel</Button>
+      <Button type="button" onClick={event => { if (event.isTrusted) answer(true); }}>Start chat</Button>
+    </>}>
+    <div className="max-h-[40vh] overflow-auto break-words border-y border-border py-3 text-sm">
+      <strong dir="auto">{chat.title}</strong>
+      <p dir="auto" className="mt-2 whitespace-pre-wrap">{chat.prompt}</p>
+    </div>
+  </ConsentFrame>;
+}
+
+function confirmAction(signal: AbortSignal, render: (answer: (yes: boolean) => void) => ReactNode) {
   return new Promise<boolean>(resolve => {
     const { root, remove } = mount();
     let finished = false;
@@ -110,7 +134,7 @@ export function confirmMedia(prompt: Prompt, signal: AbortSignal) {
       resolve(yes);
     }
     signal.addEventListener("abort", abort, { once: true });
-    root.render(<MediaConsent prompt={prompt} answer={answer} />);
+    root.render(render(answer));
   });
 }
 

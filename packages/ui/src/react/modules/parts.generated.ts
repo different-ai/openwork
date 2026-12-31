@@ -1711,6 +1711,7 @@ export type UI = {
       categories?: PartChange<Parts["library.toolbar.categories"], false> & {
         item?: PartChange<Parts["library.toolbar.categories.item"], false>
       }
+      manageModels?: PartChange<Parts["library.toolbar.manageModels"], true>
       more?: PartChange<Parts["library.toolbar.more"], true>
       needsSignIn?: PartChange<Parts["library.toolbar.needsSignIn"], false>
       search?: PartChange<Parts["library.toolbar.search"], true>
@@ -4545,6 +4546,7 @@ export const partDefinitions = {
   "library.toolbar.needsSignIn": { fields: ["action","label","visible"], data: ["count","invoke","label","selected"], preserve: false },
   "library.toolbar.back": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
   "library.toolbar.add": { fields: ["icon","label"], data: ["Icon","browseOnly","disabled","kind","label"], preserve: true },
+  "library.toolbar.manageModels": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
   "library.toolbar.more": { fields: ["icon","label"], data: ["Icon","label","restricted"], preserve: true },
   "library.toolbar.status": { fields: [], data: ["tone"], preserve: true },
   "library.add": { fields: ["label"], data: ["disabled","label","pending"], preserve: true },

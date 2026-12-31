@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test"
-import { openOrganizationPage } from "../src/react-app/infra/organization-navigation"
+import { connectorSetupDestination, openOrganizationPage } from "../src/react-app/infra/organization-navigation"
 import { denLibraryDestination } from "../src/react-app/domains/settings/open-in-den"
 
 test("a skill and its connector open the same plugin, including the member fallback", () => {
@@ -16,6 +16,25 @@ test("a skill and its connector open the same plugin, including the member fallb
 const origin = "https://den.example.test"
 const external = mock((_url: string) => {})
 const allowed = (path: string) => path !== "billing"
+
+test("suite setup opens the exact authorized Admin page without starting browser sign-in", () => {
+  const open = mock((_path?: string) => {})
+  const browser = mock((_url: string) => {})
+  const navigation = { allowed: (path: string) => path.startsWith("mcp-connections/new/"), open }
+  for (const id of ["google-workspace", "microsoft-365"]) {
+    const setup = connectorSetupDestination(navigation, origin, origin, id, browser)
+    expect(setup?.internal).toBe(true)
+    setup?.open()
+    expect(open).toHaveBeenCalledWith(`mcp-connections/new/${id}`)
+  }
+  expect(browser).not.toHaveBeenCalled()
+  expect(connectorSetupDestination(navigation, origin, origin, "..", browser)).toBeNull()
+  connectorSetupDestination(null, origin, origin, "google-workspace", browser)?.open()
+  connectorSetupDestination(navigation, origin, "https://other.example.test", "google-workspace", browser)?.open()
+  expect(open).toHaveBeenCalledTimes(2)
+  expect(browser.mock.calls).toEqual([[origin + "/dashboard/mcp-connections/new/google-workspace"],
+    ["https://other.example.test/dashboard/mcp-connections/new/google-workspace"]])
+})
 
 test("contextual management actions preserve the old external target until authorized for this server", () => {
   const actions: string[] = []

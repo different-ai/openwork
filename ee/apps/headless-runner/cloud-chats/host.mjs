@@ -3,7 +3,7 @@ import { copyFile, lstat, mkdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
-import { fileURLToPath } from "node:url"
+import { createRequire } from "node:module"
 import { renderConfig } from "../../../packages/cell-host/src/workerd-config.mjs"
 import { binary, writeConfig } from "../../../packages/cell-host/src/workerd-process.mjs"
 import { buildChatWorker } from "./build-worker.mjs"
@@ -83,7 +83,7 @@ export async function startChatHost({ root, env = process.env, port = 0 }) {
   await privateDirectory(dir)
   await privateDirectory(disk)
   await buildChatWorker(join(dir, "index.js"))
-  await copyFile(fileURLToPath(import.meta.resolve("quickjs-wasi/quickjs.wasm")), join(dir, "quickjs.wasm"))
+  await copyFile(createRequire(import.meta.url).resolve("quickjs-wasi/quickjs.wasm"), join(dir, "quickjs.wasm"))
   const config = join(dir, "chat.capnp")
   await writeConfig(config, renderConfig({ kind: "standalone", outbound: "127.0.0.1/32", bundle: {
     name: "openwork-local-chat", main: "index.js", compatibility_date: "2026-09-24", vars,

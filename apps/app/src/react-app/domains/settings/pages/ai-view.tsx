@@ -387,7 +387,7 @@ export function AiSettingsView(props: AiSettingsViewProps) {
       <div className="flex items-center justify-between gap-3">
         <ProviderHeading scope="organization" audience={props.audience} className="text-base font-medium text-dls-text">From {props.organizationName || "your organization"}</ProviderHeading>
         {props.onOpenDen ? <PublicPart path="settings.providers.section.actions" value={{ scope: "organization", audience: props.audience ?? false }}>
-          <PublicPart path="settings.providers.cloud.open" value={{ label: "Open in Den" }}>
+          <PublicPart path="settings.providers.cloud.open" value={{ label: "Manage in AI Gateway" }}>
             {({ label }) => <Button variant="ghost" onClick={props.onOpenDen}>{label}</Button>}
           </PublicPart>
         </PublicPart> : null}

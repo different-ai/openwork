@@ -335,6 +335,7 @@ export function LibraryConnectorSetupPage(props: {
   preset: DenExternalMcpPreset;
   canSetUpOrganizationApp: boolean;
   onSetUpInCloud?: () => void;
+  internalSetup?: boolean;
   onBack: () => void;
   onCatalog: () => void;
   onSubmit: (input: LibraryConnectorSetupInput) => Promise<void>;
@@ -385,8 +386,8 @@ export function LibraryConnectorSetupPage(props: {
       ? (
         <PublicPart path="library.setup.cloud" value={{ disabled: !props.onSetUpInCloud }}>
           <Button type="button" disabled={!props.onSetUpInCloud} onClick={() => props.onSetUpInCloud?.()}>
-            {t("extensions.connector_set_up_in_cloud")}
-            <ArrowUpRight size={14} aria-hidden="true" />
+            {props.internalSetup ? t("extensions.connector_set_up_admin") : t("extensions.connector_set_up_in_cloud")}
+            {props.internalSetup ? <ArrowRight size={14} aria-hidden="true" /> : <ArrowUpRight size={14} aria-hidden="true" />}
           </Button>
         </PublicPart>
       )
