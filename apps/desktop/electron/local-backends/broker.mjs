@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto"
 import { z } from "zod"
-import { reviewDescriptor, validated } from "../../../../packages/module-host/backend/contract.mjs"
+import { reviewDescriptor, validated } from "../../../../packages/module-host/backend/index.mjs"
 
 const slug = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)
 const id = z.uuidv4()
