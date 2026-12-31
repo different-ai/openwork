@@ -62,7 +62,13 @@ function v2(db: DatabaseSync) {
 }
 
 function configure(t: TestContext) {
-  const env = { OPENWORK_CHAT_CELL_URL: "http://127.0.0.1:17777", OPENWORK_CHAT_CELL_TOKEN: "example-only", OPENWORK_CHAT_MODEL_ID: "local-test" }
+  const env = {
+    OPENWORK_CHAT_CELL_URL: "http://127.0.0.1:17777", OPENWORK_CHAT_CELL_TOKEN: "example-only", OPENWORK_CHAT_MODEL_ID: "local-test",
+    DATABASE_URL: "mysql://test:test@127.0.0.1:3306/history_unit_test", DB_MODE: "mysql", DATABASE_REDIS_URL: "",
+    BETTER_AUTH_URL: "http://unit.test", OPENWORK_DEV_MODE: "1", OTEL_SDK_DISABLED: "true",
+    BETTER_AUTH_SECRET: "synthetic-history-test-auth-secret",
+    DEN_DB_ENCRYPTION_KEY: "synthetic-history-test-encryption-key",
+  }
   for (const [key, value] of Object.entries(env)) {
     const prior = process.env[key]
     process.env[key] = value
@@ -340,6 +346,11 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
   assert.equal(calendar.data[0].text, "Prepare for the meeting")
   assert.equal(calendar.data[1].content[0].text, "Meeting notes")
   const { DEFAULT_REMOTE_SESSION_DEPS, executeRemoteSessionCapability } = await import("../src/mcp/remote-session-capabilities.js")
+  const { client, readClient } = await import("../src/db.js")
+  t.after(async () => {
+    if (readClient && "getConnection" in readClient) await readClient.end()
+    if ("getConnection" in client) await client.end()
+  })
   const deps = {
     ...DEFAULT_REMOTE_SESSION_DEPS,
     commandStore: { ...DEFAULT_REMOTE_SESSION_DEPS.commandStore, findDesktopSession: async () => null },
