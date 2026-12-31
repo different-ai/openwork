@@ -1,5 +1,8 @@
 import { projection } from "./workspace-records.js"
-import { permits, workspaceData, workspaceState, type WorkspaceOperation, type WorkspaceResult, type WorkspaceState } from "@openwork/types/extension-workspace"
+import {
+  permits, selectedRecords, workspaceData, workspaceInput, workspaceInputLimit, workspaceState,
+  type WorkspaceOperation, type WorkspaceResult, type WorkspaceState,
+} from "@openwork/types/extension-workspace"
 import { z } from "zod"
 import { onWorkspaceChange } from "../remote-sessions/work-signal.js"
 import { withPrimaryReads } from "../read-routing.js"
@@ -43,19 +46,21 @@ async function prepare(tx: Tx, room: Resource, input: Send) {
   const state = workspaceState.parse(room.space.state)
   if (state.pending && Date.parse(state.pending.expiresAt) > Date.now()) throw new InstallationError(409, "agent_busy")
   if (input.collect && state.agentRules && !permits(state.agentRules, ["data", input.collect], "create")) denied()
-  const records = projection(state, room.rules, true)
-  const history = records.turns.slice(-12)
-  const participants = permits(room.rules, ["people"], "read") && (!state.agentRules || permits(state.agentRules, ["people"], "read"))
+  const visible = projection(state, room.rules, true)
+  const records = input.records ? selectedRecords(visible.rows, input.records) : visible.rows
+  if (!records) throw new InstallationError(409, "question_source_unavailable")
+  const history = input.records ? [] : visible.turns.slice(-12)
+  const participants = !input.records && permits(room.rules, ["people"], "read") && (!state.agentRules || permits(state.agentRules, ["people"], "read"))
     ? (await people(tx, room)).map(({ memberId, name }) => ({ memberId, name })) : []
-  const prompt = JSON.stringify({
-    workspace: room.space.name, members: participants, records: records.rows, history,
+  const { prompt, bytes } = workspaceInput({
+    workspace: room.space.name, members: participants, records, history,
     requester: room.memberId, request: input.message,
   })
-  if (Buffer.byteLength(prompt) > 96 * 1024) throw new InstallationError(400, "context_too_large")
+  if (bytes > workspaceInputLimit) throw new InstallationError(400, "context_too_large")
   const turn = { id: crypto.randomUUID(), by: room.memberId, model: input.model, message: input.message }
-  const sources = new Set(records.rows.map(row => row.id))
+  const sources = new Set(records.map(row => row.id))
   if (participants.length) sources.add("people")
-  for (const item of [...history, ...records.rows]) {
+  for (const item of [...history, ...records]) {
     for (const id of state.sources?.[item.id] ?? []) sources.add(id)
   }
   state.sources = { ...state.sources, [turn.id]: [...sources] }

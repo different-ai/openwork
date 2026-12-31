@@ -22,7 +22,7 @@ Declare the permissions in `openwork.json`. Remove anything you do not use. The 
 {
   "id": "shared-meetings",
   "name": "Meetings",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "guest": "guest.tsx",
   "client": "client.tsx",
   "permissions": [
@@ -190,6 +190,26 @@ The owner needs an eligible organization admin role, `agent_permissions.manage`,
 
 Call `const agent = useAgent(space)` at the top of your component. On demand, `await agent.models()` lists eligible Gateway routes for the current member. Let that person choose the model and confirm the data and cost before sending.
 
+#### Ask about selected records
+
+Use `agent.prepare` to preview a question locally. Pass one or more saved rows from any collection in this workspace, including nested collections. Keep their original IDs and revisions until the person confirms a change.
+
+```tsx
+const question = agent.prepare(message, { records: selectedRows })
+if (!question) return <p>Check your selection and access.</p>
+return <>
+  <p>{question.bytes} of {question.limit} bytes</p>
+  <button disabled={!message.trim() || question.bytes > question.limit}
+    onClick={() => void question.send({ model }).catch(showError)}>Ask</button>
+</>
+```
+
+The preview measures the UTF-8 workspace input, including the trimmed question. It makes no network request. The 96 KiB limit applies to this input, independent of the model's token limit. Show the selected records alongside the estimate. The model receives the workspace title, requester ID and those complete records with their metadata, including author IDs. The member directory and previous messages are excluded. With `collect`, new items must be unassigned because the directory is absent.
+
+Preparation returns `null` for an empty, duplicate, stale or locally unavailable selection. The host sends only IDs and revisions for the records. Den checks current access for the caller and assistant, resolves the saved data and rejects the entire request if any record is unavailable. Replies and generated tasks keep their source restrictions. Preserve the draft on failure. On older hosts, check `typeof agent.prepare === "function"` before offering this action. Never retry a selected question with `agent.send` automatically.
+
+#### Ask about the whole workspace
+
 ```ts
 await agent.send("What did we decide?", { model })
 await agent.send("Find actions and assign each to a member.", {
@@ -200,7 +220,13 @@ await agent.send("Find actions and assign each to a member.", {
 
 Everyone with read access and the enabled agent feature sees `agent.turns` and `agent.pending`. Each turn identifies the requester and model. The sender or workspace owner can call `await agent.stop()`. An intervening edit, stop or lost access prevents stale output from being committed. The provider may have already processed a request and billed for it.
 
-Restrict assistant inputs with `await space.setAgentAccess({ resources: [{ path: notes.path, access: "viewer" }] })`. Reset with `await space.setAgentAccess(null)`. Den intersects this grant with the sender’s access before building the prompt. When setting a restriction, include `{ path: ["people"], access: "viewer" }` only if the assistant needs member names or assignees. To extract tasks, both the caller and any assistant policy need `"create"` at the destination collection. It includes the workspace title, permitted records and member details, up to 12 eligible prior turns and the new request. A reply is visible only when the reader still has access to all the source records and any directory used in the prompt. Removing a source hides dependent replies. Deleting a record does not erase copies a person made elsewhere. An owner can grant a specific generated task separately. Review task text before sharing it. Credentials stay on the server. The alpha accepts eligible OpenAI Responses and OpenAI-compatible chat routes without a model profile. It supports one active turn per workspace, a 30-second generation timeout and the last 40 completed turns. There is no tool execution or access to private chat history.
+The whole-workspace request includes the title, permitted records and member details, up to 12 eligible prior turns and the new request.
+
+#### Control access for both kinds of question
+
+Restrict assistant inputs with `await space.setAgentAccess({ resources: [{ path: notes.path, access: "viewer" }] })`. Reset with `await space.setAgentAccess(null)`. Den intersects this grant with the sender’s access before building the prompt. When setting a restriction, include `{ path: ["people"], access: "viewer" }` only if the assistant needs member names or assignees. To extract tasks, both the caller and any assistant policy need `"create"` at the destination collection.
+
+A reply is visible only when the reader still has access to all the source records and any directory used in the prompt. Removing a source hides dependent replies. Deleting a record does not erase copies a person made elsewhere. An owner can grant a specific generated task separately. Review task text before sharing it. Credentials stay on the server. The alpha accepts eligible OpenAI Responses and OpenAI-compatible chat routes without a model profile. It supports one active turn per workspace, a 30-second generation timeout and the last 40 completed turns. There is no tool execution or access to private chat history.
 
 With `collect`, an editor or owner can append up to 20 validated `{ text, assignedTo }` items to a collection. Assignees must be listed members or `null`. A malformed answer saves no tasks. The meeting example lets editors mark these items done.
 

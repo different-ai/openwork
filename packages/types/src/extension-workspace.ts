@@ -51,7 +51,12 @@ const change = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("stop"), ...space, turnId: id }),
   z.strictObject({ op: z.literal("delete"), ...edit }),
 ])
-const send = z.strictObject({ op: z.literal("send"), ...edit, model, message: safeText.trim().min(1).max(2400), collect: collection.optional() })
+export const workspaceSelection = z.array(z.strictObject({ id, revision })).min(1).max(500)
+  .refine(rows => new Set(rows.map(row => row.id)).size === rows.length)
+const send = z.strictObject({
+  op: z.literal("send"), ...edit, model, message: safeText.trim().min(1).max(2400),
+  collect: collection.optional(), records: workspaceSelection.optional(),
+})
 export const workspaceOperation = z.discriminatedUnion("op", [...read.options, ...change.options, send])
 export const workspaceRequest = z.strictObject({ memberId, operation: workspaceOperation })
 export const workspaceRead = workspaceRequest.extend({ operation: read })
@@ -71,6 +76,28 @@ export const workspaceRecord = z.strictObject({
 })
 const prompt = z.strictObject({ id, by: memberId, message: safeText.max(2400), model })
 const turn = prompt.extend({ reply: safeText.max(8192) })
+export const workspaceInputLimit = 96 * 1024
+
+export function selectedRecords(rows: z.infer<typeof workspaceRecord>[], refs: z.infer<typeof workspaceSelection>) {
+  const available = new Map(rows.map(row => [row.id, row]))
+  const selected = []
+  for (const { id, revision } of refs) {
+    const row = available.get(id)
+    if (!row || row.revision !== revision) return null
+    selected.push(row)
+  }
+  return selected
+}
+
+export function workspaceInput(input: {
+  workspace: string; members: { memberId: string; name: string }[]
+  records: z.infer<typeof workspaceRecord>[]; history: z.infer<typeof turn>[]
+  requester: string; request: string
+}) {
+  const prompt = JSON.stringify(input)
+  return { prompt, bytes: new TextEncoder().encode(prompt).byteLength }
+}
+
 const pending = prompt.extend({ expiresAt: z.iso.datetime() })
 const visibleState = z.strictObject({
   rows: z.array(workspaceRecord).max(500), turns: z.array(turn).max(40), pending: pending.nullable(),
@@ -126,3 +153,4 @@ export type WorkspaceState = z.infer<typeof workspaceState>
 export type WorkspaceSnapshot = z.infer<typeof workspaceSnapshot>
 export type WorkspaceRole = z.infer<typeof workspaceRole>
 export type WorkspaceGuestView = z.infer<typeof workspaceGuestView>
+export type { RecordRef, PreparedQuestion, QuestionOptions } from "./workspace-api"

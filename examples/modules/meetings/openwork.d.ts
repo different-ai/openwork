@@ -141,11 +141,19 @@ declare module "openwork:workspace" {
     update(row: Row<T>, data: T): Promise<void>
     remove(row: Row<T>): Promise<void>
   }
+  export type RecordRef = { id: string; revision: number }
+  export type QuestionOptions = { model: string; collect?: string }
+  export type PreparedQuestion = {
+    bytes: number
+    limit: number
+    send(options: QuestionOptions): Promise<void>
+  }
   export type SharedAgent = {
     turns: readonly (Turn & { reply: string })[]
     pending: (Turn & { expiresAt: string }) | null
     models(): Promise<readonly { id: string; name: string }[]>
-    send(message: string, options: { model: string; collect?: string }): Promise<void>
+    prepare(message: string, selection: { records: readonly RecordRef[] }): PreparedQuestion | null
+    send(message: string, options: QuestionOptions): Promise<void>
     stop(): Promise<void>
   }
   export type WorkspaceHooks = {
