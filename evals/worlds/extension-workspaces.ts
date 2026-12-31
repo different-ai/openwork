@@ -10,7 +10,7 @@ import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
 const context = z.object({ currentMember: z.object({ id: z.string() }) });
 const snapshot = z.object({
   revision: z.number(),
-  snapshot: z.object({ rows: z.array(z.object({ id: z.string(), revision: z.number(), data: z.object({ text: z.string() }), by: z.string() })) }),
+  snapshot: z.object({ rows: z.array(z.object({ data: z.object({ text: z.string() }), by: z.string() })) }),
 });
 
 async function build(seed: Seed) {
@@ -54,7 +54,6 @@ export async function extensionWorkspaces(seed: Seed) {
   if (!installation.response.ok) throw new Error("Install Meetings returned HTTP " + installation.response.status);
   const workspaceId = crypto.randomUUID();
   const initial = "The team picked the blue cover.";
-  const revised = "The team picked the green cover.";
   async function owner(operation: object) {
     const path = "op" in operation && operation.op === "sync" ? "/workspaces/read" : "/workspaces";
     const result = await seed.api(den.admin, root + "/shared-meetings/1/" + digest + path, {
@@ -74,12 +73,7 @@ export async function extensionWorkspaces(seed: Seed) {
     mocks: { agent: seed.mock({ isolatedProcessEnv: true }) },
   });
   return {
-    app, initial, revised, home: app.webUrl + "/workspace/" + encodeURIComponent(workspace.workspaceId) + "/session",
-    revise: async () => {
-      const note = (await read()).snapshot.rows.find(row => row.id === noteId);
-      if (!note) throw new Error("The shared note is missing.");
-      await owner({ op: "put", collection: "notes", expected: note.revision, id: noteId, data: { text: revised } });
-    },
+    app, initial, home: app.webUrl + "/workspace/" + encodeURIComponent(workspace.workspaceId) + "/session",
     share: async () => owner({ op: "share", role: "editor", email: editor.email, revision: (await read()).revision }),
     restrict: async () => owner({
       op: "grant", email: editor.email, resources: [{ path: ["data", "notes", noteId], access: "viewer" }],

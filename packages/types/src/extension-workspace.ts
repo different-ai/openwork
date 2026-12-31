@@ -2,7 +2,7 @@ import { z } from "zod"
 import { guestProgram } from "@openwork/types/extensions"
 import { agentRules, externalRules, resourceKey, resourceRule, resourceRules, resourcePath } from "@openwork/types/resource-access"
 export * from "@openwork/types/resource-access"
-export type { WorkspaceHooks, Workspace, Fields, Row, SharedAgent, Collection, GuestLink, GuestPageProps, GuestRecord, Path, Action, RecordRef, PreparedQuestion, QuestionOptions } from "./workspace-api"
+export type { WorkspaceHooks, Workspace, Fields, Row, SharedAgent, Collection, GuestLink, GuestPageProps, GuestRecord, Path, Action } from "./workspace-api"
 
 const id = z.uuidv4().toLowerCase()
 const memberId = z.string().regex(/^om_[0-7][0-9a-hjkmnp-tv-z]{25}$/)
@@ -150,3 +150,4 @@ export type WorkspaceState = z.infer<typeof workspaceState>
 export type WorkspaceSnapshot = z.infer<typeof workspaceSnapshot>
 export type WorkspaceRole = z.infer<typeof workspaceRole>
 export type WorkspaceGuestView = z.infer<typeof workspaceGuestView>
+export type { RecordRef, PreparedQuestion, QuestionOptions } from "./workspace-api"
