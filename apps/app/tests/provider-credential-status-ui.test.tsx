@@ -83,7 +83,7 @@ test("audience settings show personal sources without built-in models, unverifie
   const markup = renderToStaticMarkup(<AiSettingsView {...localView} audience autoSwitchedOff={false}
     connectedProviders={[...localView.connectedProviders, { id: "openwork", name: "OpenWork Models" }, { id: "openwork-free", name: "Auto" }]} />);
   expect(markup).toContain("Add provider");
-  expect(markup).toContain("Personal");
+  expect(markup).toContain("Just for me");
   expect(markup).toContain("API key saved on this device");
   expect(markup).toContain("Manage Test provider");
   expect(markup).not.toMatch(/OpenWork Models|Not checked yet|Ready to use|Disconnect/);

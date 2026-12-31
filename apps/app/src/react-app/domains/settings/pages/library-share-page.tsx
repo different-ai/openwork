@@ -70,6 +70,7 @@ export function kindLabel(taxonomy: ExtensionTaxonomy) {
 export function LibrarySharePage(props: {
   name: string;
   description: string | null;
+  instructions?: string;
   taxonomy: ExtensionTaxonomy;
   icon: ReactNode;
   directory: DenLibraryOrgDirectory | null;
@@ -143,6 +144,12 @@ export function LibrarySharePage(props: {
         </>
       )}
     >
+      {props.instructions && <PublicPart path="library.share.preview" value={{}}>
+        <details className="mb-4 rounded-lg border border-border p-3 text-sm">
+          <summary className="cursor-pointer">Review instructions</summary>
+          <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-xs">{props.instructions}</pre>
+        </details>
+      </PublicPart>}
       <section aria-labelledby="library-share-who" className="flex flex-col">
         <PublicPart path="library.share.heading" value={{ label: t("extensions.share_who_can_use") }}>
           {({ label }) => (

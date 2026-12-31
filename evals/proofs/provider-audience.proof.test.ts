@@ -167,6 +167,8 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
     await user.click({ role: "button", label: "Add for everyone" });
     await user.see({ text: /shared with everyone at Example Studio/ }, wait);
     await user.see({ text: "OpenAI" }, wait);
+    await user.see({ text: "Just for me" }, wait);
+    await user.see({ testId: "local-provider-deepinfra" }, wait);
     await probe.eventually(() => probe.dom('[data-provider-scope="organization"]'), {
       label: "OpenAI appears under the team",
       within: 45_000,
@@ -184,7 +186,7 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
   });
   await step("the owner chooses Design, adds and removes a person, and reviews the tested model", async () => {
     await user.click(add);
-    await user.click({ ...team, nth: 1 });
+    await user.click(team);
     await user.see({ role: "option", label: "Anthropic" }, wait);
     await user.click({ role: "option", label: "Anthropic" });
     await user.see({ label: "Test model" }, wait);
@@ -242,13 +244,11 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
   await step("a member can see the provider but cannot add another for the team", async () => {
     const member = user.on(world.member.app);
     await member.navigate(world.member.url);
-    await member.see(team, wait);
-    await member.click(team);
     await member.see({ text: "OpenAI" }, wait);
     await member.notSee({ testId: "local-provider-deepinfra" });
     await member.notSee({ text: "Anthropic" });
     await member.click(add);
-    await member.click({ ...team, nth: 1 });
+    await member.click(team);
     await member.see({ text: /manages AI providers for Example Studio/ }, wait);
     const fields = (await probe.on(world.member.app).dom("[role=dialog] input")).elements.length;
     evidence.recordAssertionEvidence(

@@ -3,7 +3,6 @@ import { CLAUDE_AGENT_HOST_PROVIDER_ID, CLAUDE_AGENT_PROVIDER_ID, CLAUDE_CODE_NA
 import { ChevronRight, Lock, Plus } from "lucide-react";
 import { DisconnectProviderDialog, PersonalProviders } from "./audience-rows";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { DesktopFreePreferences } from "@/app/lib/openwork-server";
 import { t } from "@/i18n";
 import { gatewayConnectProviderKey, type GatewayConnectProvider, isCloudManagedProviderKey, type LiveGatewayProvider } from "../../connections/provider-auth/cloud-provider-config";
@@ -31,12 +30,8 @@ export type ConnectedProvider = {
   source?: "env" | "api" | "config" | "custom";
 };
 
-export type ProviderSettingsScope = "device" | "organization";
-
 export type AiSettingsViewProps = {
   audience?: boolean;
-  scope?: ProviderSettingsScope;
-  onScopeChange?: (scope: ProviderSettingsScope) => void;
   testProvider?: PersonalProviderTest;
   testCatalog?: ProviderAuthProvider[];
   onLocalModels?: () => void;
@@ -210,9 +205,6 @@ export function AiSettingsView(props: AiSettingsViewProps) {
   const claudeConnected = claudeAgentConnected(props.claudeAgent);
   const claudeProblem = claudeAgentProblem(props.claudeAgent);
   const deviceCount = local.length + Number(showAuto) + Number(claudeConnected);
-  const hasPersonalScope = !locked || deviceCount > 0 || disabled.length > 0;
-  const tabbed = Boolean(props.audience && props.onScopeChange && signedIn && props.organizationName && hasPersonalScope);
-  const scope = !tabbed ? null : props.scope ?? "device";
   const rowsBusy = props.busy || props.providerAuthBusy || props.disconnectingProviderId !== null;
   const organizationLabel = props.organizationName || "your organization";
   const sharing = Boolean(props.shareRows?.size);
@@ -300,16 +292,8 @@ export function AiSettingsView(props: AiSettingsViewProps) {
       </SettingsNotice>
     </PublicPart> : null}
 
-    {tabbed ? <PublicPart path="settings.providers.scope" value={{ scope: scope ?? "device" }}><Tabs value={scope} onValueChange={(value) => props.onScopeChange?.(value === "organization" ? "organization" : "device")}>
-      <TabsList aria-label="Provider scope" className="w-full max-w-72 rounded-lg bg-secondary p-0.5">
-        <PublicPart path="settings.providers.scope.choice" value={{ scope: "device", label: "Personal" }}>{({ label }) => <TabsTrigger value="device" className="data-active:shadow-sm">{label}</TabsTrigger>}</PublicPart>
-        <PublicPart path="settings.providers.scope.choice" value={{ scope: "organization", label: "Organization" }}>{({ label }) => <TabsTrigger value="organization" className="data-active:shadow-sm">{label}</TabsTrigger>}</PublicPart>
-      </TabsList>
-    </Tabs></PublicPart> : null}
-
-    <div hidden={scope === "organization"}>
     <ProviderSection scope="device" audience={props.audience} className="flex flex-col gap-3" labelledBy="ai-providers-device">
-      {props.audience ? <ProviderHeading scope="device" audience id="ai-providers-device" className={tabbed ? "sr-only" : "text-base font-medium"}>Personal</ProviderHeading> : <div className="space-y-1">
+      {props.audience ? <ProviderHeading scope="device" audience id="ai-providers-device" className="text-base font-medium">Just for me</ProviderHeading> : <div className="space-y-1">
         <div className="flex items-baseline justify-between gap-3">
           <ProviderHeading scope="device" id="ai-providers-device" className="text-base font-medium text-dls-text">On this device</ProviderHeading>
           {ready ? <PublicPart path="settings.providers.device.count" value={{ count: deviceCount }}>
@@ -398,9 +382,7 @@ export function AiSettingsView(props: AiSettingsViewProps) {
         <SettingsNotice tone="error">{props.providerDisconnectError}</SettingsNotice>
       </PublicPart> : null}
     </ProviderSection>
-    </div>
 
-    <div hidden={scope === "device"} className="empty:hidden">
     {props.cloudProvidersView ?? (organization.length || props.gatewayConnectProviders?.length ? <ProviderSection scope="organization" audience={props.audience} className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-3">
         <ProviderHeading scope="organization" audience={props.audience} className="text-base font-medium text-dls-text">From {props.organizationName || "your organization"}</ProviderHeading>
@@ -425,7 +407,6 @@ export function AiSettingsView(props: AiSettingsViewProps) {
         {props.gatewayConnectProviders?.map((provider) => <GatewayConnectRow key={gatewayConnectProviderKey(provider)} provider={provider} busy={props.connectingGatewayProviderId === gatewayConnectProviderKey(provider)} onConnect={props.onConnectGatewayProvider} onCancel={props.onCancelGatewayConnect} />)}
       </ProviderList>
     </ProviderSection> : null)}
-    </div>
     {props.audience ? <div className="flex flex-wrap items-center justify-between gap-2 border-t border-dls-border pt-3">
       <PublicPart path="settings.providers.local.open" value={{ label: "Local models", Icon: ChevronRight }}>
         {({ label, Icon }) => (

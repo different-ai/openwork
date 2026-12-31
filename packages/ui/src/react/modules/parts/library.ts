@@ -44,6 +44,10 @@ export type Parts = {
   /** @preserve */
   "library.inventory.entry.actions": { kind: Kind; status: Status; connecting: boolean }
   /** @preserve */
+  "library.detail.options": { canCheck: boolean }
+  /** @preserve */
+  "library.inventory.entry.options": { canShare: boolean }
+  /** @preserve */
   "library.inventory.entry.menu": { canEdit: boolean; canDuplicate: boolean; shared: boolean }
   "library.inventory.empty": { title: string; category: Category; searching: boolean; failed: boolean; unavailable: boolean }
   "library.inventory.empty.clear": { label: string; invoke: () => void }

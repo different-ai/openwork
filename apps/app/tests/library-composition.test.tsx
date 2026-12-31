@@ -152,7 +152,11 @@ test("the real Library keeps registry links, independent drafts and local search
     toolbar: { search: { placeholder: "Find a skill" } },
     inventory: { render: ({ count }) => <article>{count} matches</article> },
   });
-  expect(element("article").textContent).toBe("1 matches");
+  expect(element("article").textContent).toBe("0 matches");
+  const tabs = [...container.querySelectorAll("button[aria-pressed]")];
+  expect(tabs[0]?.textContent).toBe("Connectors");
+  expect(tabs[0]?.getAttribute("aria-pressed")).toBe("true");
+  expect(tabs.some(tab => tab.textContent === "All")).toBe(false);
   expect(element("[data-testid=manage-extensions-policy-notice]")).toBeDefined();
   expect(element("[data-module-library] button[data-public-ui]")).toBe(launch);
   expect(launch.textContent).toBe("Open desk");
@@ -165,6 +169,7 @@ test("the real Library keeps registry links, independent drafts and local search
   if (!skills) throw new Error("Missing Skills category");
   await act(async () => skills.click());
   expect(filter).toHaveBeenCalledWith("skill");
+  expect(element("article").textContent).toBe("1 matches");
   expect(skills.getAttribute("aria-pressed")).toBe("true");
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "local");

@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { useRef, useState } from "react";
-import { ArrowRight, ArrowUpRight, Check, Info, Loader2, LockKeyhole, Search, Server } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Check, ChevronRight, Info, Loader2, LockKeyhole, Search, Server } from "lucide-react";
 
 import { PublicPart, useLayoutProtection } from "@openwork/ui/modules";
 import { Button } from "@/components/ui/button";
@@ -61,7 +61,7 @@ function ConnectorIcon(props: { preset: DenExternalMcpPreset; size?: "sm" | "md"
   const box = props.size === "md" ? "size-10 rounded-xl" : "size-8 rounded-lg";
   return (
     <span aria-hidden="true" className={`flex ${box} shrink-0 items-center justify-center border border-dls-border bg-white`}>
-      <IconImage src={src} size={16} fallback={<Server size={15} className="text-dls-secondary" />} />
+      <IconImage src={src} size={16} fallback={<span className="text-xs font-medium text-dls-secondary">{props.preset.displayName.slice(0, 1)}</span>} />
     </span>
   );
 }
@@ -79,7 +79,8 @@ export type LibraryConnectorCatalogState =
   | { kind: "error"; onRetry: () => void }
   | { kind: "ready" };
 
-function CatalogRow({ preset, added, signIn, onPick, guided, access }: {
+function CatalogRow({ preset, added, signIn, onPick, guided, access, picker }: {
+  picker?: boolean;
   access?: DiscoveryAccess;
   preset: DenExternalMcpPreset;
   added: boolean;
@@ -90,10 +91,29 @@ function CatalogRow({ preset, added, signIn, onPick, guided, access }: {
   const needsSetup = guided && !added && connectorNeedsOrganizationApp(preset, true);
   const connect = guided && !needsSetup && preset.authType === "oauth";
   const settings = signIn?.problem?.settings;
-  const hint = needsSetup && !access ? t("extensions.connector_admin_first", { name: preset.displayName }) : connectorSummary(preset);
+  const hint = picker && !added && preset.authType === "apikey" ? t("extensions.connector_requires_key")
+    : picker && needsSetup ? t("extensions.state_needs_admin_setup")
+    : needsSetup && !access ? t("extensions.connector_admin_first", { name: preset.displayName }) : connectorSummary(preset);
+  if (picker && !added && !(access && needsAccessRequest(preset, access))) {
+    return (
+      <PublicPart path="library.catalog.entry" value={{ added, needsSetup: Boolean(needsSetup), problem: false }}>
+        <PublicPart path="library.catalog.entry.pick" value={{ needsSetup: Boolean(needsSetup), connect: Boolean(connect) }}>
+          <Button type="button" variant="ghost" data-connector={preset.displayName} className="h-auto w-full justify-start gap-3 rounded-lg px-2 py-2 text-left"
+            onClick={() => onPick(preset)}>
+            <ConnectorIcon preset={preset} guided />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] font-medium">{preset.displayName}</span>
+              {hint && <span className="block truncate text-xs font-normal text-dls-secondary">{hint}</span>}
+            </span>
+            <ChevronRight aria-hidden className="size-4 text-dls-secondary" />
+          </Button>
+        </PublicPart>
+      </PublicPart>
+    );
+  }
   return (
     <PublicPart path="library.catalog.entry" value={{ added, needsSetup: Boolean(needsSetup), problem: Boolean(signIn?.problem) }}>
-      <div data-connector={preset.displayName} data-state={needsSetup ? "needs-setup" : undefined} className="flex items-center gap-3 border-b border-dls-border/60 py-2.5 last:border-b-0">
+      <div data-connector={preset.displayName} data-state={needsSetup ? "needs-setup" : undefined} className={picker ? "flex items-center gap-3 px-2 py-2" : "flex items-center gap-3 border-b border-dls-border/60 py-2.5 last:border-b-0"}>
         <ConnectorIcon preset={preset} guided={guided} />
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-medium text-dls-text">{preset.displayName}</p>
@@ -117,9 +137,9 @@ function CatalogRow({ preset, added, signIn, onPick, guided, access }: {
           </PublicPart>
         ) : signIn ? (
           <PublicPart path="library.catalog.entry.signIn" value={{ disabled: signIn.busy }}>
-            <Button type="button" size="sm" disabled={signIn.busy} onClick={signIn.onSignIn}>
+            <Button type="button" size="sm" variant={picker ? "secondary" : "default"} aria-label={t("extensions.connector_sign_in_with", { name: preset.displayName })} disabled={signIn.busy} onClick={signIn.onSignIn}>
               {signIn.busy ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : null}
-              {t("extensions.connector_sign_in_with", { name: preset.displayName })}
+              {picker ? t("extensions.row_chip_sign_in") : t("extensions.connector_sign_in_with", { name: preset.displayName })}
             </Button>
           </PublicPart>
         ) : added ? (
@@ -158,6 +178,7 @@ export function LibraryConnectorCatalogPage(props: {
   embedded?: boolean;
   access?: DiscoveryAccess;
   preview?: boolean;
+  picker?: boolean;
   onBrowse?: () => void;
   search?: { query: string; setQuery: (value: string) => void };
   presets: DenExternalMcpPreset[];
@@ -174,22 +195,28 @@ export function LibraryConnectorCatalogPage(props: {
   const setQuery = props.search?.setQuery ?? setLocalQuery;
   const row = (preset: DenExternalMcpPreset) => {
     const added = Boolean(preset.url) && props.addedUrls.has(preset.url);
-    return <CatalogRow key={preset.presetId} preset={preset} added={added} guided={props.guided} access={props.access} onPick={props.onPick} signIn={added ? props.signInsByUrl?.get(preset.url) : undefined} />;
+    return <CatalogRow picker={props.picker} key={preset.presetId} preset={preset} added={added} guided={props.guided} access={props.access} onPick={props.onPick} signIn={added ? props.signInsByUrl?.get(preset.url) : undefined} />;
   };
   const needle = query.trim().toLowerCase();
-  const visible = props.presets.filter(preset => props.guided ? matchesConnector(preset, needle)
+  const matches = props.presets.filter(preset => props.guided ? matchesConnector(preset, needle)
     : !needle || `${preset.displayName} ${preset.description}`.toLowerCase().includes(needle));
+  const visible = props.picker
+    ? matches.filter(preset => needle || !props.addedUrls.has(preset.url) || props.signInsByUrl?.has(preset.url))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName))
+    : matches;
   const { loadState } = props;
   const requestCustom = props.access && !props.access.canAddPersonal && !props.access.canSetUp;
   const customRequests = props.preview ? [] : props.access?.request.requests?.items.filter(item =>
     item.presetId === "custom" && item.name.toLowerCase().includes(needle)) ?? [];
-  const showCustom = !props.preview && (!props.embedded || requestCustom || !visible.length) && (!needle || !visible.length || !props.guided);
-  const emptyMessage = props.presets.length === 0
+  const showCustom = (!props.picker || requestCustom) && !props.preview && (!props.embedded || requestCustom || !visible.length) && (!needle || !visible.length || !props.guided);
+  const emptyMessage = props.picker && !needle && matches.length && !visible.length
+    ? t("extensions.connector_already_added")
+    : props.presets.length === 0
     ? t("extensions.connector_catalog_no_connectors")
     : t("extensions.connector_catalog_no_matches");
   return (
     <CatalogFrame embedded={props.embedded} onBack={props.onBack}>
-      {props.embedded ? !props.preview && !needle && (
+      {props.embedded ? !props.picker && !props.preview && !needle && (
         <div>
           <PublicPart path="library.catalog.heading" value={{ label: t("extensions.discover_connectors") }}>
             {({ label }) => (
@@ -217,7 +244,7 @@ export function LibraryConnectorCatalogPage(props: {
             <span className="truncate">{item.name}</span><RequestStatus status={item.status} />
           </div>)}
         </section>}
-        {props.guided ? groupConnectorPresets(visible, props.addedUrls, props.signInsByUrl, props.access).map(({ kind, items }) => {
+        {props.guided && !props.picker ? groupConnectorPresets(visible, props.addedUrls, props.signInsByUrl, props.access).map(({ kind, items }) => {
           const showMore = kind === "signin" && !needle && items.length > 4;
           return (
             <PublicPart key={kind} path="library.catalog.group" value={{ kind, count: items.length }}>

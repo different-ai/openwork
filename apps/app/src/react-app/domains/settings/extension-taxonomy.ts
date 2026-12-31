@@ -10,7 +10,6 @@ export type ExtensionTransport = "mcp" | "native" | null;
 export type ExtensionInventoryState = "all" | "needs_signin" | "needs_admin_setup" | "ready" | "available" | "disabled";
 
 export const extensionInventoryFilters: ExtensionInventoryFilter[] = [
-  "all",
   "connection",
   "skill",
   "plugin",
@@ -24,7 +23,7 @@ export function primaryLibraryFilter(filter?: ExtensionInventoryFilter): Extensi
   if (filter === "skill" || filter === "command" || filter === "agent") return "skill";
   if (filter === "connection" || filter === "mcp") return "connection";
   if (filter === "model") return "model";
-  return filter === "plugin" ? "plugin" : "all";
+  return filter === "plugin" ? "plugin" : "connection";
 }
 
 export function taxonomyForDirectoryEntry(entry: McpDirectoryInfo): ExtensionTaxonomy {
@@ -42,6 +41,8 @@ export function matchesExtensionFilter(
   transport: ExtensionTransport = null,
 ) {
   if (filter === "all" || filter === taxonomy) return true;
+  if (filter === "skill" && (taxonomy === "agent" || taxonomy === "command")) return true;
+  if (filter === "connection" && taxonomy === "app") return true;
   const connector = taxonomy === "connection" || taxonomy === "mcp" || transport === "mcp";
   return (filter === "mcp" || filter === "connection") && connector;
 }
