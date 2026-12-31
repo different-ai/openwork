@@ -1725,7 +1725,6 @@ async function forwardOpencodeV2Request(input: {
       const variants = (Array.isArray(value.variants) ? value.variants : []).flatMap<{ id: string; settings?: Record<string, unknown> }>((variant) => {
         if (!isRecord(variant) || typeof variant.id !== "string") return [];
         if (variant.id === "persistent") {
-          // Forward only OpenCode's native marker. Raw variant settings can contain credentials.
           if (providerID !== "openai" || id !== "gpt-6.3-astra" || (value.modelID && value.modelID !== id) ||
               value.enabled === false || variant.disabled === true || !isRecord(variant.settings) ||
               variant.settings.reasoningEffort !== "disabled") return [];

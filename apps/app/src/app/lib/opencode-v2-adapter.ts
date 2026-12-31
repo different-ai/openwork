@@ -1348,7 +1348,6 @@ function mapV2Model(value: unknown, local = false): Model | null {
     if (isPersistentEffort(id)) scheduled++;
     counts.set(id, (counts.get(id) ?? 0) + 1);
   }
-  // OpenCode's native session mode is distinct from a one-turn Gateway grant.
   const nativePersistent = local && providerID === "openai" && id === "gpt-6.3-astra" &&
     value.enabled !== false && rawCapabilities?.tools !== false && rawCapabilities?.reasoning !== false &&
     available.filter(entry => readString(entry, "id") === "persistent").length === 1;
