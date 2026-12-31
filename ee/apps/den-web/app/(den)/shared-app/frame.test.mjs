@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { once } from "node:events";
-import { guestFrame } from "./frame.ts";
+import { guestFrame, sameAccess } from "./frame.ts";
 
 const page = { name: "Review", rows: [], creatable: [["data", "notes"]] };
 const cursor = "a".repeat(64);
@@ -17,7 +17,7 @@ function mount(t, save) {
   const frame = Object.assign(new EventTarget(), { contentWindow: {} });
   const shown = [];
   const failed = Promise.withResolvers();
-  const bridge = guestFrame("document.title='Review'", save, id => shown.push(id), () => failed.resolve());
+  const bridge = guestFrame("document.title='Review'", save, page => shown.push(page), () => failed.resolve());
   const detach = bridge.attach(frame);
   bridge.update(page, cursor);
   const nonce = bridge.srcDoc.match(/<script nonce="([^"]+)"/)[1];
@@ -64,12 +64,24 @@ test("only the correct guest window and challenge receive the filtered page and 
   const operation = edit();
   client.postMessage(operation);
   assert.deepEqual((await once(client, "message"))[0], { type: "result", request: operation.request, error: null });
-  assert.deepEqual(shown, [cursor]);
+  assert.deepEqual(shown, [page]);
   bridge.update(page, cursor);
   client.postMessage(operation);
   await failed;
   assert.deepEqual(writes, [operation.change]);
   assert.deepEqual(unexpected, []);
+});
+
+test("live revisions keep the guest frame visible, but narrower access hides it until acknowledged", () => {
+  const row = { id: crypto.randomUUID(), path: ["data", "notes", "one"], revision: 1,
+    collection: "notes", data: { text: "draft" }, canUpdate: true, canDelete: true };
+  const shown = { ...page, rows: [row] };
+  assert.ok(sameAccess(shown, { ...page, rows: [{ ...row, revision: 2, data: { text: "saved" } }] }));
+  assert.equal(sameAccess(shown, page), false);
+  assert.equal(sameAccess(shown, { ...shown, creatable: [] }), false);
+  for (const change of [{ canUpdate: false }, { canDelete: false }, { id: crypto.randomUUID() }, { path: ["data", "other", "one"] }]) {
+    assert.equal(sameAccess(shown, { ...page, rows: [{ ...row, ...change }] }), false);
+  }
 });
 
 test("guest navigation closes the channel and aborts an outstanding edit", { timeout: 4000 }, async t => {

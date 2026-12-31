@@ -18,8 +18,18 @@ function source(code: string, nonce: string) {
     '<script nonce="' + nonce + '" src="data:application/javascript;base64,' + btoa(raw) + '"></script></body></html>';
 }
 
+export function sameAccess(previous: GuestPage, next: GuestPage) {
+  return previous.rows.length === next.rows.length &&
+    JSON.stringify(previous.creatable) === JSON.stringify(next.creatable) &&
+    previous.rows.every((row, i) => {
+      const current = next.rows[i];
+      return row.id === current.id && row.canUpdate === current.canUpdate && row.canDelete === current.canDelete &&
+        JSON.stringify(row.path) === JSON.stringify(current.path);
+    });
+}
+
 export function guestFrame(code: string, save: (change: GuestWrite, signal: AbortSignal) => Promise<string | null>,
-  shown: (cursor: string) => void, fail: () => void) {
+  shown: (page: GuestPage) => void, fail: () => void) {
   const nonce = crypto.randomUUID();
   const srcDoc = source(code, nonce);
   let view: { type: "page"; page: GuestPage; cursor: string } | undefined;
@@ -66,7 +76,7 @@ export function guestFrame(code: string, save: (change: GuestWrite, signal: Abor
           if (view && message.data.cursor === view.cursor) {
             window.clearTimeout(timeout);
             rendered = view.cursor;
-            shown(rendered);
+            shown(view.page);
           }
           return;
         }
