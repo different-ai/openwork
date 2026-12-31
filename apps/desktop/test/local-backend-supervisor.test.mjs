@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -9,6 +9,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { extensionDigest, extensionRelease, sha256 } from "@openwork/types/extensions"
 import { servicePeers } from "../../app/src/react-app/kernel/modules/extension-services.ts"
 import { createDesktopLocalBackendHost } from "../../app/src/react-app/kernel/modules/desktop-local-backends.ts"
+import { LOCAL_EXTENSION_MCP_ENV, LOCAL_EXTENSION_MCP_NAME, localExtensionMcpMap } from "../../server/src/local-extension-mcp.ts"
 import { createLocalBackendSupervisor } from "../electron/local-backends/supervisor.mjs"
 import { registerLocalBackendIpc } from "../electron/local-backends/ipc.mjs"
 
@@ -285,6 +286,10 @@ test("end-to-end local backend: consent, remembered restart, UI+agent shared sta
 
   const mcp = await supervisor.getMcpServer()
   assert.ok(mcp)
+  const discoveryFile = join(directory, "local-extension-mcp.json")
+  assert.equal(existsSync(discoveryFile), true)
+  const discovered = localExtensionMcpMap({}, { [LOCAL_EXTENSION_MCP_ENV]: discoveryFile })
+  assert.equal(discovered[LOCAL_EXTENSION_MCP_NAME]?.url, mcp.url)
   const mcpClient = new Client({ name: "desktop-chat", version: "1.0.0" })
   t.after(() => mcpClient.close())
   await mcpClient.connect(new StreamableHTTPClientTransport(new URL(mcp.url), {
@@ -337,6 +342,8 @@ test("end-to-end local backend: consent, remembered restart, UI+agent shared sta
   assert.equal(prompts, 2)
 
   await bridge2.disable({ organizationId: org, memberId: member, providerId: providerPin.id, digest: providerPin.digest })
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(existsSync(discoveryFile), false)
   await assert.rejects(peers2["openwork:service/local-rig"].getState({}))
   assert.equal(remoteCalls.length, 0)
 })

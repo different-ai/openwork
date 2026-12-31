@@ -17,7 +17,7 @@ type Runtime = {
 type Compiler = {
   compileGuest(read: ReturnType<typeof moduleReader>, entry: string): Promise<string>
   compileClient(read: ReturnType<typeof moduleReader>, manifest: ExtensionManifest, client: string): Promise<string | { variants: unknown }>
-  compileLocalBackend(read: ReturnType<typeof moduleReader>, entry: string): Promise<string>
+  compileLocalBackend(read: ReturnType<typeof moduleReader>, entry: string, sourceDir?: string): Promise<string>
 }
 
 const packaged = import.meta.resolve("#extension-schema") === new URL("./extension-schema.ts", import.meta.url).href
@@ -62,7 +62,7 @@ function parse(text: string) {
   }
 }
 
-async function build(read: ReturnType<typeof moduleReader>, text: string, typesOnly: boolean) {
+async function build(read: ReturnType<typeof moduleReader>, text: string, typesOnly: boolean, sourceDir?: string) {
   const raw = parse(text)
   if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format") || ["variants", "behaviors", "modelRoute", "behaviorPermissions", "workspacePermissions", "servicePermissions"].some(key => Object.hasOwn(raw, key))) {
     invalid("Use openwork.json for metadata, the client export for variants and backend.json for an optional reviewed binding.")
@@ -118,7 +118,7 @@ async function build(read: ReturnType<typeof moduleReader>, text: string, typesO
     } else {
       const engine = await loadCompiler()
       try {
-        const localCode = await engine.compileLocalBackend(read, entry)
+        const localCode = await engine.compileLocalBackend(read, entry, sourceDir)
         parsedBackend = { ...parsedBackend, local: { ...localRest, abi: 1, sha256: await sha256(localCode), code: localCode } }
       } catch (error) {
         if (error instanceof CliError) throw error
@@ -169,7 +169,7 @@ async function resolveSource(source: string, mode: "build" | "review" | "types")
   if (info.isDirectory()) {
     const read = moduleReader(source)
     const text = read("openwork.json", true)
-    if (text !== undefined) return build(read, text, mode === "types")
+    if (text !== undefined) return build(read, text, mode === "types", source)
     if (mode !== "build") return parse(read("release.json"))
   } else if (info.isFile() && mode !== "build") {
     return parse(moduleReader(dirname(source))(basename(source)))

@@ -688,4 +688,36 @@ test("local backend extensions compile node entries, validate agent tools and sk
   assert.equal(await installer.run("extensions", "install", out, ...orgOption, "--approve", loaded.digest, "--none", "--dry-run", "--json"), 0, installer.err.join("\n"))
   const plan = JSON.parse(installer.out.join(""))
   assert.equal(plan.backendValidation, undefined)
+
+  mkdirSync(join(dir, "node_modules", "sample-rig-sdk"), { recursive: true })
+  writeFileSync(join(dir, "node_modules", "sample-rig-sdk", "package.json"), JSON.stringify({
+    name: "sample-rig-sdk", version: "1.0.0", main: "index.cjs",
+  }))
+  writeFileSync(join(dir, "node_modules", "sample-rig-sdk", "protocol.json"), JSON.stringify({ version: 5 }))
+  writeFileSync(join(dir, "node_modules", "sample-rig-sdk", "index.cjs"), [
+    'const { EventEmitter } = require("events")',
+    'const protocol = require("./protocol.json")',
+    "module.exports = function connectRig(label) {",
+    "  const bus = new EventEmitter()",
+    "  return { label, version: protocol.version, hasBus: typeof bus.on === 'function' }",
+    "}",
+  ].join("\n"))
+  writeFileSync(join(dir, "server.ts"), [
+    'import connectRig from "sample-rig-sdk"',
+    "export default function createBackend() {",
+    '  const rig = connectRig("obs")',
+    "  return { functions: { describe: () => `${rig.label}-v${rig.version}-${rig.hasBus}`, internalReset: () => true } }",
+    "}",
+  ].join("\n"))
+  const bundled = await loadExtension(dir, "build")
+  const code = bundled.release.backend?.local?.code
+  assert.ok(code)
+  const executed = join(root, "bundled-local-backend.mjs")
+  writeFileSync(executed, code)
+  const mod = await import(new URL("file://" + executed).href)
+  const instance = mod.default()
+  assert.equal(instance.functions.describe(), "obs-v5-true")
+
+  writeFileSync(join(dir, "server.ts"), 'import "../outside"\nexport default () => ({})')
+  await assert.rejects(loadExtension(dir, "build"))
 })

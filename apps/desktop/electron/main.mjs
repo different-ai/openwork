@@ -1959,6 +1959,7 @@ let prepareUpdaterForQuit = async (_canArm = () => true) => {};
 const localBackendSupervisor = createLocalBackendSupervisor({
   directory: userDataPath,
 });
+process.env.OPENWORK_LOCAL_EXTENSION_MCP_DISCOVERY = path.join(userDataPath, "local-extension-mcp.json");
 
 const quitSequencer = createQuitSequencer({
   stop: async () => {

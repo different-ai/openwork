@@ -1,6 +1,7 @@
 import { startupPhase } from "./startup-phase.js";
 import { takePreviewProviders } from "./module-dev-gateway.js";
 import { PREVIEW_MCP_NAME, previewMcpMap, previewMcpUnavailable, takePreviewMcp, waitForPreviewMcp } from "./module-dev-mcp.js";
+import { LOCAL_EXTENSION_MCP_NAME, localExtensionMcpMap } from "./local-extension-mcp.js";
 import { createAutomationEngines, type AutomationEngineRequest } from "./automation-engines.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { assertSandboxEngineIdle, probeV2EngineIdle, sandboxPolicyPending } from "./sandbox-engine-transition.js";
@@ -910,18 +911,21 @@ export function createEngineV2Preview(options: {
     if (!active) throw new Error("OpenCode v2 is not running");
     await assertProjectConfigReady();
     const effective = await readEffectiveRuntimeOpencodeConfig(config, location.workspaceId);
-    const runtime = previewMcpMap(runtimeMcpMap(effective), previewTools, location.workspaceId, directory);
+    const runtime = localExtensionMcpMap(previewMcpMap(runtimeMcpMap(effective), previewTools, location.workspaceId, directory));
     const previewServer = (name: string) => Boolean(previewTools && name === PREVIEW_MCP_NAME);
+    const localExtensionServer = (name: string) => name === LOCAL_EXTENSION_MCP_NAME;
     const agentPermissionRules = agentPermissionRulesOf(effective.managedPolicy);
     const mcpRules = agentPermissionRules.some((rule) => rule.action === "mcp");
     if (mcpRules) await active.refreshConfig();
     const organizationMcp = mcpRules ? await registeredOrganizationMcpServers(config, [location.workspaceId]) : {};
     const configured = new Map(Object.entries(runtime).flatMap(([name, value]) => {
-      if (agentPermissionEngineMcpDenial(agentPermissionRules, name, value, previewServer(name) ? {} : organizationMcp)) return [];
+      if (agentPermissionEngineMcpDenial(agentPermissionRules, name, value, previewServer(name) || localExtensionServer(name) ? {} : organizationMcp)) return [];
       const mapped = mapRuntimeMcpToV2(value, name);
       if (!mapped) return [];
       const serialized = JSON.stringify(mapped);
-      const fingerprint = previewServer(name) ? createHash("sha256").update(serialized).digest("hex") : serialized;
+      const fingerprint = previewServer(name) || localExtensionServer(name)
+        ? createHash("sha256").update(serialized).digest("hex")
+        : serialized;
       return [[name, { config: mapped, fingerprint }] as const];
     }));
     const { applied, attempts } = location;

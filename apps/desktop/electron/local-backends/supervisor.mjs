@@ -342,11 +342,37 @@ export function createLocalBackendSupervisor({
     return await mcpStarting
   }
 
+  function hasActiveAgentBackends() {
+    if (!session || disposed) return false
+    for (const entry of instances.values()) {
+      if (entry.stopping) continue
+      const scope = {
+        organizationId: entry.organizationId,
+        memberId: entry.memberId,
+        providerId: entry.provider.id,
+        digest: entry.provider.digest,
+      }
+      if (!grants.isAgentToolsEnabled(scope)) continue
+      if (!isAssigned(entry.organizationId, entry.memberId, entry.provider.id, entry.provider.digest, entry.provider.revision)) continue
+      if (entry.release.backend.local.agentTools?.length || entry.offers.machines?.length) return true
+    }
+    return false
+  }
+
+  async function closeMcpIfUnused() {
+    if (hasActiveAgentBackends()) return
+    const current = mcpServer
+    mcpServer = null
+    mcpStarting = null
+    if (current) await current.close().catch(() => {})
+  }
+
   return Object.freeze({
     syncSession(next) {
       if (!next || !next.organizationId || !next.memberId || !Array.isArray(next.pins)) {
         session = null
         for (const key of [...instances.keys()]) stopInstance(key)
+        void closeMcpIfUnused()
         return
       }
       const pins = new Map()
@@ -369,6 +395,7 @@ export function createLocalBackendSupervisor({
           stopInstance(key)
         }
       }
+      void closeMcpIfUnused()
     },
 
     async registerRelease({ organizationId, memberId, provider, release }) {
@@ -420,6 +447,7 @@ export function createLocalBackendSupervisor({
           stopInstance(key)
         }
       }
+      void closeMcpIfUnused()
       return this.status({ organizationId, memberId, providerId, digest })
     },
 

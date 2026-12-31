@@ -222,6 +222,7 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
     const engineEnv: Record<string, string | undefined> = {
       ...(process.env.OPENWORK_DEV_MODE ? { OPENWORK_DEV_MODE: process.env.OPENWORK_DEV_MODE } : {}),
       ...(process.env.OPENWORK_UI_CONTROL_DISCOVERY ? { OPENWORK_UI_CONTROL_DISCOVERY: process.env.OPENWORK_UI_CONTROL_DISCOVERY } : {}),
+      ...(process.env.OPENWORK_LOCAL_EXTENSION_MCP_DISCOVERY ? { OPENWORK_LOCAL_EXTENSION_MCP_DISCOVERY: process.env.OPENWORK_LOCAL_EXTENSION_MCP_DISCOVERY } : {}),
       OPENWORK_SERVER_URL: serverUrl,
       OPENWORK_SERVER_TOKEN: config.token,
       OPENCODE_CONFIG: runtimeConfigPath,

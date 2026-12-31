@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url"
-import { posix } from "node:path"
+import { isBuiltin } from "node:module"
+import { posix, resolve as resolvePath } from "node:path"
 import { build } from "esbuild"
 import ts from "typescript"
 import { generateClient } from "../backend/generate.mjs"
@@ -158,7 +159,7 @@ export async function compileGuest(read, entry) {
   return bundle.outputFiles[0].text
 }
 
-export async function compileLocalBackend(read, entry) {
+export async function compileLocalBackend(read, entry, sourceDir) {
   const localExtensions = [".ts", ".mts", ".js", ".mjs", ".json"]
   const files = new Map()
   let size = 0
@@ -166,7 +167,7 @@ export async function compileLocalBackend(read, entry) {
     const relative = posix.join(posix.dirname(importer), name)
     if (posix.isAbsolute(name) || relative.split("/").some(part =>
       !part || part.startsWith(".") || part === "node_modules" || /[:\\?#\p{Cc}\p{Cf}]/u.test(part))) {
-      throw new Error("Local backends can only import node: built-ins and local files inside this extension.")
+      throw new Error("Local backends can only import node built-ins, installed npm dependencies, and local files inside this extension.")
     }
     const ext = posix.extname(relative)
     const candidates = ext ? [relative] : [relative, relative + "/index"].flatMap(base => localExtensions.map(suffix => base + suffix))
@@ -186,14 +187,26 @@ export async function compileLocalBackend(read, entry) {
   }
   const bundle = await build({
     bundle: true, write: false, metafile: true, format: "esm", platform: "node", target: "node22",
-    keepNames: true, charset: "utf8", legalComments: "inline", logLevel: "silent", tsconfigRaw: {},
+    minifySyntax: true, minifyWhitespace: true, keepNames: true, charset: "utf8", legalComments: "inline",
+    logLevel: "silent", tsconfigRaw: {},
+    banner: { js: 'import { createRequire as __openworkCreateRequire } from "node:module"; const require = __openworkCreateRequire(import.meta.url);' },
     entryPoints: [entry],
     plugins: [{ name: "openwork-local-backend", setup(engine) {
-      engine.onResolve({ filter: /.*/ }, ref => {
+      engine.onResolve({ filter: /.*/ }, async ref => {
         if (ref.kind === "entry-point") return resolve("", ref.path)
-        if (ref.path.startsWith("node:")) return { path: ref.path, external: true }
-        if (/^\.\.?\//.test(ref.path)) return resolve(ref.importer, ref.path)
-        throw new Error("Local backends can only import node: built-ins and local files inside this extension.")
+        if (isBuiltin(ref.path)) return { path: ref.path, external: true }
+        if (ref.namespace === "local-backend") {
+          if (/^\.\.?\//.test(ref.path)) return resolve(ref.importer, ref.path)
+          if (sourceDir && !posix.isAbsolute(ref.path)) {
+            const resolved = await engine.resolve(ref.path, {
+              kind: ref.kind,
+              resolveDir: resolvePath(sourceDir, posix.dirname(ref.importer)),
+            })
+            if (!resolved.errors.length) return resolved
+          }
+          throw new Error("Local backends can only import node built-ins, installed npm dependencies, and local files inside this extension.")
+        }
+        return undefined
       })
       engine.onLoad({ filter: /.*/, namespace: "local-backend" }, ref => files.get(ref.path))
     } }],
