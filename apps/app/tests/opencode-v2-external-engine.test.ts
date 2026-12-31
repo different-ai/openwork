@@ -349,3 +349,48 @@ test("Desktop binds only the chosen behavior to a prompt and rechecks its pin be
   }
   expect(native.requests.filter(path => path.endsWith("/prompt"))).toHaveLength(1);
 });
+
+test("local Codex offers native Persistent without an extension and drops stale or unsupported selections", async () => {
+  const native = nativeEngine();
+  const astra = { providerID: "openai", modelID: "gpt-6.3-astra" };
+  const persistent = { id: "persistent", settings: { reasoningEffort: "disabled" } };
+  const entry = { providerID: astra.providerID, id: astra.modelID, enabled: true,
+    variants: [{ id: "high" }, persistent] };
+  let catalog = [entry];
+  useGlobalFetch(async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url.endsWith("/api/model")) return Response.json({ data: catalog });
+    return native.serve(request);
+  });
+  const client = createClientV2(localBase, "/workspace", {});
+  const { getModelBehaviorOptions } = await import("../src/app/lib/model-behavior");
+  const choices = async () => {
+    const current = (await client.config.providers()).data?.providers[0];
+    return getModelBehaviorOptions(current?.id ?? "", current?.models[catalog[0].id]);
+  };
+  expect((await choices()).map(option => option.value)).toEqual([null, "high", "persistent"]);
+  expect((await choices()).at(-1)?.description).toContain("24 hours");
+  const message = { sessionID: "ses_native", model: astra, agent: "build", variant: "persistent",
+    parts: [{ type: "text", text: "Review" }] };
+  expect((await client.session.setModel(message)).error).toBeUndefined();
+  expect((await client.session.promptAsync(message)).error).toBeUndefined();
+  expect(native.bodies.get("POST /api/session/ses_native/model")).toEqual({
+    model: { providerID: "openai", id: astra.modelID, variant: "persistent" },
+  });
+  expect(native.rawBodies.join(" ")).not.toContain("persistentVariant");
+  for (const override of [{ enabled: false }, { providerID: "ipr_test" }, { id: "gpt-5" },
+    { variants: [persistent, persistent] }, { variants: [{ ...persistent, disabled: true }] },
+    { variants: [{ id: "persistent" }] }, { variants: [{ id: "high" }] }]) {
+    catalog = [{ ...entry, ...override }];
+    expect((await choices()).some(option => option.value === "persistent")).toBe(false);
+    expect((await client.session.setModel(message)).error).toMatchObject({ operation: "model.persistent" });
+    expect((await client.session.promptAsync(message)).error).toMatchObject({ operation: "model.persistent" });
+  }
+  expect(native.requests.filter(path => path.endsWith("/prompt"))).toHaveLength(1);
+  catalog = [entry];
+  const external = externalEngine({ prompt: async () => { throw new Error("Unexpected dispatch"); } });
+  const cloud = createClientV2(externalBase, "/workspace", {});
+  expect((await cloud.session.promptAsync(message)).error).toMatchObject({ operation: "model.persistent" });
+  expect((await cloud.session.setModel(message)).error).toMatchObject({ operation: "model.persistent" });
+  expect(external.requests).toHaveLength(0);
+});

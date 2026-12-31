@@ -87,13 +87,14 @@ export function ModelPickerPanel(props: ModelPickerPanelProps) {
     (effort ? backButtonRef.current : effortButtonRef.current)?.focus({ preventScroll: true });
   }, [effort]);
   const selected = options.find((option) => option.providerID === current.providerID && option.modelID === current.modelID && !option.disabled);
-  const approval = React.useContext(InstalledBehavior);
+  const installed = React.useContext(InstalledBehavior);
+  const behaviorOptions = selected?.behaviorOptions ?? props.fallbackBehaviorOptions ?? [];
+  const approval = behaviorOptions.some(option => option.value === "persistent") ? undefined : installed;
   const approvals = React.useContext(InstalledBehaviors);
   const available = props.onPersistentChange && props.catalogState.state === "ready" && !props.retainedSelection
     ? [approval, ...approvals].flatMap(grant => persistentOption(selected, grant) ?? []) : [];
   const chosen = props.persistent && currentPersistentTurn(props.persistent, selected)
     ? available.find(turn => persistentMatches(turn, props.persistent)) : undefined;
-  const behaviorOptions = selected?.behaviorOptions ?? props.fallbackBehaviorOptions ?? [];
   const selectedBehavior = getModelBehaviorSelection([...behaviorOptions], behaviorValue);
   const controls = getModelBehaviorControls(selectedBehavior.options, props.persistent ? null : selectedBehavior.value);
   const standardEffort = behaviorValue !== null || behaviorOptions.some((option) => option.value !== null);
@@ -121,7 +122,10 @@ export function ModelPickerPanel(props: ModelPickerPanelProps) {
           onBehaviorChange?.(option.value);
           setEffort(false);
         }}>
-          {option.label}{!props.persistent && option.value === behaviorValue ? <Check className="size-4" /> : null}
+          {option.value === "persistent" ? <span className="min-w-0 text-left">
+            {option.label}
+            <span className="block text-xs font-normal text-muted-foreground">24-hour budget · May use more tokens</span>
+          </span> : option.label}{!props.persistent && option.value === behaviorValue ? <Check className="size-4" /> : null}
         </Button>
       </PublicPart>)}
       {available.map(turn => <PublicPart key={turn.variant} path="models.picker.effort.option" value={{ selected: turn === chosen, defaultOption: false }}>
