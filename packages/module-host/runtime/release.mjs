@@ -13,6 +13,9 @@ export function checkBackend(release) {
   if (release.backend.provides?.functions?.some(name => !reviewed.descriptor.functions.some(fn => fn.name === name))) {
     throw new Error("Publish only declared backend functions.")
   }
+  if (release.backend.local?.agentTools?.some(name => !reviewed.descriptor.functions.some(fn => fn.name === name && fn.tool === true))) {
+    throw new Error("Publish only declared tool functions as local agent tools.")
+  }
   return reviewed
 }
 

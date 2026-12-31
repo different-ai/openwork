@@ -625,3 +625,67 @@ test("why checks the current account only, validates the identity and never requ
   assert.equal(await invalid.run("extensions", "why", "../source", ...orgOption), 1)
   assert.equal(invalid.calls.length, 0)
 })
+
+test("local backend extensions compile node entries, validate agent tools and skip remote binding warnings", async t => {
+  const root = mkdtempSync(join(tmpdir(), "extension-local-backend-"))
+  const dir = join(root, "local-device")
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(dir)
+  const localDescriptor = {
+    protocol: "openwork.backend.v1",
+    id: "local-device",
+    revision: "1",
+    functions: [
+      {
+        name: "describe",
+        description: "Read local device status.",
+        tool: true,
+        permissions: [],
+        input: { type: "object", properties: {}, required: [], additionalProperties: false },
+        output: { type: "string" },
+      },
+      {
+        name: "internalReset",
+        description: "Reset local device.",
+        tool: false,
+        permissions: [],
+        input: { type: "object", properties: {}, required: [], additionalProperties: false },
+        output: { type: "boolean" },
+      },
+    ],
+  }
+  writeFileSync(join(dir, "openwork.json"), JSON.stringify({
+    id: "local-device", name: "Local Device", version: "1.0.0", permissions: [], requiredPermissions: [],
+  }))
+  writeFileSync(join(dir, "server.ts"), [
+    'import { basename } from "node:path"',
+    "export default function createBackend({ dataDir }: { dataDir: string }) {",
+    "  return { functions: { describe: () => basename(dataDir), internalReset: () => true } }",
+    "}",
+  ].join("\n"))
+  const writeBackend = (patch: Record<string, unknown> = {}) => writeFileSync(join(dir, "backend.json"), JSON.stringify({
+    binding: "local",
+    descriptor: localDescriptor,
+    provides: { functions: ["describe"], channels: [{ id: "preview", control: false }] },
+    local: { runtime: "node", entry: "server.ts", platforms: ["darwin", "linux"], programs: ["ffmpeg"], agentTools: ["describe"] },
+    ...patch,
+  }))
+  writeBackend({ local: { runtime: "node", entry: "server.ts", agentTools: ["internalReset"] } })
+  await assert.rejects(loadExtension(dir, "build"))
+  writeBackend({ binding: "remote-name" })
+  await assert.rejects(loadExtension(dir, "build"))
+  writeBackend()
+  const out = join(root, "local-device.json")
+  const cli = harness()
+  assert.equal(await cli.run("extensions", "build", dir, "--out", out, "--json"), 0, cli.err.join("\n"))
+  const built = JSON.parse(cli.out.join(""))
+  assert.equal(built.backend.binding, "local")
+  assert.deepEqual(built.backend.local.agentTools, ["describe"])
+  assert.deepEqual(built.backend.local.programs, ["ffmpeg"])
+  const loaded = await loadExtension(out)
+  assert.equal(loaded.release.backend?.local?.abi, 1)
+  const installer = pilots({ installations: [] })
+  assert.equal(await installer.run("extensions", "install", out, ...orgOption, "--approve", loaded.digest, "--none", "--dry-run", "--json"), 0, installer.err.join("\n"))
+  const plan = JSON.parse(installer.out.join(""))
+  assert.equal(plan.backendValidation, undefined)
+})

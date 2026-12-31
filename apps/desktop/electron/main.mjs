@@ -95,6 +95,8 @@ import {
 } from "./linux-desktop-integration.mjs";
 import { automationRunnerDisabledReason, COMPUTER_DISCONNECTED_ERROR, createComputerDescriber, createDesktopAutomationRunner, normalizeRunnerBaseUrl } from "./automation-runner.mjs";
 import { createComputerTerminalHost, loadComputerTerminalHost, registerComputerTerminalIpc } from "./computer-terminal-host.mjs";
+import { createLocalBackendSupervisor } from "./local-backends/supervisor.mjs";
+import { registerLocalBackendIpc } from "./local-backends/ipc.mjs";
 import { createComputerRequestAnswers } from "./session-runner-computer-requests.mjs";
 import { applyDesktopEngineForcePolicy } from "./engine-force-policy.mjs";
 import {
@@ -1954,10 +1956,15 @@ const keepAwakeSenders = new Set();
 
 let prepareUpdaterForQuit = async (_canArm = () => true) => {};
 
+const localBackendSupervisor = createLocalBackendSupervisor({
+  directory: userDataPath,
+});
+
 const quitSequencer = createQuitSequencer({
   stop: async () => {
     // No secret outlives the app, nor the wait for the rest to shut down.
     const terminalStopped = computerTerminalHost.clearCredential();
+    const localBackendsStopped = localBackendSupervisor.stopAll();
     browserSecrets.clear();
     keepAwake.releaseAll();
     showShutdownScreen();
@@ -1969,6 +1976,7 @@ const quitSequencer = createQuitSequencer({
       uiControlServer.stop(),
       computerControl.reset(true),
       terminalStopped,
+      localBackendsStopped,
     ]);
   },
   quit: () => {
@@ -3539,6 +3547,30 @@ const isComputerTerminalSender = registerComputerTerminalIpc({
   document: desktopDocument,
   assertActivation: assertDesktopActivation,
   isQuitting: quitInProgress,
+});
+
+registerLocalBackendIpc({
+  ipcMain,
+  supervisor: localBackendSupervisor,
+  isMainFrame: (event) => Boolean(mainWindow) && event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame,
+  confirmEnable: async ({ release, agentTools, programs }) => {
+    if (!mainWindow || quitInProgress()) return false;
+    const details = [
+      `Extension: ${release.name} (${release.id} ${release.version})`,
+      programs.length ? `Declared local programs: ${programs.join(", ")}` : "Declared local programs: none",
+      agentTools ? "Includes approved agent tools for local chat." : "UI access only (no agent tools).",
+    ].join("\n");
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: "question",
+      buttons: ["Allow on this computer", "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+      title: `Enable ${release.name} locally`,
+      message: `Allow ${release.name} to run its local backend on this computer?`,
+      detail: details,
+    });
+    return response === 0;
+  },
 });
 
 // ── Terminal IPC ────────────────────────────────────────────────────────

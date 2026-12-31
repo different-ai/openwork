@@ -64,7 +64,7 @@ const ack = () => json({ ok: true })
 
 // A single provider instance owns a lease. Route by lease key or use an
 // equivalent single-writer store if running multiple provider replicas.
-export function createProvider({ token, organizationId, descriptor: raw, functions = {}, channels = {}, machines = {}, maxLeases = 32 }) {
+export function createProvider({ token, organizationId, descriptor: raw, functions = {}, channels = {}, machines = {}, maxLeases = 32, allowAgentTools = false }) {
   const descriptor = parseDescriptor(raw)
   id.parse(organizationId)
   requireAccess(typeof token === "string" && /^[A-Za-z0-9._~+/-]+=*$/.test(token))
@@ -156,10 +156,13 @@ export function createProvider({ token, organizationId, descriptor: raw, functio
     requireAccess(pathname === "/v1/invoke" && data.protocol === descriptor.protocol &&
       data.id === descriptor.id && data.revision === descriptor.revision && id.safeParse(data.requestId).success)
     const { actor, name, requestId } = data
-    requireAccess(actor?.kind === "person" && actor.installationId === descriptor.id &&
-      actor.actorId === actor.memberId && id.safeParse(actor.memberId).success && actor.organizationId === organizationId)
+    const personActor = actor?.kind === "person" && actor.actorId === actor.memberId
+    const agentActor = allowAgentTools && actor?.kind === "agent" && actor.actorId !== actor.memberId && id.safeParse(actor.actorId).success
+    requireAccess((personActor || agentActor) && actor.installationId === descriptor.id &&
+      id.safeParse(actor.memberId).success && actor.organizationId === organizationId)
     const fn = descriptor.functions.find(item => item.name === name)
-    requireAccess(fn && Object.hasOwn(functions, name) && JSON.stringify(data.permissions) === JSON.stringify(fn.permissions))
+    requireAccess(fn && (!agentActor || fn.tool === true) && Object.hasOwn(functions, name) &&
+      JSON.stringify(data.permissions) === JSON.stringify(fn.permissions))
     const context = workspaceContext(data.workspace, signal)
     const invoke = () => functions[name](validated(fn.input, data.input), {
       actor, requestId, signal, workspace: context.workspace,

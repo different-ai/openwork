@@ -1,4 +1,5 @@
 import type { DesktopAgentPermissionRule } from "@openwork/types/den/desktop-policies";
+import type { DesktopLocalBackendBridge } from "./desktop-types";
 import { nativeDeepLinkEvent } from "./deep-link-bridge";
 
 export type * from "./desktop-types";
@@ -153,6 +154,7 @@ declare global {
         onPrivateValues?: (callback: (payload: { sessionId: string }) => void) => () => void;
       };
       computerTerminal?: ComputerTerminalBridge;
+      localBackends?: DesktopLocalBackendBridge;
       dictation?: {
         onEvent?: (callback: (payload: SpeechDictationEvent) => void) => () => void;
       };

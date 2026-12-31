@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto"
 import { z } from "zod"
-import { reviewDescriptor, validated } from "../../../../packages/module-host/backend/index.mjs"
+import { reviewDescriptor, validated } from "@openwork/module-host/backend"
 
 const slug = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)
 const id = z.uuidv4()
@@ -13,13 +13,13 @@ const request = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("close"), id, handle: id }),
 ])
 
-export function serveLocalBackend({ port, signal, scope, service, descriptor: raw, descriptorDigest, offers, authorize, reserve, safe }) {
+export function serveLocalBackend({ port, signal, scope, service, descriptor: raw, descriptorDigest, offers, authorize, reserve, safe, allowSelf = false }) {
   scope = structuredClone(scope)
   offers = structuredClone(offers)
   const descriptor = reviewDescriptor(raw)
   if (descriptor.digest !== descriptorDigest || descriptor.descriptor.id !== scope.provider.id ||
       scope.actor.kind !== "person" || scope.actor.organizationId !== scope.organizationId ||
-      scope.provider.id === scope.consumer.id || typeof authorize !== "function" || typeof reserve !== "function" || typeof safe !== "function") throw new Error("Local service unavailable")
+      (!allowSelf && scope.provider.id === scope.consumer.id) || typeof authorize !== "function" || typeof reserve !== "function" || typeof safe !== "function") throw new Error("Local service unavailable")
   const life = new AbortController()
   const active = AbortSignal.any([life.signal, signal])
   const leases = new Map()
@@ -57,7 +57,8 @@ export function serveLocalBackend({ port, signal, scope, service, descriptor: ra
   async function run(call) {
     if (call.op === "invoke") {
       const fn = descriptor.descriptor.functions.find(entry => entry.name === call.name)
-      if (!fn || !offers.functions?.includes(call.name)) throw new Error("Unavailable")
+      const selfCall = allowSelf && scope.provider.id === scope.consumer.id
+      if (!fn || (!selfCall && !offers.functions?.includes(call.name))) throw new Error("Unavailable")
       const permission = `service.${scope.provider.id}.${call.name}`
       await check(permission)
       const actual = reviewDescriptor(await service.describe({ signal: active }))

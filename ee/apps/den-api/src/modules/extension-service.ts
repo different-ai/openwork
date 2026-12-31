@@ -4,7 +4,7 @@ import {
   actionFor, describeBackend, remoteBackend, reviewDescriptor, reviewInstallation, validated, type Call, type Descriptor, type WorkspaceView,
 } from "@openwork/module-host/backend"
 import {
-  extensionManifest, verifyExtensionRelease, type ExtensionInvocation, type ExtensionManifest,
+  extensionManifest, isLocalBackend, sha256, verifyExtensionRelease, type ExtensionInvocation, type ExtensionManifest,
   type ExtensionPin, type ExtensionRelease,
 } from "@openwork/types/extensions"
 import { z } from "zod"
@@ -189,11 +189,22 @@ async function invokeComputer(options: Invocation, release: ExtensionRelease) {
   return checked
 }
 
+function localBackendActions(release: ExtensionManifest) {
+  if (!isLocalBackend(release.backend) || release.backend.binding !== "local" || release.permissions.length) return deny()
+  const review = reviewDescriptor(release.backend.descriptor)
+  if (review.descriptor.id !== release.id || review.permissions.length) return deny()
+  const functions = review.descriptor.functions
+  if (release.backend.provides?.functions?.some(name => !functions.some(fn => fn.name === name))) return deny()
+  if (release.backend.local.agentTools?.some(name => !functions.some(fn => fn.name === name && fn.tool === true))) return deny()
+  return [...review.actions]
+}
+
 export function extensionServices(file: string | undefined) {
   const configured = operatorPolicy(file)
 
   function backendActions(release: ExtensionManifest, organizationId: string) {
     if (!release.backend) return []
+    if (isLocalBackend(release.backend)) return localBackendActions(release)
     if (isComputerBinding(release.backend.binding)) return computerFunctions(release).map(fn => fn.action)
     const { exposed } = authorize(configured, release, organizationId)
     return exposed.map(fn => actionFor(release.id, fn.name))
@@ -201,6 +212,13 @@ export function extensionServices(file: string | undefined) {
 
   async function validateBackend(release: ExtensionRelease, organizationId: string, signal?: AbortSignal) {
     if (!release.backend) return
+    if (isLocalBackend(release.backend)) {
+      signal?.throwIfAborted()
+      localBackendActions(release)
+      if (await sha256(release.backend.local.code) !== release.backend.local.sha256) return deny()
+      signal?.throwIfAborted()
+      return
+    }
     if (isComputerBinding(release.backend.binding)) {
       signal?.throwIfAborted()
       if (!release.client) return deny()
@@ -220,6 +238,7 @@ export function extensionServices(file: string | undefined) {
     const signal = AbortSignal.any([options.signal, AbortSignal.timeout(30_000)])
     const release = await verifyExtensionRelease(options.release, pin.digest)
     if (pin.id !== release.id || pin.version !== release.version || !pin.actions.includes(call.action)) return deny()
+    if (isLocalBackend(release.backend)) return deny()
     if (isComputerBinding(release.backend?.binding)) return invokeComputer(options, release)
     const auth = authorize(configured, release, actor.organizationId)
     const { descriptor } = auth.review
@@ -264,7 +283,7 @@ export function extensionServices(file: string | undefined) {
 
   function providerBinding(release: ExtensionManifest, organizationId: string, digest: string,
     access: { machine: string } | { id: string; digest: string; permissions: string[] }) {
-    if (isComputerBinding(release.backend?.binding)) return deny()
+    if (isLocalBackend(release.backend) || isComputerBinding(release.backend?.binding)) return deny()
     const auth = authorize(configured, release, organizationId)
     const publication = auth.selected.publication
     if (!publication || publication.digest !== digest || !release.backend?.provides) return deny()

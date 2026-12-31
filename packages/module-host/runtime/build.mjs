@@ -157,3 +157,50 @@ export async function compileGuest(read, entry) {
   })
   return bundle.outputFiles[0].text
 }
+
+export async function compileLocalBackend(read, entry) {
+  const localExtensions = [".ts", ".mts", ".js", ".mjs", ".json"]
+  const files = new Map()
+  let size = 0
+  function resolve(importer, name) {
+    const relative = posix.join(posix.dirname(importer), name)
+    if (posix.isAbsolute(name) || relative.split("/").some(part =>
+      !part || part.startsWith(".") || part === "node_modules" || /[:\\?#\p{Cc}\p{Cf}]/u.test(part))) {
+      throw new Error("Local backends can only import node: built-ins and local files inside this extension.")
+    }
+    const ext = posix.extname(relative)
+    const candidates = ext ? [relative] : [relative, relative + "/index"].flatMap(base => localExtensions.map(suffix => base + suffix))
+    for (const path of candidates) {
+      const extension = posix.extname(path)
+      if (!localExtensions.includes(extension) || path.endsWith(".d.ts")) break
+      if (files.has(path)) return { path, namespace: "local-backend" }
+      const contents = read(path, true)
+      if (contents === undefined) continue
+      size += Buffer.byteLength(contents)
+      if (files.size >= 96 || size > 4 * 1024 * 1024) throw new Error("A local backend can use up to 96 local source files and 4 MiB.")
+      const loader = extension === ".mts" ? "ts" : extension === ".mjs" ? "js" : extension.slice(1)
+      files.set(path, { contents, loader })
+      return { path, namespace: "local-backend" }
+    }
+    throw new Error("Expected a local .ts, .mts, .js, .mjs or .json file for the local backend.")
+  }
+  const bundle = await build({
+    bundle: true, write: false, metafile: true, format: "esm", platform: "node", target: "node22",
+    keepNames: true, charset: "utf8", legalComments: "inline", logLevel: "silent", tsconfigRaw: {},
+    entryPoints: [entry],
+    plugins: [{ name: "openwork-local-backend", setup(engine) {
+      engine.onResolve({ filter: /.*/ }, ref => {
+        if (ref.kind === "entry-point") return resolve("", ref.path)
+        if (ref.path.startsWith("node:")) return { path: ref.path, external: true }
+        if (/^\.\.?\//.test(ref.path)) return resolve(ref.importer, ref.path)
+        throw new Error("Local backends can only import node: built-ins and local files inside this extension.")
+      })
+      engine.onLoad({ filter: /.*/, namespace: "local-backend" }, ref => files.get(ref.path))
+    } }],
+  })
+  const [output] = Object.values(bundle.metafile.outputs)
+  if (bundle.outputFiles.length !== 1 || (!output.exports.includes("default") && !output.exports.includes("createBackend"))) {
+    throw new Error("Local backend entry must export default or createBackend.")
+  }
+  return bundle.outputFiles[0].text
+}
