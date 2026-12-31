@@ -70,7 +70,7 @@ export function LibraryToolbar(props: {
   ] as const;
   const choose = (kind: LibraryAddKind) => kind === "connection" ? props.onBrowse() : props.onAdd(kind);
   const browseOnly = props.restricted && action === "connection";
-  const primaryAction = action === "model" ? { label: t("extensions.manage_providers") } : options.find(item => item.kind === action) ?? options[0];
+  const primaryAction = options.find(item => item.kind === action) ?? options[0];
   const needsCreate = action === "skill" || action === "plugin";
   const disabled = Boolean(props.disabledReason);
   return (
@@ -124,14 +124,24 @@ export function LibraryToolbar(props: {
             </PublicPart>
           ) : (
             <div className="ml-auto inline-flex shrink-0 items-stretch" role="group" aria-label={t("extensions.library_actions")}>
-              <PublicPart path="library.toolbar.add" value={{ kind: action, label: primaryAction.label, Icon: action === "model" ? Settings2 : browseOnly ? Compass : Plus, disabled: needsCreate && disabled, browseOnly }}>
+              {action === "model" ? (
+                <PublicPart path="library.toolbar.manageModels" value={{ label: t("extensions.manage_providers"), Icon: Settings2 }}>
+                  {({ label, Icon }) => (
+                    <Button ref={focusTrigger} size="sm" className="rounded-l-lg rounded-r-none border-0 pr-2.5 text-[13px]" onClick={props.onManageModels}>
+                      <Icon strokeWidth={1.5} />{label}
+                    </Button>
+                  )}
+                </PublicPart>
+              ) : (
+              <PublicPart path="library.toolbar.add" value={{ kind: action, label: primaryAction.label, Icon: browseOnly ? Compass : Plus, disabled: needsCreate && disabled, browseOnly }}>
                 {({ label, Icon, disabled }) => (
                   <Button ref={focusTrigger} size="sm" className="rounded-l-lg rounded-r-none border-0 pr-2.5 text-[13px]" disabled={disabled}
-                    title={needsCreate ? props.disabledReason : undefined} onClick={() => action === "model" ? props.onManageModels?.() : choose(action)}>
+                    title={needsCreate ? props.disabledReason : undefined} onClick={() => choose(action)}>
                     <Icon strokeWidth={1.5} />{label}
                   </Button>
                 )}
               </PublicPart>
+              )}
               <DropdownMenu>
                 <PublicPart path="library.toolbar.more" value={{ label: t("extensions.more_library_actions"), Icon: ChevronDown, restricted: props.restricted }}>
                   {({ label, Icon }) => (
