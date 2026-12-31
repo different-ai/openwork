@@ -32,6 +32,7 @@ import {
   Tag,
   Trash2,
   RotateCcw,
+  RefreshCw,
   FolderOpen,
   X,
 } from "lucide-react";
@@ -47,6 +48,7 @@ import type {
   WorkspaceSessionGroup,
 } from "../../../../app/types";
 import {
+  formatRelativeTime,
   getWorkspaceTaskLoadErrorDisplay,
   isWindowsPlatform,
 } from "../../../../app/utils";
@@ -662,6 +664,7 @@ export type AppSidebarProps = {
   sessionNumberShortcuts: SessionNumberShortcutsState;
   workspaceSessionGroups: WorkspaceSessionGroup[];
   chatHistoryStatus?: ChatHistoryStatus;
+  chatHistoryPreview?: SidebarContextValue["chatHistoryPreview"];
   onRetryChatHistory?: () => void;
   selectedWorkspaceId: string;
   developerMode: boolean;
@@ -827,6 +830,9 @@ function AppSidebarContent(props: AppSidebarProps) {
     projects: props.projects?.active,
     chatGroups: props.projects?.chatGroups,
     draftScope: props.draftScope,
+    chatHistoryPreview: props.chatHistoryPreview?.length ? props.chatHistoryPreview.filter(row =>
+      !hiddenSessionIds?.has(row.id) && !hiddenRuns?.get(row.workspaceId)?.has(row.id)) : undefined,
+    onRetryChatHistory: props.onRetryChatHistory,
     parentSideChats: parentSideChatIndex !== undefined,
     sideChatDisclosure,
     sideChatStatusById: props.sideChatStatusById,
@@ -1041,6 +1047,9 @@ function AppSidebarContent(props: AppSidebarProps) {
             </div>)}
             {projects?.active ? null : feed ? <SessionFeedList feed={feed} {...history} /> : (
               <PublicPart path="sidebar.workspaces.list" value={{ count: visibleWorkspaceGroups.length }}>
+                {!visibleWorkspaceGroups.length && history.historyStatus && history.historyStatus !== "ready" && (
+                  <EmptySessionFeed status={history.historyStatus} hasOtherChats={false} onRetry={history.onRetryHistory} />
+                )}
                 <Reorder.Group
                   as="div"
                   axis="y"
@@ -1661,8 +1670,37 @@ function FeedRows({ rows, draggable }: { rows: readonly VisibleFeedRow[]; dragga
   );
 }
 
-function EmptySessionFeed({ status, hasOtherChats, onRetry }: {
+function SavedChatRows({ rows, failed, onRetry }: {
+  rows: NonNullable<SidebarContextValue["chatHistoryPreview"]>;
+  failed: boolean;
+  onRetry?: () => void;
+}) {
+  const savedAt = Math.min(...rows.map(row => row.savedAt));
+  return (
+    <>
+      <div className="min-w-0 px-3 py-1 text-muted-foreground" data-chat-history-preview>
+        <PublicPart path="sidebar.feed.history.preview" value={{
+          label: t("workspace_list.saved_chats", { time: formatRelativeTime(savedAt) }), count: rows.length, failed,
+        }}>
+          {({ label }) => <div role="status" className="flex h-6 items-center gap-1.5 text-xs">
+            {!failed && <RefreshCw className="size-3 motion-safe:animate-spin" aria-hidden />}
+            <span className="truncate">{label}</span>
+          </div>}
+        </PublicPart>
+        {rows.map(row => (
+          <PublicPart key={JSON.stringify([row.workspaceId, row.id])} path="sidebar.feed.history.preview.row" value={{}}>
+            <div className="truncate py-1.5 text-sm">{getDisplaySessionTitle(row.title)}</div>
+          </PublicPart>
+        ))}
+      </div>
+      {failed && <EmptySessionFeed status="failed" hasOtherChats onRetry={onRetry} refreshing />}
+    </>
+  );
+}
+
+function EmptySessionFeed({ status, hasOtherChats, onRetry, refreshing }: {
   status: ChatHistoryStatus;
+  refreshing?: boolean;
   hasOtherChats: boolean;
   onRetry?: () => void;
 }) {
@@ -1678,7 +1716,7 @@ function EmptySessionFeed({ status, hasOtherChats, onRetry }: {
   );
   if (status === "failed") return (
     <div role="alert" data-chat-history-failed className="flex flex-wrap items-center gap-x-2 px-5 py-3 text-xs text-muted-foreground">
-      <PublicPart path="sidebar.feed.history.failed" value={{ label: t("workspace_list.chats_load_failed") }}>
+      <PublicPart path="sidebar.feed.history.failed" value={{ label: refreshing ? t("workspace_list.chats_refresh_failed") : t("workspace_list.chats_load_failed") }}>
         {({ label }) => <span>{label}</span>}
       </PublicPart>
       {onRetry ? <PublicPart path="sidebar.feed.history.retry" value={{ label: t("common.retry") }}>
@@ -1701,7 +1739,7 @@ type FeedHistory = {
 };
 
 export function SessionFeedList({ feed, historyStatus = "ready", hasOtherChats = false, onRetryHistory }: FeedHistory & { feed: SessionFeed }) {
-  const { sideChatDisclosure, projects } = useSidebarContext();
+  const { sideChatDisclosure, projects, chatHistoryPreview } = useSidebarContext();
   const visibleSections = React.useMemo(() => feed.sections.map(({ section, entries }) => ({
     section,
     rows: flattenVisibleFeedRows(entries, sideChatDisclosure ? (workspaceId, parentId) =>
@@ -1770,7 +1808,9 @@ export function SessionFeedList({ feed, historyStatus = "ready", hasOtherChats =
   return (
     <div data-sidebar-feed className="flex flex-col pb-2">
       {visibleSections.map(({ section: key, rows }) => section(key, key === "all" ? null : FEED_SECTION_LABEL[key](), rows))}
-      {feed.sections.length === 0 ? (
+      {chatHistoryPreview?.length && historyStatus !== "ready" ? (
+        <SavedChatRows rows={chatHistoryPreview} failed={historyStatus === "failed"} onRetry={onRetryHistory} />
+      ) : feed.sections.length === 0 ? (
         <EmptySessionFeed status={historyStatus} hasOtherChats={hasOtherChats} onRetry={onRetryHistory} />
       ) : null}
     </div>
@@ -2117,6 +2157,9 @@ function WorkspaceSidebarGroup({
   const ctx = useSidebarContext();
   const workspace = group.workspace;
   const workspaceDraft = useNewSessionDraft(workspace.id);
+  const preview = ctx.chatHistoryPreview?.filter(row => row.workspaceId === workspace.id).slice(0, previewCount);
+  const waitingForChats = group.status === "loading" && group.sessions.length === 0;
+  const showSavedChats = preview?.length && (waitingForChats || group.status === "error");
 
   const isConnecting = ctx.connectingWorkspaceId === workspace.id;
   const connectionState: WorkspaceConnectionState = ctx.workspaceConnectionStateById[workspace.id] ?? {
@@ -2242,7 +2285,15 @@ function WorkspaceSidebarGroup({
 
             <CollapsibleContent className="pt-px">
               <SidebarMenuSub>
-                {group.status === "loading" && group.sessions.length === 0 ? null : activeSessions.length > 0 || ((wsGroups.length > 0 || workspaceDraft.hasDraft) && group.status !== "error") ? (
+                {showSavedChats && preview ? (
+                  <SidebarMenuSubItem>
+                    <SavedChatRows rows={preview} failed={group.status === "error"} onRetry={ctx.onRetryChatHistory} />
+                  </SidebarMenuSubItem>
+                ) : waitingForChats ? (
+                  workspace.workspaceType === "local" && <SidebarMenuSubItem>
+                    <EmptySessionFeed status="loading" hasOtherChats={false} />
+                  </SidebarMenuSubItem>
+                ) : activeSessions.length > 0 || ((wsGroups.length > 0 || workspaceDraft.hasDraft) && group.status !== "error") ? (
                   <>
                     {wsGroups.length > 0 ? (
                       <GroupedSessionList
@@ -2304,7 +2355,7 @@ function WorkspaceSidebarGroup({
                     </PublicPart>
                   </SidebarMenuSubItem>
                 )}
-                {(group.status === "loading" && group.sessions.length === 0) || (activeSessions.length === 0 && ((wsGroups.length === 0 && !workspaceDraft.hasDraft) || group.status === "error")) ? (
+                {waitingForChats || (activeSessions.length === 0 && ((wsGroups.length === 0 && !workspaceDraft.hasDraft) || group.status === "error")) ? (
                   wsGroups.length > 0 ? <GroupedSessionList
                     sessionRows={[]}
                     groups={wsGroups}
