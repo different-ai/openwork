@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { join, relative, resolve, isAbsolute } from "node:path";
 import { deleteEnv, mergeEnv } from "@openwork/paths";
 import { startupPhase } from "./startup-phase.js";
-import { engineSpawnTimeoutMs } from "./engine-spawn-timeout.js";
+import { DEFAULT_START_MS, engineSpawnTimeoutMs } from "./engine-spawn-timeout.js";
 import { randomUUID } from "node:crypto";
 import { appendEngineOutputTail, createEngineStartupLineReader } from "./engine-output.js";
 
@@ -135,8 +135,10 @@ type ManagedOpencodeServerOptions = {
   stateDir?: string;
 };
 
-export function engineStartupBudgetMs(lastOutputMs: number, minimumMs = 60_000): number {
-  return Math.max(minimumMs, Math.min(90_000, lastOutputMs + 15_000));
+const MAX_STARTUP_MS = 90_000;
+
+export function engineStartupBudgetMs(lastOutputMs: number, minimumMs = DEFAULT_START_MS): number {
+  return Math.max(minimumMs, Math.min(MAX_STARTUP_MS, lastOutputMs + 15_000));
 }
 
 export class ManagedOpencodeExitError extends Error {
@@ -200,6 +202,7 @@ async function startManagedOpencodeServer(
   options: ManagedOpencodeServerOptions,
   hostname: string,
   port: number,
+  firstAttemptStartedAt?: number,
 ): Promise<ManagedOpencodeServer> {
   const username = randomSecret();
   const password = randomSecret();
@@ -235,6 +238,9 @@ async function startManagedOpencodeServer(
 
   const processLifecycle = createManagedProcessClose(child);
 
+  const startedAt = firstAttemptStartedAt ?? performance.now();
+  const minimumMs = options.timeoutMs ?? engineSpawnTimeoutMs();
+  let retrySilentStart = false;
   let url: string;
   try {
     url = await new Promise<string>((resolve, reject) => {
@@ -242,12 +248,10 @@ async function startManagedOpencodeServer(
       let stdout = "";
       let stderr = "";
       let addressInUse = false;
-      const startedAt = performance.now();
-      const minimumMs = options.timeoutMs ?? engineSpawnTimeoutMs();
-      let budgetMs = minimumMs;
+      let budgetMs = firstAttemptStartedAt === undefined ? minimumMs : MAX_STARTUP_MS;
       const output = () => `stdout:\n${stdout}\nstderr:\n${stderr}`;
       const collect = (tail: string, text: string) => {
-        if (options.timeoutMs === undefined && text.trim()) {
+        if (firstAttemptStartedAt === undefined && options.timeoutMs === undefined && text.trim()) {
           budgetMs = engineStartupBudgetMs(Math.floor(performance.now() - startedAt), minimumMs);
         }
         addressInUse ||= /\bEADDRINUSE\b[\s\S]/.test((tail.length > 16 ? "_" : "") + tail.slice(-16) + text);
@@ -284,6 +288,8 @@ async function startManagedOpencodeServer(
           timeout = setTimeout(checkDeadline, Math.ceil(remaining));
           return;
         }
+        retrySilentStart = firstAttemptStartedAt === undefined && options.timeoutMs === undefined &&
+          minimumMs === DEFAULT_START_MS && !stdout && !stderr && processLifecycle.isAlive();
         fail(Object.assign(new Error(`Timeout waiting for OpenCode server after ${budgetMs}ms\n${output()}`), {
           code: "ENGINE_START_TIMEOUT",
           configuredTimeoutMs: minimumMs,
@@ -291,7 +297,7 @@ async function startManagedOpencodeServer(
           engineWaitMs: Math.round(performance.now() - startedAt),
         }));
       };
-      let timeout = setTimeout(checkDeadline, budgetMs);
+      let timeout = setTimeout(checkDeadline, Math.max(0, Math.ceil(startedAt + budgetMs - performance.now())));
       const onClose = (code: number | null) => {
         if (!settled) fail(new ManagedOpencodeExitError(code, output(),
           addressInUse || /\bEADDRINUSE$/.test(stdout) || /\bEADDRINUSE$/.test(stderr)));
@@ -311,6 +317,9 @@ async function startManagedOpencodeServer(
     });
   } catch (error) {
     await processLifecycle.close();
+    if (retrySilentStart && performance.now() - startedAt < MAX_STARTUP_MS) {
+      return startManagedOpencodeServer(options, hostname, port, startedAt);
+    }
     throw error;
   }
 
