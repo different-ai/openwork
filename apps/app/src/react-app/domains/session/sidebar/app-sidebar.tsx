@@ -82,7 +82,7 @@ import { ActionContextMenu } from "@/components/ui/action-context-menu";
 import { SessionActionsDropdown, SessionStatusIndicator, SESSION_ROW_BUTTON_CLASS, OUTCOME_DOT_UNREAD, OUTCOME_DOT_NEEDS_ACTION, isSessionActivityStatus } from "./session-row-controls";
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import { COMPACT_MENU_CONTENT_CLASS } from "./compact-menu-style";
-import { buildOwnedSideChatMenuActions, buildSelectedSessionsMenuActions, buildSessionMenuActions, chatGroupMenu } from "./session-menu-actions";
+import { buildOwnedSideChatMenuActions, buildSelectedSessionsMenuActions, buildSessionMenuActions, chatGroupMenu, createProjectMoveMenu } from "./session-menu-actions";
 import { sessionSelectionKey, useSessionSelectionStore, visibleSessionRowOrder, type SessionSelectionRef } from "./session-selection-store";
 import {
   DropdownMenu,
@@ -117,7 +117,7 @@ import {
 } from "@/components/ui/select";
 
 import { SidebarContext, useSidebarContext } from "./app-sidebar-provider";
-import { projectGroup, projectLabel, projectList, type ChatProjects, type RecentChatOptions } from "./chat-projects";
+import { projectGroup, projectLabel, projectList, projectMoveTargets, type ChatProjects, type ProjectMoveTarget, type RecentChatOptions } from "./chat-projects";
 import { sectionChatKeys, type ChatSection, type GroupEntry } from "./chat-groups";
 import { ChatGroupsSection, newChatGroup, RecentChatsDropZone, useChatSections } from "./chat-groups-section";
 import { RemoteTaskSidebarRows } from "./remote-task-sidebar-rows";
@@ -380,11 +380,32 @@ function useSessionMenuActions({
   if (selectedActions) return selectedActions;
   const returnEligibility = ctx.parentSideChats && !isArchived
     ? ctx.returnToParentEligibilityFor?.(workspaceId, sessionId) ?? null : null;
+  const assignGroup = (groupId: string | null) => {
+    if (groupId) ctx.onPromoteSideChat?.(workspaceId, sessionId, { showUndo: false });
+    store.getState().assignGroup(workspaceId, sessionId, groupId);
+  };
+  const projectMenu = createProjectMoveMenu({
+    enabled: Boolean(ctx.projects && ctx.chatGroups && ctx.projectMoveTargets),
+    allTargets: ctx.projectMoveTargets ?? [],
+    homeId: ctx.chatGroups?.homeId,
+    workspaceId,
+    assignedGroupId,
+    canMoveAcrossWorkspaces: Boolean(ctx.onMoveSessionToProject),
+    onAssignGroup: assignGroup,
+    onMoveSessionToProject: ctx.onMoveSessionToProject
+      ? (target) => ctx.onMoveSessionToProject?.({ workspaceId, sessionId }, target) : undefined,
+    onCreateProject: ctx.onOpenCreateGroupModal ? () => ctx.onOpenCreateGroupModal?.(workspaceId) : undefined,
+  });
+  const projectMenuReplacesGroups = projectMenu?.showNone === true;
   return buildSessionMenuActions({
     ...chatGroupMenu(ctx.chatGroups, [sessionRef]),
+    projectMenu,
+    ...(projectMenuReplacesGroups ? { groups: null } : {
+      groups, assignedGroupId, onAssignGroup: assignGroup,
+      onCreateGroup: ctx.onOpenCreateGroupModal ? () => ctx.onOpenCreateGroupModal?.(workspaceId) : undefined,
+    }),
     onRemoveFromSection: section ? () => section.remove({ id: sessionId, workspaceId }) : undefined,
     isPinned, isArchived,
-    groups, assignedGroupId,
     onTogglePin: () => {
       if (!isPinned) ctx.onPromoteSideChat?.(workspaceId, sessionId, { showUndo: false });
       store.getState().togglePin(sessionId);
@@ -392,11 +413,6 @@ function useSessionMenuActions({
     startSideChatDisabledReason: ctx.sideChatCreateDisabledReason,
     onStartSideChat: ctx.parentSideChats && isPrimary && !isArchived
       ? () => ctx.onCreateSplitTaskInWorkspace(workspaceId) : undefined,
-    onAssignGroup: (groupId) => {
-      if (groupId) ctx.onPromoteSideChat?.(workspaceId, sessionId, { showUndo: false });
-      store.getState().assignGroup(workspaceId, sessionId, groupId);
-    },
-    onCreateGroup: ctx.onOpenCreateGroupModal ? () => ctx.onOpenCreateGroupModal?.(workspaceId) : undefined,
     onOpenSplit: canOpenInSplit ? openInSplitView : undefined,
     onCloseSplit: paneToClose ? closeSplitView : undefined,
     ...returnToParentMenuProps(returnEligibility, ctx.onReturnSideChatToParent ? () => ctx.onReturnSideChatToParent?.(workspaceId, sessionId) : undefined),
@@ -690,6 +706,7 @@ export type AppSidebarProps = {
   onOpenRenameWorkspace: (workspaceId: string) => void;
   onRevealWorkspace: (workspaceId: string) => void;
   onOpenProjectSettings?: (workspaceId: string, groupId?: string) => void;
+  onMoveSessionToProject?: (session: SessionSelectionRef, target: ProjectMoveTarget) => void | Promise<void>;
   onForgetWorkspace: (workspaceId: string) => void;
   onOpenCreateWorkspace: () => void;
   automationsActive?: boolean;
@@ -822,10 +839,17 @@ function AppSidebarContent(props: AppSidebarProps) {
   );
 
   const prefetchIntent = React.useMemo(createSessionPrefetchIntent, []);
+  const projectStates = useSessionManagementStore((state) => state.groupsByWorkspace);
+  const projectTargets = React.useMemo(() => {
+    if (!props.projects?.active || !props.projects.homeId) return undefined;
+    return projectMoveTargets(props.workspaceSessionGroups, projectStates, props.projects.homeId);
+  }, [projectStates, props.projects?.active, props.projects?.homeId, props.workspaceSessionGroups]);
   const contextValue: SidebarContextValue = {
     prefetchIntent,
     projects: props.projects?.active,
     chatGroups: props.projects?.chatGroups,
+    projectMoveTargets: projectTargets,
+    onMoveSessionToProject: props.onMoveSessionToProject,
     draftScope: props.draftScope,
     parentSideChats: parentSideChatIndex !== undefined,
     sideChatDisclosure,
@@ -883,7 +907,7 @@ function AppSidebarContent(props: AppSidebarProps) {
   const projects = props.projects;
   const newChatLabel = projects?.active ? t("projects.new_chat") : t("session.new_task");
   const newChatDisabled = projects?.active ? !projects.homeId : props.newTaskDisabled;
-  const groupStates = useSessionManagementStore((state) => state.groupsByWorkspace);
+  const groupStates = projectStates;
   const sections = useChatSections(projects?.active ? projects.chatGroups?.scope : undefined,
     projects?.active ? props.workspaceSessionGroups : NO_WORKSPACES, groupStates, projects?.homeId, parentSideChatIndex);
   const filedKeys = React.useMemo(() => sectionChatKeys(sections.sections), [sections.sections]);

@@ -4097,10 +4097,25 @@ export function createClientV2(
     return { client: scoped, baseUrl: mount, integration: scoped.integration };
   };
 
+  const moveSession = async (
+    parameters: { sessionID: string; directory: string },
+    options?: RequestOptions,
+  ): Promise<FieldsResult<boolean>> => {
+    if (externalOperations) return unsupportedResult(baseUrl, "session.move", "Moving chats isn’t available for this chat.");
+    const result = await request(
+      "POST",
+      `/api/session/${encodeURIComponent(parameters.sessionID)}/move`,
+      { directory: parameters.directory },
+      options?.signal,
+    );
+    return result.response.ok ? successfulResult(result, true) : failedResult(result);
+  };
+
   const client = Object.assign(compatibilityClient, {
     discoverPluginAgents,
     refreshPluginAgents,
     integration, forProviderWorkspace, mcpOAuthMethod,
+    moveSession,
     listRunningJobs,
     listRunningWorkspaceJobs,
     cancelRunningJob,
