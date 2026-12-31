@@ -2014,6 +2014,20 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     releaseEmptyBackgroundWindow();
   }
 
+  function resizeActiveBrowserView() {
+    const tab = getBrowserTab();
+    // Bounds have already been validated and clipped by acceptBrowserBounds.
+    // A divider drag should not reapply visibility or revisit every other tab.
+    if (!tab || tab.background || tab.agentViewportAwaitsPanel || showsErrorPage(tab)
+      || !browserTabVisible(tab.tabId)) {
+      attachActiveBrowserView();
+      return;
+    }
+    const placement = agentViewportPlacement(tab);
+    tab.view.setBounds(placement?.bounds ?? lastBrowserBounds);
+    if (placement && placement.scale !== tab.viewportScale) emulateAgentViewport(tab);
+  }
+
   function attachActiveBrowserView() {
     const host = viewHost();
     if (!host || !browserViewVisible) return;
@@ -2598,7 +2612,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     ipcMain.handle("openwork:browser:bounds", (event, bounds, target) => {
       if (!isMainRenderer(event)) return false;
       const accepted = acceptBrowserBounds(bounds, target);
-      if (accepted) attachActiveBrowserView();
+      if (accepted) resizeActiveBrowserView();
       phonePasskeys.refresh();
       return accepted;
     });

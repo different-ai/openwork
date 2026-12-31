@@ -31,6 +31,8 @@ interface ProgressiveMessageListProps<T> {
 
 const GROUP_GAP = 8
 const ESTIMATED_HEIGHT = 240
+const MAX_BUFFER_GROUPS = 8
+const RESIZE_SETTLE_MS = 100
 const MIN_TRAILING_HEIGHT = 240
 const MAX_CACHED_VIEWPORTS = 12
 const MAX_CACHED_GROUPS = 2048
@@ -117,15 +119,24 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
   }, [])
   const observeViewport = React.useCallback((instance: ThreadVirtualizer, callback: (rect: Rect) => void) => {
     let previous: Rect | undefined
-    return observeElementRect(instance, (rect) => {
+    let settle: ReturnType<typeof setTimeout> | undefined
+    const disconnect = observeElementRect(instance, (rect) => {
       const width = instance.scrollElement?.clientWidth ?? rect.width
-      const changed = previous?.width !== width || previous?.height !== rect.height
-      previous = { width, height: rect.height }
       if (width <= 0 || rect.height <= 0) return
-      setWidth(width)
+      if (previous?.width !== width) {
+        clearTimeout(settle)
+        if (!previous) setWidth(width)
+        else settle = setTimeout(() => setWidth(width), RESIZE_SETTLE_MS)
+      }
+      const heightChanged = previous?.height !== rect.height
+      previous = { width, height: rect.height }
       callback(rect)
-      if (changed) refresh()
+      if (heightChanged) refresh()
     })
+    return () => {
+      clearTimeout(settle)
+      disconnect?.()
+    }
   }, [])
   const cacheKey = JSON.stringify([viewport?.sessionKey, width])
   const estimates = React.useMemo(() => {
@@ -163,7 +174,18 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
   const getScrollElement = React.useCallback(() => viewport?.scrollRef.current ?? null, [viewport?.scrollRef])
   const rangeExtractor = React.useCallback((range: Range) => {
     if (!viewport || viewport.revealAll) return Array.from({ length: range.count }, (_, index) => index)
+    const measurements = bridge.current?.props.virtualizer.measurementsCache
     const indexes = new Set(defaultRangeExtractor(range))
+    for (const direction of [-1, 1]) {
+      let index = direction < 0 ? range.startIndex : range.endIndex
+      let buffered = 0
+      for (let count = 0; count < MAX_BUFFER_GROUPS && buffered < initialHeight; count++) {
+        index += direction
+        if (index < 0 || index >= range.count) break
+        indexes.add(index)
+        buffered += (measurements?.[index]?.size ?? estimateSize(index)) + GROUP_GAP
+      }
+    }
     const retained = bridge.current && bridge.current.props.keys !== currentKeys
       ? bridge.current.mountedKeys() : bridge.current?.retainedKeys() ?? []
     for (const key of retained) {
@@ -175,7 +197,7 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
     if (priorityIndex >= 0) indexes.add(priorityIndex)
     if (anchorIndex >= 0 && (!bridge.current || bridge.current.waitingForAnchor)) indexes.add(anchorIndex)
     return [...indexes].sort((a, b) => a - b)
-  }, [identityKeys, priorityIndex, anchorIndex, viewport?.revealAll, viewport?.historyComplete, Boolean(viewport), revision])
+  }, [identityKeys, initialHeight, estimateSize, priorityIndex, anchorIndex, viewport?.revealAll, viewport?.historyComplete, Boolean(viewport), revision])
   const measureElement = React.useCallback((node: HTMLDivElement, entry: ResizeObserverEntry | undefined, instance: ThreadVirtualizer) => {
     const index = instance.indexFromElement(node)
     if (!viewport?.scrollRef.current?.clientHeight || !viewport.scrollRef.current.clientWidth || !node.parentElement?.getBoundingClientRect().width) {
@@ -184,7 +206,7 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
     const height = entry?.borderBoxSize[0]?.blockSize ?? node.getBoundingClientRect().height
     const key = node.dataset.threadGroup
     const measuredWidth = viewport?.scrollRef.current?.clientWidth ?? 0
-    if (key && height > 0 && viewport && measuredWidth > 0) {
+    if (key && height > 0 && viewport && measuredWidth > 0 && measuredWidth === width) {
       const measuredCacheKey = JSON.stringify([viewport.sessionKey, measuredWidth])
       const cache = heightCache.get(measuredCacheKey) ?? new Map<string, number>()
       heightCache.delete(measuredCacheKey)
@@ -195,7 +217,7 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
       if (heightCache.size > MAX_CACHED_VIEWPORTS) heightCache.delete(heightCache.keys().next().value!)
     }
     return height
-  }, [viewport?.sessionKey, viewport?.scrollRef, estimateSize])
+  }, [viewport?.sessionKey, viewport?.scrollRef, estimateSize, width])
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: currentKeys.length,
     getScrollElement,
@@ -469,7 +491,7 @@ class MeasuredGroups<T> extends React.Component<MeasuredGroupsProps<T>> {
         : snapshot.top
       if (Math.abs(container.scrollTop - top) > 0.5) container.scrollTop = top
     }
-    this.measureMounted()
+    if (previous.keys !== this.props.keys) this.measureMounted()
     if (changed && this.isMeasurable()) this.props.viewport?.onReady?.()
   }
 

@@ -258,6 +258,10 @@ export function observeBrowserBounds({
 
   const handleResize = () => {
     if (disposed) return;
+    if (frame !== null && activeMotionCount === 0) {
+      view.cancelAnimationFrame(frame);
+      frame = null;
+    }
     onSync();
   };
 
@@ -345,8 +349,8 @@ export function observeBrowserBounds({
   };
   bindDprQuery();
 
-  view.addEventListener("resize", handleInvalidate);
-  view.visualViewport?.addEventListener("resize", handleInvalidate);
+  view.addEventListener("resize", schedule);
+  view.visualViewport?.addEventListener("resize", schedule);
   view.visualViewport?.addEventListener("scroll", schedule);
   hostWindow.addEventListener("openwork:browser:bounds-invalidated", handleInvalidate);
   doc.addEventListener("fullscreenchange", schedule);
@@ -369,8 +373,8 @@ export function observeBrowserBounds({
       mutationObserver.disconnect();
       dprQuery?.removeEventListener?.("change", handleDprChange);
       dprQuery = null;
-      view.removeEventListener("resize", handleInvalidate);
-      view.visualViewport?.removeEventListener("resize", handleInvalidate);
+      view.removeEventListener("resize", schedule);
+      view.visualViewport?.removeEventListener("resize", schedule);
       view.visualViewport?.removeEventListener("scroll", schedule);
       hostWindow.removeEventListener("openwork:browser:bounds-invalidated", handleInvalidate);
       doc.removeEventListener("fullscreenchange", schedule);

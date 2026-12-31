@@ -280,7 +280,25 @@ async function run() {
   websiteRules = [];
   assert.equal(await ui("refreshWebsiteRules()"), true);
   const a = await task("alpha", "open", { url });
-  const firstPage = host.contentView.children[0].webContents;
+  const view = host.contentView.children[0];
+  const firstPage = view.webContents;
+  const setVisible = view.setVisible;
+  let visibilityWrites = 0;
+  view.setVisible = function (visible) {
+    visibilityWrites++;
+    return setVisible.call(this, visible);
+  };
+  try {
+    for (const width of [510, 420, 540]) {
+      assert.equal(await ui(`resize(${width})`), true);
+      assert.equal(host.contentView.children[0], view);
+      assert.equal(view.getBounds().width, width);
+      assert.equal(view.getVisible(), true);
+    }
+    assert.equal(visibilityWrites, 0);
+  } finally {
+    view.setVisible = setVisible;
+  }
   const first = await capture("alpha", a.tabId, "first conversation");
   await ui("hide()");
   await ui('selectSession("beta")');

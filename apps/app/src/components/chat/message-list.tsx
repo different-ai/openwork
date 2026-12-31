@@ -1600,6 +1600,7 @@ function LiveTurnReserve({ active }: { active: boolean }) {
     spacer.style.height = ""
     if (!active || typeof ResizeObserver === "undefined") return
     let anchor: string | null = null
+    let measuredWidth = 0
     let tallest = 0
     let releaseUntil = 0
     const measure = () => {
@@ -1609,7 +1610,8 @@ function LiveTurnReserve({ active }: { active: boolean }) {
       const box = spacer.getBoundingClientRect()
       const span = box.top - last.getBoundingClientRect().top
       const group = last.getAttribute("data-thread-group")
-      if (group !== anchor) {
+      if (group !== anchor || measuredWidth !== box.width) {
+        measuredWidth = box.width
         tallest = span
         anchor = group
       }
