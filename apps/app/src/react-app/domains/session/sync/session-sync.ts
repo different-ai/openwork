@@ -655,6 +655,12 @@ function clearTrackedSession(input: SyncOptions, entry: SyncEntry, sessionId: st
   scheduleWorkspaceDisposal(entry);
 }
 
+function hasSavedHistory(entry: SyncEntry, sessionId: string) {
+  return entry.refs > 0 && getReactQueryClient()
+    .getQueriesData({ queryKey: ["react-session-latest", ...snapshotKey(entry.input.workspaceId, sessionId)] })
+    .some(([, history]) => typeof history === "object" && history !== null && "snapshot" in history);
+}
+
 function retainSession(input: SyncOptions, entry: SyncEntry, sessionId: string, ttlMs = retainedSessionTtlMs) {
   const existing = entry.retainedSessionTimers.get(sessionId);
   const releaseAt = Date.now() + ttlMs;
@@ -664,7 +670,8 @@ function retainSession(input: SyncOptions, entry: SyncEntry, sessionId: string, 
     releaseAt,
     timer: setTimeout(() => {
       entry.retainedSessionTimers.delete(sessionId);
-      clearTrackedSession(input, entry, sessionId);
+      if (hasSavedHistory(entry, sessionId)) retainSession(input, entry, sessionId);
+      else clearTrackedSession(input, entry, sessionId);
     }, ttlMs),
   });
 }

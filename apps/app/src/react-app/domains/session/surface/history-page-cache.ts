@@ -3,7 +3,7 @@ import type { OpenworkSessionHistory } from "@/app/lib/openwork-server";
 
 const MAX_VIEWPORT_SIZE = 32 * 1024 * 1024;
 export const MAX_WARM_SIZE = 96 * 1024 * 1024;
-export const MAX_RECENT_VIEWPORTS = 200;
+const MAX_RECENT_VIEWPORTS = 200;
 const sizes = new WeakMap<OpenworkSessionHistory, number | null>();
 
 function measureViewport(snapshot: OpenworkSessionHistory): number | null {

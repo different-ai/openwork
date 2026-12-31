@@ -163,6 +163,13 @@ export function applyHistorySourceChanges(history: LatestSessionHistory, source:
   return { messages: mergeHistoryWindow(history.messages, changes), source };
 }
 
+export function keepStreamingText(history: UIMessage[], live: UIMessage[]) {
+  const positions = historyIndex(history);
+  const streaming = live.filter((message) => positions.has(message.id) && message.parts.some((part) =>
+    (part.type === "text" || part.type === "reasoning") && part.state === "streaming"));
+  return streaming.length ? mergeSnapshotAndLiveMessages(history, streaming) : history;
+}
+
 export function deriveRenderedSessionMessages(input: {
   transcriptState: UIMessage[] | null | undefined;
   snapshot: OpenworkSessionHistory | null | undefined;
