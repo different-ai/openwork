@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { ConnectionDeviceSettings } from "@/react-app/design-system/mcp-app-devices";
-import { useOrganizationNavigation } from "@/react-app/infra/organization-navigation";
+import { connectorSetupDestination, useOrganizationNavigation } from "@/react-app/infra/organization-navigation";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
@@ -71,7 +71,6 @@ import { isDenSessionSnapshotCurrent, markFeatureUsed, readDenSettings, type Den
 import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
 import { providerSetupProblem } from "../../connections/connection-sign-in-problem";
 import type { OrgMcpConnectOptions, OrgMcpConnectionReady } from "../../connections/use-org-mcp-connections";
-import { denConnectorSetupUrl } from "../../../../app/lib/den-dashboard-links";
 import type { DenLibraryConnectionItem, DenLibraryPluginItem } from "../../../../app/lib/den-library";
 import {
   getMcpIdentityKey,
@@ -2462,7 +2461,7 @@ function McpView(props: McpViewProps) {
   if (screen.kind === "catalog" && !guided && !props.guidedConnectors) return renderCatalog();
   if (screen.kind === "connector-setup") {
     const preset = screen.preset;
-    const connectorSetupUrl = denConnectorSetupUrl(denBaseUrl, preset.presetId);
+    const setup = connectorSetupDestination(organization, denBaseUrl, cloudSession.baseUrl, preset.presetId, openDesktopUrl);
     const form = (
       <PublicPart path="library.setup" value={{ guided: Boolean(props.guidedConnectors) }}>
         <LibraryConnectorSetupPage
@@ -2471,9 +2470,8 @@ function McpView(props: McpViewProps) {
           guided={props.guidedConnectors}
           preset={preset}
           canSetUpOrganizationApp={discoveryAccess?.canSetUp ?? canManageCloudConnections}
-          onSetUpInCloud={connectorSetupUrl ? () => {
-            void openDesktopUrl(connectorSetupUrl);
-          } : undefined}
+          onSetUpInCloud={setup?.open}
+          internalSetup={setup?.internal}
           onBack={guided ? () => setScreen({ kind: screen.from }) : toList}
           onCatalog={() => setScreen({ kind: screen.from })}
           onSubmit={(input) => handleConnectorSetup(preset, input)}
@@ -2646,6 +2644,7 @@ function McpView(props: McpViewProps) {
         {discoveryAccess ? (
           <LibraryToolbar
             filter={filter} models={Boolean(props.libraryModels)} onFilter={setInventoryFilter}
+            onManageModels={libraryModels?.onOpenAiProviders}
             needsSignIn={needsSignInCount} onlyNeedsSignIn={onlyNeedsSignIn} toggleSignIn={toggleNeedsSignIn}
             browsing={false} restricted={!discoveryAccess.canSetUp && !discoveryAccess.canAddPersonal}
             query={search} onSearch={setSearch}

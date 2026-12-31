@@ -589,7 +589,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       setEmbeddedPath(path);
       return;
     }
-    if (props.standaloneExtensions) {
+    if (props.standaloneExtensions && (path === "extensions" || path.startsWith("extensions/"))) {
       const extensionPath = path.replace(/^extensions\/?/, "");
       navigate(
         selectedWorkspaceId
@@ -1149,9 +1149,6 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const openGateway = useCallback(() => {
     manage(cloudSession.baseUrl, "gatewayProviders", props.embedded ? props.onClose : undefined);
   }, [cloudSession.baseUrl, manage, props.embedded, props.onClose]);
-  const openProvidersInDen = useCallback(() => {
-    platform.openLink(denDashboardUrl(cloudSession.baseUrl, "gatewayProviders"));
-  }, [cloudSession.baseUrl, platform]);
   const autoClient = isDesktopRuntime() && openworkServerSnapshot.openworkServerClient && isLoopbackOpenworkServerUrl(openworkServerSnapshot.openworkServerClient.baseUrl) ? openworkServerSnapshot.openworkServerClient : null;
   const [autoPreferences, setAutoPreferences] = useState<DesktopFreePreferences | null>(null);
   const { query: autoAccessQuery } = useAutoAccess(Boolean(autoPreferences), {
@@ -2129,7 +2126,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       },
     },
   });
-  const openProviderCloudPage = deviceShare.resolved && !deviceShare.canShare ? undefined : openProvidersInDen;
+  const openProviderCloudPage = deviceShare.resolved && !deviceShare.canShare ? undefined : openGateway;
   const [startOnTeam, setStartOnTeam] = useState(false);
   const teamReturnPath = `${selectedWorkspaceId ? workspaceSettingsRoute(selectedWorkspaceId, "ai") : "/settings/ai"}?add=team`;
   const returningToTeam = route.tab === "ai" && cloudSession.isSignedIn && cloudSession.hasActiveOrg && new URLSearchParams(location.search).get("add") === "team";
@@ -3206,7 +3203,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         organizationName={cloudSession.activeOrgName}
         organizationProviderIds={organizationProviderIds}
         organizationProviderCount={cloudSession.isSignedIn ? new Set([...providerAuthSnapshot.cloudOrgProviders.map((provider) => provider.id), ...Object.keys(settingsImportedCloudProviders), ...gatewayConnectProviders.map((provider) => provider.cloudProviderId)]).size : undefined}
-        onOpenDen={cloudSession.isSignedIn ? openProvidersInDen : undefined}
+        onOpenDen={cloudSession.isSignedIn ? openGateway : undefined}
         onClose={() => {
           setStartOnTeam(false);
           setReturnToModels(false);

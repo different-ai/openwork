@@ -112,6 +112,52 @@ test("an organization connector credits its creator before sign-in and opens its
   expect(open).toHaveBeenCalledWith("mcp-connections/emc_notes");
 });
 
+test("an owner opens Google Workspace setup in Admin from the Library catalog", async () => {
+  const { show } = await mount();
+  const { McpView } = await import("../src/react-app/domains/settings/pages/mcp-view");
+  const { ModulesContext } = await import("../src/react-app/kernel/modules/runtime");
+  const { readDenSettings } = await import("../src/app/lib/den");
+  const base = readDenSettings().baseUrl;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: 0 } } });
+  const scope = [JSON.stringify([base, "owner"]), "studio"];
+  client.setQueryData(["library-cloud-directory", ...scope], { currentMemberId: "owner", canSetUpConnectors: true, teams: [], members: [] });
+  client.setQueryData(["library-cloud-items", ...scope], []);
+  client.setQueryData(["library-cloud-access", ...scope], []);
+  client.setQueryData(["library-organization-role", base, "owner", "studio"], "owner");
+  client.setQueryData(["library-connector-presets", base, "studio"], []);
+  const open = mock((_path?: string) => {});
+  function Owner() {
+    const { setIsSignedIn, setActiveOrganization } = useCloudSession();
+    useEffect(() => {
+      setIsSignedIn(true);
+      setActiveOrganization({ id: "studio", name: "Studio", slug: "studio", role: "owner" });
+    }, [setActiveOrganization, setIsSignedIn]);
+    return null;
+  }
+  await show(<MemoryRouter><QueryClientProvider client={client}><PlatformProvider value={createDefaultPlatform()}>
+    <DenAuthContext.Provider value={{ status: "signed_in", isSignedIn: true, verifiedIdentity: { principalId: "owner", organizationId: "studio" },
+      user: null, error: null, refresh: async () => {} }}>
+      <CloudSessionProvider>
+        <Owner />
+        <OrganizationNavigationContext.Provider value={{ open, allowed: path => path === "mcp-connections/new/google-workspace", warm() {}, cancel() {} }}>
+          <ModulesContext.Provider value={{ current: () => true, enabled: true, modules: [], revision: 1, layout: null, setLayout: () => {}, run: async () => "" }}>
+            <McpView guidedConnectors createLibraryItem={async () => ""} busy={false} selectedWorkspaceRoot="" quickConnect={[]}
+              mcpServers={[]} mcpStatus={null} mcpLastUpdatedAt={null} mcpStatuses={{}} mcpConnectingName={null} allowManageExtensions
+              installedCommands={[]} installedAgents={[]} availableConnectMcpServers={[]} installedSkills={[]} installedPlugins={[]}
+              connectMcp={async () => ({ ok: true })} authorizeMcp={() => {}} logoutMcpAuth={() => {}} removeMcp={() => {}} />
+          </ModulesContext.Provider>
+        </OrganizationNavigationContext.Provider>
+      </CloudSessionProvider>
+    </DenAuthContext.Provider>
+  </PlatformProvider></QueryClientProvider></MemoryRouter>);
+  await act(async () => element('[aria-label="See setup for Google Workspace"]').click());
+  expect(open).not.toHaveBeenCalled();
+  const setup = [...document.querySelectorAll("button")].find(item => item.textContent === "Set up in Admin");
+  if (!setup) throw new Error("Missing in-app setup action");
+  await act(async () => setup.click());
+  expect(open).toHaveBeenCalledWith("mcp-connections/new/google-workspace");
+});
+
 test("routed connector sharing shows actual recipients and closes on organization change", async () => {
   const { show } = await mount();
   const { McpView } = await import("../src/react-app/domains/settings/pages/mcp-view");
