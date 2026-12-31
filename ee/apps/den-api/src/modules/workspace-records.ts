@@ -41,7 +41,6 @@ export function changeRecord(state: WorkspaceState, rules: Rules, by: string, re
     if (input.expected !== previous.revision) conflict()
   }
   if (state.pending) {
-    // Sources include dependencies of generated rows and earlier turns.
     const sources = state.sources?.[state.pending.id]
     if (!sources || sources.includes(input.id)) state.pending = null
   }

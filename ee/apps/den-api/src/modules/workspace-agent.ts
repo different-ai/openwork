@@ -131,7 +131,6 @@ export async function send(locked: Locked, input: Send, signal: AbortSignal, cha
         (input.collect && (!room.extract || !permits(room.rules, ["data", input.collect], "create") ||
           state.agentRules && !permits(state.agentRules, ["data", input.collect], "create")))) denied()
     if (room.space.revision !== request.room.space.revision + 1) {
-      // New visible rows change a whole-workspace prompt, but not an explicit selection.
       const visible = projection(state, room.rules, true).rows
       const rows = input.records ? selectedRecords(visible, input.records) : visible
       if (!rows || rows.length !== request.records.length || rows.some((row, i) =>
