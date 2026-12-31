@@ -1,11 +1,13 @@
 import { MAX_REQUEST_BEHAVIORS } from "@openwork-ee/den-db/persistent-approval"
 import {
   CHANNEL_FRAME_TYPE, channelRequest, serviceInvocation, extensionAudienceChange, extensionCatalog, extensionChange, extensionInvocation, extensionPin,
-  extensionSnapshot, extensionSourceCatalog, extensionStatus, MAX_EXTENSION_BYTES, modelBehaviorCatalog,
+  extensionSessionRequest, extensionSessionResult, extensionSnapshot, extensionSourceCatalog, extensionStatus, MAX_EXTENSION_BYTES, modelBehaviorCatalog,
 } from "@openwork/types/extensions"
 import {
   guestOpen, guestRead, guestWrite, workspaceChange, workspaceGuestResponse, workspaceGuestView, workspaceRead, workspaceResult, workspaceTurn, type WorkspaceOperation,
 } from "@openwork/types/extension-workspace"
+import { requireFeature } from "../../features.js"
+import { assignmentSession } from "../../modules/extension-sessions.js"
 import { channelOperation, callShared } from "../../modules/extension-links.js"
 import { workspaceRequestFor } from "../../modules/workspaces.js"
 import { guestRequest, type GuestOperation } from "../../modules/workspace-guest.js"
@@ -180,6 +182,18 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
     responses: { ...failures, ...pinErrors, 200: jsonResponse("Verified installation.", extensionSnapshot) },
   }), orgMemberRoute(), directSession, enabled, paramValidator(pinParams), c =>
     respond(c, (principal, signal) => readInstallation(principal, reference(c, c.req.valid("param")), signal)))
+
+  app.post("/v1/org/extensions/:id/:revision/:digest/sessions", describeRoute({
+    "x-mcp": false, tags, security, summary: "Start or reopen a private assignment chat",
+    description: "A current member can start a Cloud chat for an assignment or resolve its reference without returning a transcript.",
+    responses: { ...failures, ...bodyErrors, ...pinErrors, 200: jsonResponse("Assignment chat reference or navigation target.", extensionSessionResult) },
+  }), orgMemberRoute(), directSession, enabled, requireFeature("cloudChats"), paramValidator(pinParams),
+  limitJson(128 * 1024), moduleJson(extensionSessionRequest), c => {
+    const body = c.req.valid("json")
+    const pin = reference(c, c.req.valid("param"))
+    c.header("Cache-Control", "no-store")
+    return respond(c, (principal, signal) => assignmentSession(principal, pin, body, signal))
+  })
 
   app.post("/v1/org/extensions/:id/:revision/:digest/service", describeRoute({
     "x-mcp": false, tags, security, summary: "Call a shared extension function",

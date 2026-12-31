@@ -625,6 +625,66 @@ test("a rejected first prompt retains a recoverable chat reference instead of fa
   assert.ok(result.structuredContent?.messageId)
 })
 
+test("installed pages can start and reopen only their own member's assignment chats", async () => {
+  const { extensionDigest, extensionRelease, sha256 } = await import("@openwork/types/extensions")
+  const root = "/v1/org/extensions"
+  const code = "export default () => ({features:{}})"
+  const release = extensionRelease.parse({ format: 1, id: "office", name: "Office", version: "1.0.0",
+    permissions: [], requiredPermissions: [], sessions: "Start a chat for an assignment.", client: { abi: 1, code, sha256: await sha256(code) } })
+  const approvedDigest = await extensionDigest(release)
+  const install = { id: release.id, expectedRevision: 0, release, approvedDigest, audience: { mode: "everyone" } }
+  const route = `${root}/office/1/${approvedDigest}/sessions`
+  const first = { op: "create", memberId: owner.memberId, requestId: "cut-1", title: "Review", prompt: "Review the opening." }
+  expectStatus(await enabled("openworkModules"))
+  expectStatus(await send("PUT", root, { ...install, organizationId: orgId }))
+  const before = sessions.get(ownerKey)?.size ?? 0
+  expectStatus(await send("POST", route, { ...first, agentId: "not-an-option" }), 400)
+  expectStatus(await send("POST", route, { ...first, prompt: " " }), 400)
+  expectStatus(await other("POST", route, first), 403)
+  expectStatus(await send("POST", `/v1/members/${member.memberId}/openwork-web`, { enabled: false }))
+  expectStatus(await other("POST", route, { ...first, memberId: member.memberId }), 403)
+  lostCreateReceipt = true
+  expectStatus(await send("POST", route, first), 503)
+  const created = await send("POST", route, first)
+  expectStatus(created)
+  const ref = text(field(created.body, "ref"), "opaque reference")
+  assert.deepEqual(created.body, { op: "create", ref })
+  assert.deepEqual((await send("POST", route, first)).body, created.body)
+  expectStatus(await send("POST", route, { ...first, prompt: "Different input" }), 409)
+  const second = await send("POST", route, { ...first, requestId: "cut-2" })
+  expectStatus(second)
+  assert.notEqual(field(second.body, "ref"), ref)
+  const open = { op: "open", memberId: owner.memberId, ref }
+  const opened = await send("POST", route, open)
+  expectStatus(opened)
+  const sessionId = text(field(opened.body, "sessionId"), "chat ID")
+  assert.deepEqual(opened.body, { op: "open", sessionId, title: first.title })
+  assert.equal(sessions.get(ownerKey)?.size, before + 2)
+  assert.deepEqual(sessions.get(ownerKey)?.get(sessionId)?.messages.map(m => m.text), [first.prompt])
+  expectStatus(await send("POST", route, { ...open, ref: "f".repeat(64) }), 409)
+  expectStatus(await send("POST", `/v1/members/${member.memberId}/openwork-web`, { enabled: true }))
+  expectStatus(await other("POST", route, { ...open, memberId: member.memberId }), 409)
+  expectStatus(await enabled("openworkModules", true, secondOrg.orgId))
+  expectStatus(await sameUserOtherOrg("PUT", root, { ...install, organizationId: secondOrg.orgId }))
+  expectStatus(await sameUserOtherOrg("POST", route, { ...open, memberId: secondOrg.owner.memberId }), 409)
+  const basic = extensionRelease.parse({ ...release, id: "basic", sessions: undefined })
+  const digest = await extensionDigest(basic)
+  expectStatus(await send("PUT", root, { ...install, id: basic.id, release: basic, approvedDigest: digest, organizationId: orgId }))
+  const unchanged = calls.length
+  expectStatus(await send("POST", `${root}/basic/1/${digest}/sessions`, first), 403)
+  expectStatus(await send("POST", `${root}/office/2/${approvedDigest}/sessions`, open), 409)
+  expectStatus(await enabled("cloudChats", false))
+  expectStatus(await send("POST", route, first), 404)
+  expectStatus(await enabled("cloudChats"))
+  assert.equal(calls.length, unchanged)
+  expectStatus(await send("PUT", `${root}/office/audience`, { organizationId: orgId, approvedDigest, expectedRevision: 1,
+    expectedAudienceRevision: 1, audience: { mode: "members", members: [] } }))
+  const previous = calls.length
+  expectStatus(await send("POST", route, open), 403)
+  expectStatus(await send("POST", route, first), 403)
+  assert.equal(calls.length, previous)
+})
+
 test("turning off Cloud chats hides the chat and its picker without deleting native state", async () => {
   expectStatus(await enabled("cloudChats", false))
   const start = calls.length

@@ -154,6 +154,10 @@ function visit(connection: ExtensionConnection, retired: Set<string>, visible: (
     },
     current: () => !!visible() && snapshot.clients.some(source => !source.failed && entries.get(source.id)?.binding?.current()),
     active: (source: string) => entries.get(source)?.binding?.current() === true,
+    sessions(source: string, open: (sessionId: string, title: string) => void) {
+      const entry = entries.get(source);
+      if (entry?.source && !entry.source.failed) return entry.binding?.sessions?.(open);
+    },
     access(source: string) {
       const entry = entries.get(source);
       const binding = entry?.binding;

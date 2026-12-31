@@ -1,0 +1,9 @@
+{
+  "id": "swarm-office",
+  "name": "Swarm Office",
+  "version": "1.0.0",
+  "client": "client.tsx",
+  "sessions": "Send the assignment below as the first message. Continue in OpenWork with your usual Cloud chat permissions.",
+  "permissions": [],
+  "requiredPermissions": []
+}

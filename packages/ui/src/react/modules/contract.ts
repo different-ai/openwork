@@ -16,6 +16,11 @@ export type Services = {
 export type ExtensionHold = Readonly<{ signal: AbortSignal; release(): void }>
 export type PageProps = Services & ViewState & {
   hold?: () => ExtensionHold
+  sessions?: {
+    readonly storageKey: string
+    create(input: { requestId: string; title: string; prompt: string }): Promise<{ ref: string }>
+    open(ref: string): Promise<void>
+  }
   discover(signal?: AbortSignal): Promise<string[]>
   close(): void
   reportRecording(active: boolean): void

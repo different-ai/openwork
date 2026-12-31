@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Navigate, useLocation, useNavigate } from "react-router";
+import { Navigate, useLocation, useMatch, useNavigate } from "react-router";
 import { z } from "zod";
 import { attachParts, compose, createPartHost, diff, propose, PublicParts, withUiData, type ClientApp, type ComponentServices, type Composition, type Release } from "@openwork/ui/modules";
 import { t } from "@/i18n";
@@ -26,7 +26,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/sonner";
-import { organizationModuleRoute, workspaceSessionRoute } from "../workspace-routes";
+import { legacySessionRoute, organizationModuleRoute, workspaceSessionRoute } from "../workspace-routes";
+import { remoteSessionRouteId, remoteThreadKeyFromRouteId } from "@/lib/remote-session-route";
+import { rememberCloudChat } from "@/react-app/domains/session/remote-threads/remote-helper-navigation";
+import { cloudSessionDraftScope } from "@/react-app/domains/session/sync/draft-store";
 import { useControlActions, type OpenworkControlAction } from "./control-provider";
 import { useModuleUiControlSurface } from "./use-ui-control-mailbox";
 
@@ -69,7 +72,9 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   const installedGrant = staticDigest ? undefined : registry.extensions;
   const granted = installedGrant?.current ?? registry.current;
   const scope = installedGrant?.scope ?? registryScope;
-  const organizationSession = !selectedWorkspace && !!registry.extensions && !staticDigest && scope !== "local" && location.pathname === "/session";
+  const thread = remoteThreadKeyFromRouteId(useMatch("/session/:sessionId")?.params.sessionId);
+  const organizationSession = !selectedWorkspace && !!registry.extensions && !staticDigest && scope !== "local"
+    && (location.pathname === "/session" || !!thread?.startsWith("cloud:"));
   const eligible = (!!selectedWorkspace || organizationSession) && !!scope && granted() && !nativeOnly;
   const session = useMemo(() => eligible ? crypto.randomUUID() : null, [eligible, granted, scope, selectedWorkspace]);
   const { enabled: localData, data } = useLocalUiData(scope === "local" && registry.enabled && !getVerifiedDenIdentity() && !readDenSettings().authToken
@@ -234,6 +239,12 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
         ...resolved.report.state, services: { [source]: resolved.report.state.services?.[source] ?? [] }, Button: SourceButton,
         ...access(source),
         ...(lifetime && { hold: () => lifetime.hold(source) }),
+        ...(lifetime && { sessions: lifetime.sessions(source, (sessionId, title) => {
+          const owner = cloudSessionDraftScope(getVerifiedDenIdentity());
+          if (!owner || !current() || !lifetime.active(source)) throw new Error("This extension is no longer available.");
+          const route = remoteSessionRouteId(rememberCloudChat(owner, sessionId, title));
+          navigate(workspace ? workspaceSessionRoute(workspace, route) : legacySessionRoute(route));
+        }) }),
         close: () => { if (current() && (!lifetime || lifetime.active(source))) navigate(backToChat); },
         reportRecording: live => {
           if (!current()) return;

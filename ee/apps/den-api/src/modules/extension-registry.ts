@@ -98,7 +98,7 @@ export async function listInstallations(principal: Principal, source = false) {
       const pin = pinFor(actor.organizationId, { id, digest, revision }, parsed.data, Boolean(client), source)
       const { permissions, requiredPermissions, workspacePermissions } = parsed.data
       const entry = source ? { ...pin, audience, audienceRevision, permissions, requiredPermissions, workspacePermissions,
-        media: parsed.data.media, systemPermissions: parsed.data.systemPermissions, servicePermissions: parsed.data.servicePermissions, provides: parsed.data.backend?.provides } : pin
+        media: parsed.data.media, systemPermissions: parsed.data.systemPermissions, sessions: parsed.data.sessions, servicePermissions: parsed.data.servicePermissions, provides: parsed.data.backend?.provides } : pin
       installations.push(entry)
     } catch (error) {
       if (!(error instanceof InstallationError)) throw error
