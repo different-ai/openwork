@@ -66,7 +66,7 @@ async function prepare(tx: Tx, room: Resource, input: Send) {
   state.sources = { ...state.sources, [turn.id]: [...sources] }
   state.pending = { ...turn, expiresAt: new Date(Date.now() + 35_000).toISOString() }
   await save(tx, room, state)
-  return { room, participants, prompt, turn }
+  return { room, participants, prompt, turn, records }
 }
 
 type Request = Awaited<ReturnType<typeof prepare>>
@@ -102,14 +102,14 @@ async function generate(request: Request, input: Send, signal: AbortSignal, rech
       .flatMap(part => part.content ?? []).map(part => part.text).join("\n")
     : completion.parse(value).choices[0].message.content
   const answer = input.collect ? extraction.parse(JSON.parse(output)) : extraction.parse({ reply: output, items: [] })
-  const rows: WorkspaceState["rows"] = []
+  const rows: Omit<WorkspaceState["rows"][number], "revision">[] = []
   if (input.collect) {
     for (const item of answer.items) {
       if (item.assignedTo !== null && !participants.some(member => member.memberId === item.assignedTo)) {
         throw new InstallationError(502, "agent_unavailable")
       }
       rows.push({ id: crypto.randomUUID(), by: room.memberId, origin: "agent", collection: input.collect,
-        revision: room.space.revision + 2, data: workspaceData.parse(item) })
+        data: workspaceData.parse(item) })
     }
   }
   if (!(await available(room)).some(item => item.id === input.model && item.baseUrl === route.baseUrl && item.protocol === route.protocol)) denied()
@@ -130,6 +130,12 @@ export async function send(locked: Locked, input: Send, signal: AbortSignal, cha
     if (!room.ask || JSON.stringify(room.rules) !== JSON.stringify(request.room.rules) ||
         (input.collect && (!room.extract || !permits(room.rules, ["data", input.collect], "create") ||
           state.agentRules && !permits(state.agentRules, ["data", input.collect], "create")))) denied()
+    if (room.space.revision !== request.room.space.revision + 1) {
+      const visible = projection(state, room.rules, true).rows
+      const rows = input.records ? selectedRecords(visible, input.records) : visible
+      if (!rows || rows.length !== request.records.length || rows.some((row, i) =>
+        row.id !== request.records[i].id || row.revision !== request.records[i].revision)) conflict()
+    }
     return state
   }
   const recheck = () => locked(false, async (_, room) => { current(room) })
@@ -148,15 +154,16 @@ export async function send(locked: Locked, input: Send, signal: AbortSignal, cha
       const state = current(room)
       state.pending = null
       state.turns = [...state.turns.slice(-39), { ...request.turn, reply: result.reply }]
-      if (state.sources) {
-        for (const row of result.rows) state.sources[row.id] = state.sources[request.turn.id] ?? []
+      for (const row of result.rows) {
+        if (state.sources) state.sources[row.id] = state.sources[request.turn.id] ?? []
+        state.rows.push({ ...row, revision: room.space.revision + 1 })
       }
-      state.rows.push(...result.rows)
       return save(tx, room, state)
     })
   } catch (error) {
     await locked(true, async (tx, room) => {
-      const state = current(room)
+      const state = workspaceState.parse(room.space.state)
+      if (state.pending?.id !== request.turn.id) return
       state.pending = null
       await save(tx, room, state)
     }).catch(() => {})

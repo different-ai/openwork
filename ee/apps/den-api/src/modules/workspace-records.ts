@@ -40,6 +40,10 @@ export function changeRecord(state: WorkspaceState, rules: Rules, by: string, re
       !projection(state, rules).rows.includes(previous)) denied()
     if (input.expected !== previous.revision) conflict()
   }
+  if (state.pending) {
+    const sources = state.sources?.[state.pending.id]
+    if (!sources || sources.includes(input.id)) state.pending = null
+  }
   if (input.op === "remove") {
     state.rows.splice(index, 1)
     ;(state.retired ??= []).push(input.id)
