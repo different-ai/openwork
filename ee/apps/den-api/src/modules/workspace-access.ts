@@ -108,7 +108,7 @@ export function authorize(room: Resource, input: WorkspaceOperation) {
     case "put": case "remove":
       if (!room.allowed("workspace.write")) denied()
       break
-    case "share": case "revoke": case "grant": case "team": case "agentAccess":
+    case "people": case "share": case "revoke": case "grant": case "team": case "agentAccess":
       if (!room.admin || !room.allowed("workspace.share")) denied()
       break
     case "invite": case "inviteApp": case "guestAccess":

@@ -20,6 +20,7 @@ const maxWorkspaces = 200
 const maxMembers = 100
 const directMember = () => and(ne(members.role, "blocked"), ne(members.role, "team"))
 const maxGuests = 16
+const maxPeople = 500
 export const presenceMs = 30_000
 
 export async function index(tx: Tx, access: Access): Promise<WorkspaceResult> {
@@ -73,6 +74,15 @@ export async function people(tx: Tx, room: Resource) {
   const all = [...rows, ...indirect.map(row => ({ ...row, role: "limited", rules: null }))]
   return all.filter(row => extensionAssigned(room.audience, row.memberId)).slice(0, maxMembers)
     .map(row => ({ ...row, role: workspaceRole.parse(row.role) }))
+}
+
+export async function directory(tx: Tx, room: Resource): Promise<WorkspaceResult> {
+  const rows = await tx.select({ memberId: MemberTable.id, name: AuthUserTable.name, email: AuthUserTable.email })
+    .from(MemberTable).innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
+    .where(and(eq(MemberTable.organizationId, room.organizationId), ne(MemberTable.id, normalizeDenTypeId("member", room.memberId)),
+      isNotNull(MemberTable.joinedAt), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false)))
+    .orderBy(asc(AuthUserTable.name), asc(MemberTable.id)).limit(maxPeople)
+  return { kind: "people", people: rows.map(row => ({ ...row, assigned: extensionAssigned(room.audience, row.memberId) })) }
 }
 
 export async function sync(tx: Tx, room: Resource, input: Extract<WorkspaceOperation, { op: "sync" }>): Promise<WorkspaceResult> {

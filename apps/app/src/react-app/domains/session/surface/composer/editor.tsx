@@ -55,6 +55,7 @@ import {
   fileMentionBadge,
   pastedTextBadge,
   personalAgentBadge,
+  extensionItemBadge,
   renderAttachmentFileChipDom,
   renderComposerBadgeDom,
   sessionReferenceBadge,
@@ -68,6 +69,7 @@ import {
   encodeSessionReferenceToken,
   type SessionReferenceTokenValue,
 } from "./session-reference-token";
+import { encodeExtensionItemToken, type ExtensionItemTokenValue } from "./extension-item-token";
 import { isComputerTarget } from "./computer-mentions";
 import { shouldCollapsePastedText, splitPastedText, type PastedTextChip, type PasteTextOptions } from "./pasted-text";
 import { insertPastedText } from "./pasted-text-insertion";
@@ -126,6 +128,7 @@ export type LexicalPromptEditorHandle = {
   insertConnectorAtSelection: (connectorName: string) => void;
   insertSessionReferenceAtSelection: (reference: SessionReferenceTokenValue, inline?: boolean) => string | null;
   insertPersonalAgentAtSelection: (agent: PersonalAgentTokenValue, inline?: boolean) => string | null;
+  insertExtensionItemAtSelection: (item: ExtensionItemTokenValue, inline?: boolean) => string | null;
   replaceInlineMentionWithText: (replacement: string) => string | null;
   insertFileMentionAtSelection: (path: string) => string;
   draftOffsetAtSelection: () => number | null;
@@ -638,6 +641,90 @@ function $createComposerPersonalAgentNode(agent: PersonalAgentTokenValue) {
   return $applyNodeReplacement(new ComposerPersonalAgentNode(agent));
 }
 
+type SerializedComposerExtensionItemNode = Spread<
+  {
+    extensionId: string;
+    workspaceId: string;
+    itemName: string;
+    type: "composer-extension-item";
+    version: 1;
+  },
+  SerializedTextNode
+>;
+
+class ComposerExtensionItemNode extends TextNode {
+  __item: ExtensionItemTokenValue;
+
+  static override getType() {
+    return "composer-extension-item";
+  }
+
+  static override clone(node: ComposerExtensionItemNode) {
+    return new ComposerExtensionItemNode(node.__item, node.__key);
+  }
+
+  static override importJSON(serializedNode: SerializedComposerExtensionItemNode) {
+    return $createComposerExtensionItemNode({
+      extensionId: serializedNode.extensionId,
+      workspaceId: serializedNode.workspaceId,
+      name: serializedNode.itemName,
+    });
+  }
+
+  constructor(item: ExtensionItemTokenValue = { extensionId: "", workspaceId: "", name: "" }, key?: NodeKey) {
+    super(encodeExtensionItemToken(item) ?? "", key);
+    this.__item = item;
+  }
+
+  override exportJSON(): SerializedComposerExtensionItemNode {
+    return {
+      ...super.exportJSON(),
+      extensionId: this.__item.extensionId,
+      workspaceId: this.__item.workspaceId,
+      itemName: this.__item.name,
+      type: "composer-extension-item",
+      version: 1,
+    };
+  }
+
+  override createDOM(_config: EditorConfig) {
+    const dom = document.createElement("span");
+    renderComposerBadgeDom(dom, extensionItemBadge(this.__item.name));
+    dom.contentEditable = "false";
+    dom.setAttribute("spellcheck", "false");
+    return dom;
+  }
+
+  override updateDOM(prevNode: ComposerExtensionItemNode, dom: HTMLElement) {
+    const prev = prevNode.__item;
+    const next = this.__item;
+    if (prev.workspaceId !== next.workspaceId || prev.name !== next.name) {
+      renderComposerBadgeDom(dom, extensionItemBadge(next.name));
+    }
+    return false;
+  }
+
+  override canInsertTextBefore(): false {
+    return false;
+  }
+
+  override canInsertTextAfter(): false {
+    return false;
+  }
+
+  override isTextEntity(): true {
+    return true;
+  }
+
+  override isToken(): true {
+    return true;
+  }
+}
+
+function $createComposerExtensionItemNode(item: ExtensionItemTokenValue) {
+  return $applyNodeReplacement(new ComposerExtensionItemNode(item));
+}
+
 function renderPastedTextChipDom(dom: HTMLElement, label: string, lines: number) {
   const expand = document.createElement("button");
   expand.type = "button";
@@ -972,6 +1059,7 @@ type ComposerInlineTokenNode =
   | ComposerConnectorNode
   | ComposerSessionReferenceNode
   | ComposerPersonalAgentNode
+  | ComposerExtensionItemNode
   | ComposerPastedTextNode
   | ComposerAttachmentNode;
 
@@ -982,6 +1070,7 @@ function isComposerInlineTokenNode(node: unknown): node is ComposerInlineTokenNo
     || node instanceof ComposerConnectorNode
     || node instanceof ComposerSessionReferenceNode
     || node instanceof ComposerPersonalAgentNode
+    || node instanceof ComposerExtensionItemNode
     || node instanceof ComposerPastedTextNode
     || node instanceof ComposerAttachmentNode;
 }
@@ -1063,6 +1152,10 @@ function setPrompt(
     }
     if (pill?.kind === "personal-agent") {
       paragraph.append($createComposerPersonalAgentNode(pill));
+      continue;
+    }
+    if (pill?.kind === "extension-item") {
+      paragraph.append($createComposerExtensionItemNode(pill));
       continue;
     }
     if (pill?.kind === "connect-skill") {
@@ -1186,6 +1279,18 @@ function insertPersonalAgentAtSelection(agent: PersonalAgentTokenValue, inline: 
   const end = match.end + (match.node.getTextContent()[match.end] === " " ? 1 : 0);
   const selection = match.node.select(match.start, end);
   const chip = $createComposerPersonalAgentNode(agent);
+  const space = $createTextNode(" ");
+  selection.insertNodes([chip, space]);
+  space.selectEnd();
+  return true;
+}
+
+function insertExtensionItemAtSelection(item: ExtensionItemTokenValue, inline: boolean) {
+  const match = inline ? inlineMentionAtSelection() : mentionAtSelection();
+  if (!match || !encodeExtensionItemToken(item)) return false;
+  const end = match.end + (match.node.getTextContent()[match.end] === " " ? 1 : 0);
+  const selection = match.node.select(match.start, end);
+  const chip = $createComposerExtensionItemNode(item);
   const space = $createTextNode(" ");
   selection.insertNodes([chip, space]);
   space.selectEnd();
@@ -1877,6 +1982,13 @@ function ImperativeHandlePlugin(props: { editorRef: ForwardedRef<LexicalPromptEd
       }, { discrete: true });
       return draft;
     },
+    insertExtensionItemAtSelection(item, inline = false) {
+      let draft: string | null = null;
+      editor.update(() => {
+        if (insertExtensionItemAtSelection(item, inline)) draft = serializePromptFromRoot();
+      }, { discrete: true });
+      return draft;
+    },
     replaceInlineMentionWithText(replacement: string) {
       let draft: string | null = null;
       editor.update(() => {
@@ -2062,7 +2174,7 @@ export const LexicalPromptEditor = forwardRef<LexicalPromptEditorHandle, EditorP
         throw error;
       },
       editable: true,
-      nodes: [ComposerMentionNode, ComposerSlashCommandNode, ComposerSkillNode, ComposerConnectorNode, ComposerSessionReferenceNode, ComposerPersonalAgentNode, ComposerPastedTextNode, ComposerAttachmentNode],
+      nodes: [ComposerMentionNode, ComposerSlashCommandNode, ComposerSkillNode, ComposerConnectorNode, ComposerSessionReferenceNode, ComposerPersonalAgentNode, ComposerExtensionItemNode, ComposerPastedTextNode, ComposerAttachmentNode],
       editorState: () => {
         setPrompt(props.value, props.mentions, props.pastedText, props.attachments);
       },

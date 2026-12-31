@@ -794,6 +794,7 @@ export type UI = {
       mention?: PartChange<Parts["composer.suggestions.mention"], true> & {
         agent?: PartChange<Parts["composer.suggestions.mention.agent"], true> & Partial<Pick<Parts["composer.suggestions.mention.agent"], "showIcon">>
         computer?: PartChange<Parts["composer.suggestions.mention.computer"], true> & Partial<Pick<Parts["composer.suggestions.mention.computer"], "showIcon">>
+        extensionItem?: PartChange<Parts["composer.suggestions.mention.extensionItem"], true> & Partial<Pick<Parts["composer.suggestions.mention.extensionItem"], "showIcon">>
         file?: PartChange<Parts["composer.suggestions.mention.file"], true> & Partial<Pick<Parts["composer.suggestions.mention.file"], "showIcon">>
         personalAgent?: PartChange<Parts["composer.suggestions.mention.personalAgent"], true> & Partial<Pick<Parts["composer.suggestions.mention.personalAgent"], "showAvatar">>
       }
@@ -3666,6 +3667,7 @@ export const partDefinitions = {
   "composer.suggestions.mention": { fields: ["label"], data: ["label"], preserve: true },
   "composer.suggestions.mention.personalAgent": { fields: ["label","showAvatar"], data: ["label","showAvatar"], preserve: true, options: {"showAvatar":[false,true]} },
   "composer.suggestions.mention.computer": { fields: ["showIcon"], data: ["showIcon"], preserve: true, options: {"showIcon":[false,true]} },
+  "composer.suggestions.mention.extensionItem": { fields: ["showIcon"], data: ["showIcon"], preserve: true, options: {"showIcon":[false,true]} },
   "composer.suggestions.mention.agent": { fields: ["label","showIcon"], data: ["label","showIcon"], preserve: true, options: {"showIcon":[false,true]} },
   "composer.suggestions.mention.file": { fields: ["label","showIcon"], data: ["label","showIcon"], preserve: true, options: {"showIcon":[false,true]} },
   "composer.suggestions.task": { fields: ["showIcon","showUpdated"], data: ["showIcon","showUpdated"], preserve: true, options: {"showIcon":[false,true],"showUpdated":[false,true]} },

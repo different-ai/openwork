@@ -22,12 +22,20 @@ import {
   composerPillFromPart,
   composerPillPromptParts,
   parseComposerPillToken,
+  type ComposerPill,
 } from "../surface/composer/composer-pills";
+import { readExtensionItem } from "@/react-app/kernel/modules/extension-items";
 import { commandNoteParts } from "./unknown-command";
 import { decodeComposerMentionValue } from "../surface/composer/mention-encoding";
 
 function pastedTextPart(text: string): TextPartInput {
   return { type: "text", text, metadata: { openworkPastedText: true } };
+}
+
+async function pillParts(pill: ComposerPill) {
+  const [visible, instruction] = composerPillPromptParts(pill);
+  if (pill.kind !== "extension-item") return [visible, instruction];
+  return [visible, { ...instruction, text: `${instruction.text}\n${await readExtensionItem(pill)}` }];
 }
 
 export async function draftToParts(
@@ -139,7 +147,7 @@ export async function draftToParts(
       if (!segment) continue;
       const pill = parseComposerPillToken(segment);
       if (pill) {
-        parts.push(...composerPillPromptParts(pill));
+        parts.push(...await pillParts(pill));
         continue;
       }
       const attachmentMatch = segment.match(/^\[attachment (.+)\]$/);
@@ -197,8 +205,8 @@ export async function draftToParts(
         parts.push({ type: "agent", name: part.name });
         continue;
       }
-      if (part.type === "skill" || part.type === "connect-skill" || part.type === "connector" || part.type === "computer" || part.type === "session" || part.type === "personal-agent") {
-        parts.push(...composerPillPromptParts(composerPillFromPart(part)));
+      if (part.type === "skill" || part.type === "connect-skill" || part.type === "connector" || part.type === "computer" || part.type === "session" || part.type === "personal-agent" || part.type === "extension-item") {
+        parts.push(...await pillParts(composerPillFromPart(part)));
         continue;
       }
       if (part.type === "file") {

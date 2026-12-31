@@ -12,6 +12,8 @@ export type Parts = {
   /** @preserve */
   "composer.suggestions.mention.computer": { showIcon: EditableField<boolean> }
   /** @preserve */
+  "composer.suggestions.mention.extensionItem": { showIcon: EditableField<boolean> }
+  /** @preserve */
   "composer.suggestions.mention.agent": { label: string; showIcon: EditableField<boolean> }
   /** @preserve */
   "composer.suggestions.mention.file": { label: string; showIcon: EditableField<boolean> }

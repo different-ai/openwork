@@ -7,7 +7,7 @@ import { resolvePastedTextPlaceholders } from "./composer/pasted-text";
 import { composerPillFromPart, composerPillText } from "./composer/composer-pills";
 
 export function pendingDraftTextParts(parts: readonly ComposerPart[]): UIMessage["parts"] | undefined {
-  const hasChip = parts.some((part) => part.type === "skill" || part.type === "connect-skill" || part.type === "connector" || part.type === "computer" || part.type === "session" || part.type === "personal-agent" || part.type === "paste" || part.type === "agent" || part.type === "file");
+  const hasChip = parts.some((part) => part.type === "skill" || part.type === "connect-skill" || part.type === "connector" || part.type === "computer" || part.type === "session" || part.type === "personal-agent" || part.type === "extension-item" || part.type === "paste" || part.type === "agent" || part.type === "file");
   if (!hasChip) return undefined;
   return parts.flatMap<UIMessage["parts"][number]>((part) => {
     switch (part.type) {
@@ -16,7 +16,8 @@ export function pendingDraftTextParts(parts: readonly ComposerPart[]): UIMessage
       case "connector":
       case "computer":
       case "session":
-      case "personal-agent": {
+      case "personal-agent":
+      case "extension-item": {
         const pill = composerPillFromPart(part);
         return [{ type: "text", text: composerPillText(pill), state: "done", providerMetadata: { opencode: { composerPill: pill } } }];
       }

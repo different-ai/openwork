@@ -110,6 +110,7 @@ export type ComposerPart =
   | { type: "computer"; target: "cloud" | "desktop" }
   | { type: "session"; workspaceId: string; sessionId: string; title: string }
   | { type: "personal-agent"; agentId: string; name: string }
+  | { type: "extension-item"; extensionId: string; workspaceId: string; name: string }
   | { type: "paste"; id: string; label: string; text: string; lines: number };
 
 export type ComposerAttachment = {

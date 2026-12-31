@@ -88,6 +88,8 @@ Assignment makes the extension available. A workspace role grants access within 
 
 The host intersects the role with the reviewed permissions, feature grant, installation audience, current organization membership and user permissions. Check `canCreate`, `canEdit`, `canShare`, `canInvite` and `canAsk` for presentation. Den enforces access independently.
 
+Call `await space.people()` to list up to 500 organization members for a teammate picker. Only the workspace owner can, with `workspace.share`. Each entry has `name`, `email` and `assigned`. People who aren’t assigned the extension can’t be added until an administrator assigns it.
+
 Call `await space.share(email, "editor")` to add an assigned member or change their role. Use `space.members` to find the stable ID for `await space.revoke(memberId)`. These calls do not invite people to the organization. A view such as **My items** filters records locally. Use a separate workspace or private storage for data other members must never see.
 
 ### Grant access to individual resources
@@ -233,6 +235,12 @@ node "$cli" extensions install "$out/meetings.json" --org "$org" --approve "$dig
 Restart Desktop or refresh Web. In **Meetings**, create a meeting and add a note. Use **Share meeting** to add the second person by email. In their profile, open the meeting and edit a note. Use **Choose model** and **Extract actions** only if you intend to make a billable model request.
 
 If the page is missing, run `node "$cli" extensions why shared-meetings --org "$org"` in that member’s session. If only the meeting is missing, check its role assignment. To pause the pilot, run `node "$cli" extensions audience shared-meetings --org "$org" --none`.
+
+## Mention a workspace in chat
+
+Members can type **@** in chat and choose any workspace they can open in an installed extension. No extra code or permission is needed. Name workspaces so people recognize them.
+
+OpenWork reads the workspace with the sender’s own access when they send the message, and adds up to 48,000 characters of its records and the latest assistant reply to that chat as information. Smaller collections come first. If access has ended, the message isn’t sent. The chat keeps its own copy, so later changes or revoked access don’t alter messages already sent.
 
 ## Storage and lifecycle
 

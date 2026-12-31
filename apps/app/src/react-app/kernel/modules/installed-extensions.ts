@@ -192,7 +192,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
           ...(release.media && { "openwork:media": mediaAccess(pin.name, release.media, current, signal, undefined, savedConsent(organizationId, memberId, pin.id, pin.digest)) }),
           ...(release.systemPermissions && { "openwork:permissions": systemAccess(pin.name, release.systemPermissions, current, signal) }),
           ...(release.workspacePermissions && { "openwork:workspace": workspaceHooks({
-            memberId, permissions: release.workspacePermissions, current, send,
+            memberId, permissions: release.workspacePermissions, current, send, source: { id: pin.id, name: pin.name, signal },
           }) }),
           ...(release.servicePermissions && servicePeers({
             memberId, permissions: release.servicePermissions, signal, send,

@@ -1,6 +1,7 @@
 import fuzzysort from "fuzzysort";
 import type { SessionReferenceCandidate } from "@/components/chat/session-reference";
 import { filterComputerPickerRows, type ComputerPickerRow } from "./computer-picker-model";
+import type { ExtensionItem } from "@/react-app/kernel/modules/extension-items";
 import type { ComposerMentionKind } from "./mention-encoding";
 import { filterSessionReferenceCandidates } from "./session-reference-search";
 
@@ -25,6 +26,7 @@ export type MentionSuggestion =
   | MentionItem
   | { id: string; kind: "task"; candidate: SessionReferenceCandidate }
   | { id: string; kind: "personal-agent"; agent: PersonalAgentMentionCandidate }
+  | { id: string; kind: "extension-item"; item: ExtensionItem }
   | ComputerMentionSuggestion;
 export type MentionTrigger = { query: string; offset: number };
 
@@ -57,6 +59,14 @@ export function filterPersonalAgentCandidates(
   return fuzzysort.go(trimmed, agents, { keys: ["name"], limit }).map((entry) => entry.obj);
 }
 
+export function extensionItemSuggestions(items: readonly ExtensionItem[], query: string, limit = 4): MentionSuggestion[] {
+  const trimmed = query.trim();
+  const found = trimmed
+    ? fuzzysort.go(trimmed, items, { keys: ["name", "source"], limit }).map((entry) => entry.obj)
+    : items.slice(0, limit);
+  return found.map((item) => ({ id: `extension-item:${item.extensionId}:${item.workspaceId}`, kind: "extension-item", item }));
+}
+
 export function computerMentionSuggestions(
   computers: readonly ComputerPickerRow[],
   query: string,
@@ -74,6 +84,7 @@ export function inlineMentionSuggestions(
   personalAgents: readonly PersonalAgentMentionCandidate[] = [],
   sessionAgents?: ReadonlyMap<string, { agentId: string | null }>,
   computers: readonly ComputerPickerRow[] = [],
+  extensionItems: readonly ExtensionItem[] = [],
 ): MentionSuggestion[] {
   const nonTasks = isSingleWordMentionQuery(query) ? filterMentionItems(items, query, 4) : [];
   const agents = filterPersonalAgentCandidates(personalAgents, query, 4);
@@ -85,6 +96,7 @@ export function inlineMentionSuggestions(
   return [
     ...agents.map((agent): MentionSuggestion => ({ id: `personal-agent:${agent.id}`, kind: "personal-agent", agent })),
     ...computerMentionSuggestions(computers, query),
+    ...extensionItemSuggestions(extensionItems, query),
     ...nonTasks,
     ...filterSessionReferenceCandidates(tasks, query, { excludeSessionId: currentSessionId, limit: 4, titleOnly: true })
       .map((candidate): MentionSuggestion => ({ id: `task:${candidate.workspaceId}:${candidate.sessionId}`, kind: "task", candidate })),
