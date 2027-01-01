@@ -7,7 +7,7 @@ import {
   guestOpen, guestRead, guestWrite, workspaceChange, workspaceGuestResponse, workspaceGuestView, workspaceRead, workspaceResult, workspaceTurn, type WorkspaceOperation,
 } from "@openwork/types/extension-workspace"
 import { requireFeature } from "../../features.js"
-import { assignmentSession } from "../../modules/extension-sessions.js"
+import { extensionSession } from "../../modules/extension-sessions.js"
 import { channelOperation, callShared } from "../../modules/extension-links.js"
 import { workspaceRequestFor } from "../../modules/workspaces.js"
 import { guestRequest, type GuestOperation } from "../../modules/workspace-guest.js"
@@ -185,16 +185,16 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
     respond(c, (principal, signal) => readInstallation(principal, reference(c, c.req.valid("param")), signal)))
 
   app.post("/v1/org/extensions/:id/:revision/:digest/sessions", describeRoute({
-    "x-mcp": false, tags, security, summary: "Manage a private assignment chat or list eligible Computers",
-    description: "A current member can start, reopen, send a follow-up to, stop, or read a status summary for a private Cloud chat for an assignment, or list eligible Computers. No operation returns a transcript.",
-    responses: { ...failures, ...bodyErrors, ...pinErrors, 200: jsonResponse("Assignment chat reference, navigation target, status summary, or eligible Computers, depending on the operation. No transcript is returned.", extensionSessionResult) },
+    "x-mcp": false, tags, security, summary: "Manage a private Cloud chat or list eligible Computers",
+    description: "A current member can start, find, reopen, send a follow-up to, stop, or read a status summary for a private Cloud chat, or list eligible Computers. No operation returns a transcript.",
+    responses: { ...failures, ...bodyErrors, ...pinErrors, 200: jsonResponse("Cloud chat reference, navigation target, status summary, or eligible Computers, depending on the operation. No transcript is returned.", extensionSessionResult) },
   }), orgMemberRoute(), directSession, enabled, requireFeature("cloudChats"), paramValidator(pinParams),
   limitJson(640 * 1024), moduleJson(extensionSessionRequest), c => {
     const body = c.req.valid("json")
     const pin = reference(c, c.req.valid("param"))
     addAuditRequestResource(c, { type: "extension_session_operation", id: body.op })
     c.header("Cache-Control", "no-store")
-    return respond(c, (principal, signal) => assignmentSession(principal, pin, body, signal))
+    return respond(c, (principal, signal) => extensionSession(principal, pin, body, signal))
   })
 
   app.post("/v1/org/extensions/:id/:revision/:digest/service", describeRoute({

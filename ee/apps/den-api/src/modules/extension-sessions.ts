@@ -25,11 +25,11 @@ const statusThread = z.object({
   error: z.object({ code: z.string() }).nullish(),
 })
 const statusPayload = z.object({ threads: z.array(z.unknown()) })
-const assignmentStatus = {
+const extensionSessionStatusMap = {
   starting: "working", running: "working", waiting: "needs_input", idle: "idle", error: "error",
 } satisfies Record<z.infer<typeof remoteSessionThreadStateSchema>, ExtensionSessionStatus>
 
-export async function assignmentSession(
+export async function extensionSession(
   principal: Principal, pin: Reference, input: ExtensionSessionRequest, signal: AbortSignal,
 ): Promise<ExtensionSessionResult> {
   const { organizationId, userId, memberId } = normalizeActor(principal.actor)
@@ -239,7 +239,7 @@ export async function assignmentSession(
     return { op: "get", unchanged: true, version: thread.version }
   }
   if (!thread.state) throw new InstallationError(503, "chat_unavailable")
-  const status = assignmentStatus[thread.state]
+  const status = extensionSessionStatusMap[thread.state]
   const waitingFor = status === "needs_input" && (thread.waitingFor === "permission" || thread.waitingFor === "question")
     ? thread.waitingFor
     : null

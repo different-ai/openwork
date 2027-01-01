@@ -63,7 +63,7 @@ node -p 'require(process.argv[1]).client.code' "$out/release.json"
 
 Read the generated code as well as the source, permissions, ID and version. The **release digest** covers the entire release including the optional backend. The client hash only covers JavaScript. A digest verifies content, so authenticate the publisher separately.
 
-### Start a Cloud chat for an assignment
+### Start and control a Cloud chat
 
 In [Swarm Office](https://github.com/different-ai/openwork/tree/dev/examples/modules/swarm-office), each brief opens a separate private conversation. Build and install that folder as above. Add a `sessions` purpose to `openwork.json`, for example `"sessions": "Send the selected brief as the first message."` Review it alongside the client code. The member needs Desktop or the OpenWork Web `/session` shell, the assigned release, Cloud chats enabled and OpenWork Web access.
 

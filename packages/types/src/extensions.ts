@@ -229,13 +229,13 @@ const sessionRequestId = z.string().min(1).max(128)
 const sessionTitle = z.string().trim().min(1).max(120).regex(/^[^\p{Cc}\u202A-\u202E\u2066-\u2069]+$/u)
 const sessionPrompt = z.string().min(1).max(100_000).regex(/^[^\ud800-\udfff\u0000]+$/u).refine(value => value.trim().length > 0)
 const sessionDelivery = z.enum(["queue", "steer"])
-export const assignmentChat = z.strictObject({
+export const extensionSessionCreate = z.strictObject({
   requestId: sessionRequestId,
   title: sessionTitle,
   prompt: sessionPrompt.optional(),
   computerId: z.string().trim().min(1).max(160).optional(),
 })
-export const assignmentFollowUp = z.strictObject({
+export const extensionSessionFollowUp = z.strictObject({
   requestId: sessionRequestId,
   prompt: sessionPrompt,
   delivery: sessionDelivery.optional(),
@@ -262,10 +262,10 @@ export const extensionSessionComputer = z.strictObject({
   startsWhenNeeded: z.boolean().optional(),
 })
 export const extensionSessionRequest = z.discriminatedUnion("op", [
-  assignmentChat.extend({ op: z.literal("create"), memberId: identifier }),
+  extensionSessionCreate.extend({ op: z.literal("create"), memberId: identifier }),
   z.strictObject({ op: z.literal("find"), memberId: identifier, requestId: sessionRequestId }),
   z.strictObject({ op: z.literal("open"), memberId: identifier, ref: digest }),
-  assignmentFollowUp.extend({ op: z.literal("send"), memberId: identifier, ref: digest }),
+  extensionSessionFollowUp.extend({ op: z.literal("send"), memberId: identifier, ref: digest }),
   z.strictObject({ op: z.literal("stop"), memberId: identifier, ref: digest }),
   z.strictObject({
     op: z.literal("get"), memberId: identifier, ref: digest,
