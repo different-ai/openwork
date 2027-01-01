@@ -74,14 +74,33 @@ function canonicalMime(kind: OfficeKind): string {
 }
 
 function officeFilePart(value: unknown): OfficeFilePart | null {
-  if (!isRecord(value) || value.type !== "file") return null;
-  const url = optionalStringProperty(value, "url");
-  if (!url) return null;
-  const filename = optionalStringProperty(value, "filename") ?? optionalStringProperty(value, "name") ?? "attachment";
-  const mime = normalizedMime(value.mediaType ?? value.mime ?? value.mimeType);
-  const kind = officeKindFromMimeOrFilename(mime, filename);
-  if (!kind) return null;
-  return { filename, mime: canonicalMime(kind), url, kind, part: value };
+  if (!isRecord(value)) return null;
+  if (value.type === "file") {
+    const url = optionalStringProperty(value, "url") ?? optionalStringProperty(value, "uri");
+    if (!url) return null;
+    const filename = optionalStringProperty(value, "filename") ?? optionalStringProperty(value, "name") ?? "attachment";
+    const mime = normalizedMime(value.mediaType ?? value.mime ?? value.mimeType);
+    const kind = officeKindFromMimeOrFilename(mime, filename);
+    if (!kind) return null;
+    return { filename, mime: canonicalMime(kind), url, kind, part: value };
+  }
+  if (value.type === "media" && isRecord(value.media) && isRecord(value.media.source) && value.media.source.type === "base64") {
+    const data = optionalStringProperty(value.media.source, "data");
+    if (!data) return null;
+    const mime = normalizedMime(
+      value.media.source.mediaType ?? value.media.source.mime ?? value.media.source.mimeType
+        ?? value.media.mediaType ?? value.media.mime,
+    );
+    const filename = optionalStringProperty(value.media, "filename")
+      ?? optionalStringProperty(value.media, "name")
+      ?? optionalStringProperty(value, "filename")
+      ?? optionalStringProperty(value, "name")
+      ?? "attachment";
+    const kind = officeKindFromMimeOrFilename(mime, filename);
+    if (!kind) return null;
+    return { filename, mime: canonicalMime(kind), url: `data:${canonicalMime(kind)};base64,${data}`, kind, part: value };
+  }
+  return null;
 }
 
 function safeFilename(filename: string, kind: OfficeKind): string {
@@ -284,6 +303,22 @@ async function transformMessage(value: unknown, root: string | null): Promise<un
   if (Array.isArray(value.parts)) return { ...value, parts: await Promise.all(value.parts.map((part) => transformPart(part, root))) };
   if (Array.isArray(value.content)) return { ...value, content: await Promise.all(value.content.map((part) => transformPart(part, root))) };
   return value;
+}
+
+async function transformMessageInPlace(value: unknown, root: string | null): Promise<void> {
+  if (!isRecord(value)) return;
+  if (Array.isArray(value.parts)) {
+    const next = await Promise.all(value.parts.map((part) => transformPart(part, root)));
+    value.parts.splice(0, value.parts.length, ...next);
+  }
+  if (Array.isArray(value.content)) {
+    const next = await Promise.all(value.content.map((part) => transformPart(part, root)));
+    value.content.splice(0, value.content.length, ...next);
+  }
+}
+
+export async function normalizeOfficeMessagesInPlace(messages: unknown[], root: string | null): Promise<void> {
+  await Promise.all(messages.map((message) => transformMessageInPlace(message, root)));
 }
 
 export const OpenWorkOfficeAttachments = async (factoryInput?: unknown) => {

@@ -85,6 +85,10 @@ export const PLUGIN_PARITY: Record<string, PluginParity> = {
     cloud: "equivalent", equivalent: ["ee/apps/den-api/src/remote-sessions/cloud-document-text.ts", "ee/apps/headless-runner/cloud-chats/attachments.mjs"],
     reason: "Cloud supplies DOCX, XLSX, and PPTX text previews and retains original uploads without using the Desktop workspace materializer.",
   },
+  "openwork-office-attachments-v2": {
+    cloud: "equivalent", equivalent: ["ee/apps/den-api/src/remote-sessions/cloud-document-text.ts", "ee/apps/headless-runner/cloud-chats/attachments.mjs"],
+    reason: "Cloud supplies DOCX, XLSX, and PPTX text previews and retains original uploads without using the Desktop workspace materializer.",
+  },
   "openwork-pdf-attachments": {
     cloud: "gap", reason: "Cloud supports PDF text previews but lacks the model-aware routing and selected-page rendering for tool and user attachments.",
     planned: "Cloud needs a PDF renderer and a shared attachment policy that selects native PDFs, text, or page images based on model support.",
@@ -98,6 +102,10 @@ export const PLUGIN_PARITY: Record<string, PluginParity> = {
   "openwork-sandbox-v2": { cloud: "desktop-only", reason: "This installs the Desktop sandbox mode for local workspace tools, not Cloud's Computer registry." },
   "openwork-session-groups": { cloud: "desktop-only", reason: "These tools manage groups in the Desktop sidebar, and Cloud chats deliberately have no groups." },
   "openwork-spreadsheets": {
+    cloud: "gap", reason: "Office attachment previews do not replace the structured workbook read, edit, and verification tools.",
+    planned: "Cloud needs workbook tooling backed by authorized Computer files, with the same bounded read and verified edit operations.",
+  },
+  "openwork-spreadsheets-v2": {
     cloud: "gap", reason: "Office attachment previews do not replace the structured workbook read, edit, and verification tools.",
     planned: "Cloud needs workbook tooling backed by authorized Computer files, with the same bounded read and verified edit operations.",
   },

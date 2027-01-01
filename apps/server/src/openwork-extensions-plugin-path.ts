@@ -38,7 +38,9 @@ export const openworkCapabilitiesKnowledgePluginPath = () => openworkPluginPath(
 export const openworkAnthropicAdaptiveThinkingPluginPath = () => openworkPluginPath("openwork-anthropic-adaptive-thinking");
 export const openworkAnthropicToolSchemaPluginPath = () => openworkPluginPath("openwork-anthropic-tool-schema");
 export const openworkOfficeAttachmentsPluginPath = () => openworkPluginPath("openwork-office-attachments");
+export const openworkOfficeAttachmentsV2PluginPath = () => openworkPluginPath("openwork-office-attachments-v2");
 export const openworkSpreadsheetsPluginPath = () => openworkPluginPath("openwork-spreadsheets");
+export const openworkSpreadsheetsV2PluginPath = () => openworkPluginPath("openwork-spreadsheets-v2");
 export const openworkPdfAttachmentsPluginPath = () => openworkPluginPath("openwork-pdf-attachments");
 export const openworkPrivateValuesPluginPath = () => openworkPluginPath("openwork-private-values");
 export const openworkPrivateValuesV2PluginPath = () => openworkPluginPath("openwork-private-values-v2");

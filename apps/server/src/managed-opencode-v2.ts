@@ -9,7 +9,7 @@ import { gatewayBase } from "./gateway-quota.js";
 import { openworkAgentPermissionsV2PluginPath, openworkAutoRouteV2PluginPath, openworkContextV2PluginPath, openworkGatewayQuotaV2PluginPath, openworkMcpResultsV2PluginPath, openworkPrivateValuesV2PluginPath, openworkMcpReadinessV2PluginPath, openworkProviderFiltersV2PluginPath, openworkProviderKeysV2PluginPath, openworkProviderSyncV2PluginPath, openworkVisibleReasoningV2PluginPath } from "./openwork-extensions-plugin-path.js";
 import { DRIVE_UPLOAD_PERMISSION, GMAIL_DRAFT_PERMISSION, OUTLOOK_DRAFT_PERMISSION, SLACK_UPLOAD_PERMISSION } from "./extensions/cloud-upload-constants.js";
 import { pathToFileURL } from "node:url";
-import { openworkPersistentV2PluginPath, openworkSandboxV2PluginPath } from "./openwork-extensions-plugin-path.js";
+import { openworkPersistentV2PluginPath, openworkOfficeAttachmentsV2PluginPath, openworkSandboxV2PluginPath, openworkSpreadsheetsV2PluginPath } from "./openwork-extensions-plugin-path.js";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -227,6 +227,8 @@ export function renderOpencodeV2Config(input: {
   autoRoutePluginDirectory?: string;
   persistentPluginDirectory?: string;
   contextPluginDirectory?: string;
+  spreadsheetsPluginDirectory?: string;
+  officeAttachmentsPluginDirectory?: string;
   contextTools?: { url: string; token: string; browser?: { url: string; token: string }; sandbox?: { url: string; token: string } };
   agentPermissionRules?: AgentPermissionRule[];
   organizationMcp?: OrganizationMcpServers;
@@ -309,6 +311,8 @@ export function renderOpencodeV2Config(input: {
       options: { desktopSession: input.desktopSession },
     }] : []),
     ...(input.contextTools && input.contextPluginDirectory ? [{ package: pathToFileURL(input.contextPluginDirectory).href, options: input.contextTools }] : []),
+    ...(input.spreadsheetsPluginDirectory ? [{ package: pathToFileURL(input.spreadsheetsPluginDirectory).href }] : []),
+    ...(input.officeAttachmentsPluginDirectory ? [{ package: pathToFileURL(input.officeAttachmentsPluginDirectory).href }] : []),
     ...((Object.keys(gatewayProviders).length || groq) && input.gatewayQuotaPluginDirectory ? [{
       package: pathToFileURL(input.gatewayQuotaPluginDirectory).href,
       options: { providers: gatewayProviders, ...(groq ? { groq: true } : {}), ...(input.desktopSession ? { liveProviders: true } : {}) },
@@ -458,6 +462,8 @@ async function createManagedOpencodeV2ServerInner(
   const autoRoutePluginDirectory = join(instanceRoot, "auto-route-plugin");
   const persistentPluginDirectory = join(instanceRoot, "persistent-plugin");
   const contextPluginDirectory = join(instanceRoot, "context-plugin");
+  const spreadsheetsPluginDirectory = join(instanceRoot, "spreadsheets-plugin");
+  const officeAttachmentsPluginDirectory = join(instanceRoot, "office-attachments-plugin");
   const sandboxPluginDirectory = join(instanceRoot, "sandbox-plugin");
   const agentPermissionsPluginDirectory = join(instanceRoot, "agent-permissions-plugin");
   const privateValuesPluginDirectory = join(instanceRoot, "private-values-plugin");
@@ -538,6 +544,14 @@ async function createManagedOpencodeV2ServerInner(
   await writeFile(join(privateValuesPluginDirectory, "package.json"), JSON.stringify({ type: "module" }), { mode: 0o600 });
   await writeFile(join(privateValuesPluginDirectory, "server.js"),
     `export { default } from ${JSON.stringify(pathToFileURL(openworkPrivateValuesV2PluginPath()).href)};\n`, { mode: 0o600 });
+  await mkdir(spreadsheetsPluginDirectory, { recursive: true, mode: 0o700 });
+  await writeFile(join(spreadsheetsPluginDirectory, "package.json"), JSON.stringify({ type: "module" }), { mode: 0o600 });
+  await writeFile(join(spreadsheetsPluginDirectory, "server.js"),
+    `export { default } from ${JSON.stringify(pathToFileURL(openworkSpreadsheetsV2PluginPath()).href)};\n`, { mode: 0o600 });
+  await mkdir(officeAttachmentsPluginDirectory, { recursive: true, mode: 0o700 });
+  await writeFile(join(officeAttachmentsPluginDirectory, "package.json"), JSON.stringify({ type: "module" }), { mode: 0o600 });
+  await writeFile(join(officeAttachmentsPluginDirectory, "server.js"),
+    `export { default } from ${JSON.stringify(pathToFileURL(openworkOfficeAttachmentsV2PluginPath()).href)};\n`, { mode: 0o600 });
   if (options.contextTools) {
     await mkdir(contextPluginDirectory, { recursive: true, mode: 0o700 });
     await writeFile(join(contextPluginDirectory, "package.json"), JSON.stringify({ type: "module" }), { mode: 0o600 });
@@ -658,6 +672,8 @@ async function createManagedOpencodeV2ServerInner(
       visibleReasoningPluginDirectory,
       autoRoutePluginDirectory,
       contextPluginDirectory,
+      spreadsheetsPluginDirectory,
+      officeAttachmentsPluginDirectory,
       sandboxPluginDirectory,
       privateValuesPluginDirectory,
       ...(options.privateValues ? { privateValues: options.privateValues } : {}),
