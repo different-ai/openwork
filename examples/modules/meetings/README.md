@@ -46,8 +46,7 @@ Revoking a link prevents further reads. People may already have copied content. 
 
 - [client.tsx](./client.tsx) contributes the sidebar link and page, and opens a workspace by ID.
 - [notebook.tsx](./notebook.tsx) handles saved notes, edit conflicts, assigned tasks and the conversation.
-- [sharing.tsx](./sharing.tsx) manages member roles and time-limited reader links.
-- [sharing.tsx](./sharing.tsx) gives the host’s `WorkspaceSharing` the labels of saved notes and action items. Check access as a teammate, adjust team grants and choose whether shared questions can include records or the member list.
+- [sharing.tsx](./sharing.tsx) provides note and action labels to `WorkspaceSharing`. Use it to check a teammate's access, adjust team grants and limit what the shared assistant can read. This file also manages time-limited guest links.
 - [app-access.tsx](./app-access.tsx) sets collection defaults and individual item permissions for a guest or teammate.
 - [guest.tsx](./guest.tsx) is the separately reviewed React entry for a guest. It reuses [note-body.tsx](./note-body.tsx) and receives only the authorized data and actions.
 - [openwork.d.ts](./openwork.d.ts) comes from `extensions sdk`. Regenerate it when using a newer SDK.
