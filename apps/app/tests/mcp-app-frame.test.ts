@@ -509,14 +509,31 @@ describe("MCP App startup scheduling", () => {
         await expect(host.bridges[0].oncalltool?.({ name: "read_summary" }, actionContext)).rejects.toThrow("expired")
         await settle(() => host.container.querySelector("iframe") === null)
         expect(host.errorSpy.mock.calls.map(([message]) => message)).toContain("[OpenWork MCP App] MCP_APP_LAUNCH_CONTEXT_STALE")
+        expect(resolveSpy).toHaveBeenCalledTimes(1)
+        expect(callSpy).toHaveBeenCalledTimes(2)
+        resolveSpy.mockResolvedValueOnce({ app: { ...live, launchId: "replacement" } })
+        const retry = host.container.querySelector<HTMLButtonElement>("button")
+        expect(retry?.textContent).toBe("Retry view")
+        await act(async () => retry?.click())
+        await settle(() => host.container.querySelector("iframe") !== null)
+        expect(resolveSpy).toHaveBeenCalledTimes(2)
+        expect(resolveSpy.mock.calls[1]).toEqual(resolveSpy.mock.calls[0])
+        expect(releaseSpy).toHaveBeenCalledWith("fixture", "live-lease")
+        expect(callSpy).toHaveBeenCalledTimes(2)
+        await host.notify(0, "ui/notifications/sandbox-proxy-ready")
+        await host.notify(0, "ui/notifications/sandbox-resource-accepted")
+        await act(async () => { host.bridges[1].oninitialized?.() })
+        expect(callSpy).toHaveBeenCalledTimes(2)
+        await host.bridges[1].oncalltool?.({ name: "read_detail" }, actionContext)
+        expect(callSpy.mock.calls[2][1]).toMatchObject({ launchId: "replacement", name: "read_detail" })
       } else {
         // A different document starts its own sandbox; the preview's call never runs.
         expect(host.srcAssignments).toHaveLength(2)
         expect(host.sandboxSpy).toHaveBeenCalledTimes(2)
         expect(host.teardownSpy).toHaveBeenCalledTimes(1)
         expect(callSpy).not.toHaveBeenCalled()
+        expect(releaseSpy).not.toHaveBeenCalled()
       }
-      expect(releaseSpy).not.toHaveBeenCalled()
     } finally {
       localStorage.removeItem("openwork.den.authToken")
       try {
