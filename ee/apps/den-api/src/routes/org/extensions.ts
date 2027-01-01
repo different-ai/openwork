@@ -186,7 +186,7 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
 
   app.post("/v1/org/extensions/:id/:revision/:digest/sessions", describeRoute({
     "x-mcp": false, tags, security, summary: "Manage a private Cloud chat, list Computers, or ask an accessible agent",
-    description: "A current member can start, find, reopen, send a follow-up to, stop, or read a status summary for a private Cloud chat, list eligible Computers, or list and ask accessible Personal Agents. Cloud chat operations never return transcripts.",
+    description: "A current member can start, find, reopen, send a follow-up to, stop, or read a status summary for a private Cloud chat, list eligible Computers, or list and ask accessible Personal Agents. Status can optionally include the final assistant answer, never the transcript.",
     responses: { ...failures, ...bodyErrors, ...pinErrors, 200: jsonResponse("Cloud chat reference, navigation target, status summary, eligible Computers, accessible Personal Agents, or an agent turn reply, depending on the operation.", extensionSessionResult) },
   }), orgMemberRoute(), directSession, enabled, requireFeature("cloudChats"), paramValidator(pinParams),
   limitJson(640 * 1024), moduleJson(extensionSessionRequest), c => {

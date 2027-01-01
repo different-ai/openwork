@@ -209,6 +209,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
           };
           sessions = navigate => ({
             storageKey,
+            supportsFinalText: true,
             async create(input) {
               check(current, signal);
               const chat = extensionSessionCreate.parse({ ...input, requestId: input.requestId ?? crypto.randomUUID() });
@@ -261,7 +262,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
             async get(ref, options) {
               const effective = options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
               check(current, effective);
-              const result = await requestChat({ op: "get", memberId, ref }, options?.signal);
+              const result = await requestChat({ op: "get", memberId, ref, ...(options?.includeFinalText ? { includeFinalText: true } : {}) }, options?.signal);
               if (result.op !== "get" || !("state" in result)) throw unavailable();
               return result.state;
             },
@@ -305,7 +306,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
                 while (!combined.aborted && current()) {
                   try {
                     const result = await requestChat({
-                      op: "get", memberId, ref,
+                      op: "get", memberId, ref, ...(options?.includeFinalText ? { includeFinalText: true } : {}),
                       ...(lastVersion ? { afterVersion: lastVersion, waitMs: 20_000 } : {}),
                     }, sub.signal);
                     if (combined.aborted || !current()) break;

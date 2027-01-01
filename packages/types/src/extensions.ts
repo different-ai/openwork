@@ -248,6 +248,7 @@ export const extensionSessionState = z.strictObject({
   status: extensionSessionStatus,
   waitingFor: extensionSessionWaitingFor,
   latestStep: z.string().nullable(),
+  finalText: z.string().nullable().optional(),
   computerId: z.string().nullable(),
   version: z.string().min(1).max(64),
   changed: z.boolean().optional(),
@@ -279,6 +280,7 @@ export const extensionSessionRequest = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("stop"), memberId: identifier, ref: digest }),
   z.strictObject({
     op: z.literal("get"), memberId: identifier, ref: digest,
+    includeFinalText: z.boolean().optional(),
     afterVersion: z.string().min(1).max(64).optional(),
     waitMs: z.number().int().min(0).max(20_000).optional(),
   }),

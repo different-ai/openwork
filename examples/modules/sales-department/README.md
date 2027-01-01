@@ -1,6 +1,14 @@
 # Sales Department extension
 
-A lightweight OpenWork extension that turns OpenWork's generic `PageProps.sessions` helper (Cloud chats + Personal Agents) into a natural sales department with four specialists (**Pip**, **Moss**, **Nova**, **Kit**), extension-owned Goals, live status, and Slack channel visibility.
+Sales Department is a private virtual team inside OpenWork. Channels, direct messages, threads, and goals live in the extension, not in Slack.
+
+## Work with the team
+
+- Use **#general** for team-wide planning, **#research** for account research, **#deals** for pipeline and deal work, and **#outbound** for outreach and follow-ups.
+- DM **Pip** for sales coordination, **Moss** for research, **Nova** for outbound, or **Kit** for deal operations.
+- Reply in a thread to keep follow-ups with the original message. Use **Goals** to track team objectives separately from conversations.
+
+The extension keeps its conversation history locally. Specialist work runs in private OpenWork Cloud chats through `PageProps.sessions`; prompts sent to a specialist are processed in those Cloud chats. The extension does not link to Slack or Personal Agents.
 
 ## Build & review
 
@@ -8,7 +16,3 @@ A lightweight OpenWork extension that turns OpenWork's generic `PageProps.sessio
 node packages/cli/bin/openwork.mjs extensions build ./examples/modules/sales-department --out /tmp/sales-department.json --json
 node packages/cli/bin/openwork.mjs extensions review /tmp/sales-department.json
 ```
-
-## Use the same team in Slack
-
-Add your Personal Agents (Pip, Moss, Nova, Kit) to one Slack channel such as `#sales`. Mentions route by `@Name`, `@everyone`, or role relevance; agents can collaborate with `ask_agent` and stay quiet with `[NO_REPLY]` when a message isn't for them.

@@ -273,6 +273,16 @@ export async function extensionSession(
     : null
   const questionCount = waitingFor === "question" ? (thread.pending?.questionCount ?? null) : null
   const errorCode = status === "error" && thread.error?.code ? thread.error.code.slice(0, 64) : null
+  let finalText: string | null = null
+  if (input.includeFinalText && status === "idle") {
+    const answer = await executeRemoteSessionCapability({
+      ...scope, action: "read", cloudOnly: true, hasWriteScope: false,
+      body: { sessionId, limit: 1 },
+    }, cloud)
+    const reply = z.object({ sessionId: z.literal(sessionId), status: z.literal("idle"), finalAssistantText: z.string() }).safeParse(answer.structuredContent)
+    if (answer.isError || !reply.success) throw new InstallationError(503, "chat_unavailable")
+    finalText = reply.data.finalAssistantText || null
+  }
   const computersOn = await organizationFeatureEnabled(organizationId, "computers")
   const binding = computersOn ? await readBinding(sessionId) : null
   await check()
@@ -284,6 +294,7 @@ export async function extensionSession(
       status,
       waitingFor,
       latestStep: typeof thread.latestStep === "string" ? thread.latestStep : null,
+      ...(input.includeFinalText && status === "idle" ? { finalText } : {}),
       computerId: binding?.computerId ?? null,
       version: thread.version,
       ...(typeof thread.changed === "boolean" ? { changed: thread.changed } : {}),
