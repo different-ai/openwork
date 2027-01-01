@@ -301,19 +301,20 @@ export type UI = {
   }
   app?: {
     when?: PartCondition
-    extensions?: {
-      when?: PartCondition
-      memberLink?: {
-        when?: PartCondition
-        copy?: PartChange<Parts["app.extensions.memberLink.copy"], false>
-        manual?: PartChange<Parts["app.extensions.memberLink.manual"], false>
-        open?: PartChange<Parts["app.extensions.memberLink.open"], false>
-      }
-    }
     layout?: PartChange<Parts["app.layout"], false> & {
       navigation?: PartChange<Parts["app.layout.navigation"], false>
     }
     session?: PartChange<Parts["app.session"], true>
+    workspace?: {
+      when?: PartCondition
+      memberLink?: {
+        when?: PartCondition
+        back?: PartChange<Parts["app.workspace.memberLink.back"], false>
+        copy?: PartChange<Parts["app.workspace.memberLink.copy"], false>
+        manual?: PartChange<Parts["app.workspace.memberLink.manual"], false>
+        open?: PartChange<Parts["app.workspace.memberLink.open"], false>
+      }
+    }
   }
   artifacts?: {
     when?: PartCondition
@@ -4363,9 +4364,10 @@ export const partDefinitions = {
   "settings.folders.empty.guidance": { fields: [], data: ["pickerAvailable"], preserve: true },
   "settings.folders.status": { fields: [], data: ["saving"], preserve: true },
   "settings.folders.error": { fields: [], data: [], preserve: true },
-  "app.extensions.memberLink.copy": { fields: ["action","label","title","visible"], data: ["copied","disabled","invoke","label","title"], preserve: false },
-  "app.extensions.memberLink.open": { fields: ["label","visible"], data: ["label"], preserve: false },
-  "app.extensions.memberLink.manual": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.memberLink.back": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.memberLink.copy": { fields: ["action","label","title","visible"], data: ["copied","disabled","invoke","label","title"], preserve: false },
+  "app.workspace.memberLink.open": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.memberLink.manual": { fields: ["label","visible"], data: ["label"], preserve: false },
   "chat.message.documents": { fields: [], data: ["count"], preserve: true },
   "chat.message.documents.card": { fields: ["icon"], data: ["Icon","hasExcerpt"], preserve: true },
   "chat.message.documents.card.open": { fields: ["label"], data: ["label"], preserve: true },

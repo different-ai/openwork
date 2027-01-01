@@ -7,8 +7,6 @@ import { toast } from "@/components/ui/sonner";
 import { glyph, SourceBoundary, useSourceProblem, useSourceUI, type SourceUI } from "@/react-app/kernel/modules/composition";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { organizationModuleRoute, workspaceSessionRoute } from "./workspace-routes";
-import { openworkWebOrigin } from "@/app/lib/den";
-import { itemLinks, itemTarget } from "./extension-item-links";
 
 export function CompositionSidebar() {
   const ui = useSourceUI();
@@ -80,30 +78,36 @@ function ReviewedItems({ ui }: { ui: SourceUI }) {
   </>;
 }
 
-export function useCompositionPage(pathname: string, workspace: string | null | undefined) {
+export function useCompositionPage(requested: string, workspace: string | null | undefined) {
   const ui = useSourceUI();
   const navigate = useNavigate();
   const location = useLocation();
-  const organizationPage = organizationModuleRoute(location, workspace);
+  const pathname = workspace ? organizationModuleRoute(location, workspace) ?? requested : requested;
+  const organizationPage = !workspace && ui?.resolved.report.state.workspaceId === "" ? organizationModuleRoute(location) : undefined;
   if (!organizationPage && !/^\/workspace\/[^/]+\/modules(?:\/|$)/.test(pathname)) return null;
   const row = ui?.resolved.pages.find(item => item.node.visible && item.node.props.path === (organizationPage ?? pathname));
-  const target = itemTarget(location.search, ui?.organizationId);
-  if (!ui || !row || target === false || ui.resolved.report.state.workspaceId !== (workspace ?? "")) return {
+  if (!ui || !row || ui.resolved.report.state.workspaceId !== (workspace ?? "")) return {
     title: "App page",
     content: <div className="flex flex-col items-start gap-3 p-6">
-      <p role="status">{target === false ? "This link is unavailable. Check your organization and access." : "This page is unavailable in the current app and workspace."}</p>
+      <p role="status">This page is unavailable in the current app and workspace.</p>
       <Button variant="outline" onClick={() => navigate(workspace ? workspaceSessionRoute(workspace) : "/session")}>Back to chat</Button>
     </div>,
   };
+  if (ui.invalidItemLink) return {
+    title: row.item.label,
+    content: <div className="flex flex-col items-start gap-3 p-6">
+      <p role="status">This link is unavailable. Check your organization and access.</p>
+      <PublicPart path="app.workspace.memberLink.back" value={{ label: "Open list" }}>
+        {({ label }) => <Button variant="outline" onClick={() => navigate(row.node.props.path)}>{label}</Button>}
+      </PublicPart>
+    </div>,
+  };
   const Page = row.item.render;
-  const items = ui.organizationId
-    ? itemLinks(row.node.props.path, ui.organizationId, target, () => ui.current(row.source), navigate, openworkWebOrigin)
-    : undefined;
   return {
     title: row.item.label,
     content: <div className="min-h-0 flex-1 overflow-y-auto" data-source-page={row.node.id} data-public-ui={row.node.id}>
       <SourceBoundary key={ui.instance + row.node.id}>
-        <Page {...ui.props(row.source, row.node.id)} items={items} />
+        <Page {...ui.props(row.source, row.node.id)} />
       </SourceBoundary>
     </div>,
   };

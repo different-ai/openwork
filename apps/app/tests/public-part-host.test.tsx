@@ -20,7 +20,7 @@ afterAll(async () => {
 test("member link labels restore independently without losing the private copy fallback", async () => {
   const app = { id: "desk", version: "4", name: "Office" };
   const plan = (copy: boolean) => compose({ ...app, sources: [{ ...app, entry: "ui.tsx", digest: "v4", files: [], permissions: [], features: {
-    layout: { ui: { app: { extensions: { memberLink: {
+    layout: { ui: { app: { workspace: { memberLink: {
       ...(copy && { copy: { label: "Share address" } }), open: { label: "Reopen" }, manual: { label: "Select address" },
     } } } } },
   } }] }, { app, workspaceId: "a", recording: false }).parts;

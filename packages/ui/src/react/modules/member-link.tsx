@@ -30,17 +30,17 @@ export function MemberLink({ Button, items, label, target }: Props) {
     } finally { wait(false) }
   }
   return <>
-    <PublicPart path="app.extensions.memberLink.copy" value={{
+    <PublicPart path="app.workspace.memberLink.copy" value={{
       label: link?.copied ? "Copied" : "Copy link", title: "For members with access", disabled: busy, copied: !!link?.copied, invoke: () => void copy(),
     }}>
       {part => <Button label={label} title={part.title} busy={busy} disabled={busy} onClick={part.invoke}>{part.label}</Button>}
     </PublicPart>
     {error && <span role="alert">{error}</span>}
     {link && <span role="status">
-      <PublicPart path="app.extensions.memberLink.open" value={{ label: "Open member link" }}>
+      <PublicPart path="app.workspace.memberLink.open" value={{ label: "Open member link" }}>
         {part => <a href={link.url} target="_blank" rel="noopener noreferrer">{part.label}</a>}
       </PublicPart> · Access stays the same.
-      {!link.copied && <PublicPart path="app.extensions.memberLink.manual" value={{ label: "Member link" }}>
+      {!link.copied && <PublicPart path="app.workspace.memberLink.manual" value={{ label: "Member link" }}>
         {part => <input readOnly aria-label={part.label} value={link.url} onFocus={event => event.target.select()} />}
       </PublicPart>}
     </span>}

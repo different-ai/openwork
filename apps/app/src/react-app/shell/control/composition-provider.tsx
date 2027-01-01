@@ -4,7 +4,8 @@ import { Navigate, useLocation, useMatch, useNavigate } from "react-router";
 import { z } from "zod";
 import { attachParts, compose, createPartHost, diff, propose, PublicParts, withUiData, type ClientApp, type ComponentServices, type Composition, type Release } from "@openwork/ui/modules";
 import { t } from "@/i18n";
-import { readDenSettings } from "@/app/lib/den";
+import { openworkWebOrigin, readDenSettings } from "@/app/lib/den";
+import { itemLinks, itemTarget } from "../extension-item-links";
 import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
 import { glyph, SourceButton, SourceContext, SourceProblem, type SourceUI } from "@/react-app/kernel/modules/composition";
 import { loadReviewedClient } from "@/react-app/kernel/modules/activation";
@@ -119,6 +120,8 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   const visit = useMemo(() => crypto.randomUUID(), [voice]);
   const activePage = organizationModuleRoute(location, workspace) ??
     (location.pathname.includes("/modules/") ? location.pathname : undefined);
+  const linkOwner = extensions?.release.organizationId;
+  const target = itemTarget(location.search, linkOwner);
   const offered = extensions?.services ?? (catalog.isSuccess ? catalog.data.services : undefined);
   const revision = useMemo(() => crypto.randomUUID(), [visit, recording, raw, location.key, offered, installed, registryKey, data]);
   const lastInspection = useRef({ key: "", id: "" });
@@ -228,16 +231,20 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   const access = lifetime?.access ?? reviewedAccess;
   const provider = standalone ? null : saved?.provider ?? null;
   const ui: SourceUI | null = catalogApps && saved && resolved && (standalone || services) && workspace !== null ? {
-    instance: visit, resolved, apps: catalogApps.apps.map(identityOf), app: displayApp, revision, locked: locked || applying, report: voice.report,
-    current: source => current() && (!source || !lifetime || lifetime.active(source)),
-    organizationId: extensions?.release.organizationId,
+    invalidItemLink: target === false,
+    instance: visit, resolved, apps: catalogApps.apps.map(identityOf), app: displayApp, revision, locked: locked || applying, current, report: voice.report,
     review: catalog.isLoading ? undefined : () => { if (current() && !locked && !writing.current) setPending({ revision, edits: saved.edits, provider, policies: composerPolicies() }); },
     select: id => {
       const app = catalogApps.apps.find(candidate => candidate.id === id);
       if (app && app.id !== saved.app.id && !draft && !writing.current) save({ app });
     },
     props(source, id) {
+      const items = activePage && linkOwner && lifetime && target !== false &&
+        resolved.pages.some(row => row.node.id === id && row.source === source && row.node.props.path === activePage)
+        ? itemLinks(activePage, linkOwner, target, () => active.current === visit && lifetime.active(source), navigate, openworkWebOrigin)
+        : undefined;
       return {
+        items,
         ...resolved.report.state, services: { [source]: resolved.report.state.services?.[source] ?? [] }, Button: SourceButton,
         ...access(source),
         ...(lifetime && { hold: () => lifetime.hold(source) }),

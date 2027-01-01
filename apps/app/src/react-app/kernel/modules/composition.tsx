@@ -4,7 +4,7 @@ import { AudioLines, MapPinned, Mic, NotebookPen, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 export type SourceUI = {
-  organizationId?: string;
+  invalidItemLink?: boolean;
   resolved: Composition;
   apps: readonly AppIdentity[];
   app: ClientApp;
@@ -13,7 +13,7 @@ export type SourceUI = {
   review?(): void;
   select(id: string): void;
   locked: boolean;
-  current(source?: string): boolean;
+  current(): boolean;
   report(id: string, active: boolean): void;
   props(source: string, id: string): PageProps;
   speech?: { key: string; name: string; transcribe(signal: AbortSignal, audio?: Blob): Promise<{ text: string }> };
