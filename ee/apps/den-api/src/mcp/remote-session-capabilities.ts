@@ -52,6 +52,7 @@ import { env } from "../env.js"
 import { appLogger } from "../observability/logger.js"
 import { boundCloudPage, cloudTranscriptParts } from "./remote-session-transcript.js"
 import {
+  getCloudChatAccess,
   getOpenWorkWebRuntimeAccess,
   OPENWORK_WEB_ACCESS_REQUIRED_CODE,
   OPENWORK_WEB_ACCESS_REQUIRED_MESSAGE,
@@ -175,6 +176,7 @@ export const cloudChatSendRequestSchema = sendBodySchema.pick({ model: true }).e
   sessionId: cloudChatSessionIdSchema,
   messageId: cloudRunSchema.shape.messageId.optional(),
   expectedBindingRevision: cloudChatSelectionSchema.shape.revision.optional(),
+  continueAfterMessageId: cloudRunSchema.shape.messageId.optional(),
   delivery: cloudChatDeliverySchema.optional(),
   files: cloudChatFilesSchema.optional(),
   agent: cloudChatAgentSchema.optional(),
@@ -524,6 +526,7 @@ type DesktopRunnerState = {
 export type RemoteSessionExecuteDeps = {
   chatAndProjectsEnabled?: (scope: CallerScope) => Promise<boolean>
   cloudChatsEnabled?: (scope: CallerScope) => Promise<boolean>
+  getCloudChatAccess?: OpenWorkWebRuntimeAccessResolver
   getOpenWorkWebAccess: OpenWorkWebRuntimeAccessResolver
   resolveRuntime: (scope: { organizationId: DenTypeId<"organization">; userId: string; provisionIfMissing?: boolean; readyBudgetMs?: number }) => Promise<RemoteSessionRuntimeResult>
   createClient: (runtime: RemoteSessionRuntime) => RemoteSessionThreadClient
@@ -814,6 +817,7 @@ function defaultSessionAccess(scope: { organizationId: DenTypeId<"organization">
 export const DEFAULT_REMOTE_SESSION_DEPS: RemoteSessionExecuteDeps = {
   chatAndProjectsEnabled: ({ organizationId, userId }) => organizationFeatureEnabled(organizationId, "chatAndProjects", { userId }),
   cloudChatsEnabled: ({ organizationId, userId }) => organizationFeatureEnabled(organizationId, "cloudChats", { userId }),
+  getCloudChatAccess,
   getOpenWorkWebAccess: getOpenWorkWebRuntimeAccess,
   resolveRuntime: defaultResolveRuntime,
   createClient: defaultCreateClient,
@@ -1261,7 +1265,7 @@ function remoteSessionStatusSources(input: RemoteSessionExecuteInput, deps: Remo
   const scope = callerScope(input)
   let lookupAccess: Promise<boolean> | undefined
   const canLookup = async () => Boolean(await deps.cloudChatsEnabled?.(scope))
-    && (await deps.getOpenWorkWebAccess(scope.organizationId, { userId: scope.userId })).hasAccess
+    && (await (deps.getCloudChatAccess ?? deps.getOpenWorkWebAccess)(scope.organizationId, { userId: scope.userId })).hasAccess
   const resolveCloud = async (runtimeDeps: RemoteSessionExecuteDeps, emptyChatIsIdle = false) => {
     if (!(runtimeDeps.cloudAvailable ?? cloudRemoteSessionsAvailable)()) return { error: { code: "cloud_not_available", message: CLOUD_NOT_AVAILABLE_MESSAGE } }
     if (!(await runtimeDeps.getOpenWorkWebAccess(input.organizationId, { userId: input.userId })).hasAccess) {
@@ -1520,6 +1524,8 @@ const cloudChatConflictSchema = z.object({ error: z.string().max(100) })
 const cloudChatConflictMessages = new Map([
   ["no_models_available", "No models are available to you for Cloud chats. Ask an admin for model access."],
   ["binding_changed", "The Computer selection changed. Refresh and try again."],
+  ["file_task_changed", "The chat changed. Review the latest message before continuing."],
+  ["file_task_missing_attachment", "An attachment is missing. Attach the file again before continuing."],
   ["cloud_run_queue_full", "The Cloud chat queue is full. Wait for a turn to finish or remove a queued message."],
   ["cloud_steer_rejected", "Cloud chat could not steer this turn. Your message was not sent."],
   ["cloud_run_busy", "Wait for the current turn to finish before sending another message."],
@@ -1715,15 +1721,16 @@ async function executeRemoteSession(
 
   if (input.action === "targets") {
     const body = targetsBodySchema.parse(parsedBody.data)
-    const [webAccess, targets, policy, useChats] = await Promise.all([
-      deps.getOpenWorkWebAccess(input.organizationId, { userId: input.userId }),
+    const [targets, policy, useChats] = await Promise.all([
       (deps.desktopTargets ?? defaultDesktopTargets)({ organizationId: input.organizationId, userId: input.userId }),
       sessionAccessPolicy(deps, callerScope(input)),
       deps.cloudChatsEnabled?.(callerScope(input)),
     ])
+    const cloud = useChats ? chatCellDeps(deps) : deps
+    const access = await cloud.getOpenWorkWebAccess(input.organizationId, { userId: input.userId })
     return jsonResult(targetsPayload(targets, {
       includeModels: body.includeModels === true,
-      cloudAvailable: webAccess.hasAccess && ((useChats ? chatCellDeps(deps) : deps).cloudAvailable ?? cloudRemoteSessionsAvailable)(),
+      cloudAvailable: access.hasAccess && (cloud.cloudAvailable ?? cloudRemoteSessionsAvailable)(),
       policy,
       now: Date.now(),
     }))

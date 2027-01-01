@@ -5,6 +5,7 @@ import { ManagedModelsPolicyError } from "@openwork/types/den/managed-models-pol
 import {
   billingNotConfiguredErrorSchema,
   billingNotConfiguredMessage,
+  BILLING_CHECKOUT_RETURN_KINDS,
   checkoutStartResponseSchema,
   parseBillingReturnTo,
   planChangeConfirmationSchema,
@@ -16,10 +17,13 @@ import {
   type BillingCheckoutReturnKind,
   type BillingNotConfiguredProduct,
   type BillingReturnTo,
+  type ChatSetup,
 } from "@openwork/types/den/billing-plans"
 import {
   assertBillingProductConfigured,
   billingNotConfiguredProductForError,
+  chatBillingOffers,
+  chatInvitationCost,
   createInferenceCheckoutSession,
   createInferencePortalSession,
   createOpenWorkWebCheckout,
@@ -34,6 +38,7 @@ import {
   syncStripeCheckoutSession,
 } from "../../stripe-billing.js"
 import { PlanChangeError } from "../../stripe-plan-change.js"
+import { CheckoutPendingError } from "../../product-billing.js"
 import {
   BILLING_INVOICES_DEFAULT_PAGE_SIZE,
   billingInvoicesQuerySchema,
@@ -45,9 +50,14 @@ import { forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, un
 import { getRequiredUserEmail } from "../../user.js"
 import { env } from "../../env.js"
 import { isOpenWorkWebAvailableForOrganization } from "../../openwork-web-availability.js"
+import { getCloudChatAccess } from "../../openwork-web-runtime-access.js"
+import { organizationAllowsComputerWork } from "../../computers/policy.js"
+import { memberCloudComputersAvailable } from "../cloud/index.js"
+import { getOrganizationPlanState } from "../../organization-plan-state.js"
+import { withPrimaryReads } from "../../read-routing.js"
 import { captureProductEvent } from "../../product-analytics.js"
 import type { OrgRouteVariables } from "./shared.js"
-import { orgAccessFailureStatus, permissionFailureHeaders, requirePermission } from "./shared.js"
+import { hasPermission, orgAccessFailureStatus, permissionFailureHeaders, requirePermission } from "./shared.js"
 
 const INFERENCE_SUBSCRIPTION_EXISTS_PORTAL_REQUIRED_MESSAGE = "OpenWork Models is already subscribed for this organization. Updating its payment method needs the “Open the billing portal” permission, so ask someone who has it, such as the owner."
 
@@ -72,8 +82,20 @@ const PLAN_CHANGE_MESSAGES: Record<PlanChangeError["reason"], string> = {
   no_paid_seats: "This subscription has no paid seats. Contact OpenWork to change plans.",
   preview_changed: "The price preview has changed or expired. Close this dialog and review the new price before switching.",
 }
-const stripeCheckoutSyncRequestSchema = z.object({ sessionId: z.string().trim().min(1) })
-const stripeCheckoutSyncResponseSchema = z.object({ synced: z.boolean() }).meta({ ref: "OrgStripeCheckoutSyncResponse" })
+const stripeCheckoutSyncRequestSchema = z.object({
+  sessionId: z.string().trim().min(1).max(255),
+  receiptContext: z.object({
+    kind: z.enum(BILLING_CHECKOUT_RETURN_KINDS).nullable(),
+    returnTo: z.string().max(256).nullable(),
+    chatReference: z.string().uuid().optional(),
+  }).optional(),
+  intent: z.enum(["check", "withdraw", "claim"]).optional(),
+})
+const stripeCheckoutSyncResponseSchema = z.object({
+  synced: z.boolean(),
+  state: z.enum(["open", "pending", "confirmed", "expired", "failed", "superseded"]).optional(),
+  claimed: z.boolean().optional(),
+}).meta({ ref: "OrgStripeCheckoutSyncResponse" })
 const stripePortalResponseSchema = z.object({ url: z.string() }).meta({ ref: "OrgStripePortalResponse" })
 const managedModelsPolicyErrorSchema = z.object({
   error: z.enum(["managed_models_disabled_for_dpa", "managed_models_disabled_for_hipaa", "managed_models_policy_unavailable"]),
@@ -235,9 +257,38 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
       if (!isOpenWorkWebAvailableForOrganization(payload.organization.metadata)) {
         return c.json(openWorkWebUnavailableResponse(), 404)
       }
-      const web = await getOpenWorkWebBillingSummary(payload.organization.id)
+      const [web, chat] = await Promise.all([
+        getOpenWorkWebBillingSummary(payload.organization.id),
+        payload.features.cloudChats && getCloudChatAccess(payload.organization.id, { memberId: payload.currentMember.id }),
+      ])
       const memberHasAccess = web.hasAccess && payload.currentMember.openworkWeb
-      return c.json({ billing: { stripe: { web: { ...web, memberHasAccess } } } })
+      const memberCanChat = Boolean(chat && chat.hasAccess)
+      let setup: ChatSetup | undefined
+      if (memberCanChat && c.req.query("offers") === "true") {
+        const org = payload.organization.id
+        const [canInvite, canView, canBuy, canManageConnections, canStartComputer] = await Promise.all([
+          hasPermission(c, "invitations.manage"), hasPermission(c, "billing.view"), hasPermission(c, "billing.manage"),
+          hasPermission(c, "connections.manage"),
+          payload.features.computers && memberCloudComputersAvailable() && organizationAllowsComputerWork(org),
+        ])
+        const canManageBilling = canView && canBuy
+        const [offers, plan, additionalMonthly] = await withPrimaryReads(() => Promise.all([
+          canManageBilling ? chatBillingOffers(org) : [],
+          canInvite ? getOrganizationPlanState(org) : null,
+          canInvite ? chatInvitationCost(org) : null,
+        ]))
+        setup = {
+          canManageBilling, canManageConnections, canStartComputer: Boolean(canStartComputer),
+          offers: offers.filter(offer => offer.product !== "web" || canStartComputer),
+          invitations: plan && additionalMonthly !== null && (additionalMonthly === 0 || canManageBilling) ? {
+            people: plan.users, userLimit: plan.userLimit,
+            billingRequired: plan.tier === "free" && plan.userLimit !== null && plan.users >= plan.userLimit,
+            additionalMonthly,
+          } : null,
+        }
+      }
+      c.header("Cache-Control", "no-store")
+      return c.json({ billing: { stripe: { web: { ...web, memberHasAccess, memberCanChat, setup } } } })
     },
   )
 
@@ -306,6 +357,14 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
       const subscriptionType = parsed.data.type ?? "inference"
       const returnTo: BillingReturnTo | null = parseBillingReturnTo(parsed.data.returnTo)
       const origin = checkoutReturnOrigin(c)
+      const chatCheckout = parsed.data.chatCheckout
+      if (chatCheckout && (chatCheckout.product !== subscriptionType || parsed.data.returnTo !== undefined
+        || !env.gatewayOrigin || !payload.features.cloudChats || !await hasPermission(c, "billing.view")
+        || (subscriptionType === "web" && (!payload.features.computers || !memberCloudComputersAvailable()
+          || !await organizationAllowsComputerWork(payload.organization.id)))
+        || !(await getCloudChatAccess(payload.organization.id, { memberId: payload.currentMember.id })).hasAccess)) {
+        return c.json({ error: "invalid_request", message: "Return to the original chat to review this purchase." }, 400)
+      }
 
       if (subscriptionType === "plan") {
         const plan = parsed.data.plan
@@ -378,7 +437,10 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
           ? createOpenWorkWebCheckout
           : createInferenceCheckoutSession
       const returnKind: BillingCheckoutReturnKind = subscriptionType === "inference" ? "models" : subscriptionType
-      const urls = checkoutReturnUrls({
+      const urls = chatCheckout ? {
+        successUrl: `${env.gatewayOrigin}/?checkout_ref=${chatCheckout.reference}&return=${returnKind}&session_id={CHECKOUT_SESSION_ID}`,
+        cancelUrl: `${env.gatewayOrigin}/?checkout_ref=${chatCheckout.reference}&return=${returnKind}&checkout=canceled`,
+      } : checkoutReturnUrls({
         origin,
         kind: returnKind,
         returnTo,
@@ -398,7 +460,9 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
         name: user.name ?? email,
         successUrl: urls.successUrl,
         cancelUrl: urls.cancelUrl,
+        chatCheckout,
       }).catch((error) => {
+        if (error instanceof CheckoutPendingError) return "pending" as const
         if (error instanceof ManagedModelsPolicyError) return error
         if (error instanceof Error && error.message === "stripe_openwork_web_subscription_exists") {
           return "subscription_exists" as const
@@ -412,6 +476,12 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
       })
       if (session instanceof ManagedModelsPolicyError) {
         return c.json({ error: session.code, message: session.message }, session.status)
+      }
+      if (session === "pending" || (chatCheckout && session === "inference_subscription_exists")) {
+        return c.json({
+          error: "stripe_subscription_exists" as const,
+          message: "Billing changed or a payment is already in progress. Check the current details before trying again.",
+        }, 409)
       }
       if (session === "subscription_exists") {
         return c.json({
@@ -451,7 +521,7 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
         actor: { userId: payload.currentMember.userId },
         properties: { type: subscriptionType },
       })
-      return c.json({ url: session.url })
+      return c.json({ url: session.url, ...(chatCheckout && { sessionId: session.id }) })
     },
   )
 
@@ -633,8 +703,10 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
       const payload = c.get("organizationContext")
       const row = await syncStripeCheckoutSession({
         organizationId: payload.organization.id,
-        sessionId: parsed.data.sessionId,
+        memberId: payload.currentMember.id,
+        ...parsed.data,
       }).catch((error) => {
+        if (error instanceof CheckoutPendingError) return { synced: false, state: "pending" as const }
         if (error instanceof ManagedModelsPolicyError) return error
         if (error instanceof Error && (error.message === "stripe_checkout_session_org_mismatch" || error.message.includes("No such checkout.session"))) {
           return "org_mismatch"
@@ -651,7 +723,7 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
       if (row === "not_configured") {
         return c.json(billingNotConfiguredResponse("checkout"), 503)
       }
-      return c.json({ synced: Boolean(row) })
+      return c.json(row)
     },
   )
 }

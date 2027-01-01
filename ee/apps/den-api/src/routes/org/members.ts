@@ -15,7 +15,7 @@ import { checkFreshPrivilegedSession, organizationPrivilegedSessionMaxAgeMs } fr
 import { checkRateLimit } from "../../utils/rate-limit.js"
 import { appLogger } from "../../observability/logger.js"
 import { peopleMemberCondition } from "../../setup-agent-members.js"
-import { organizationHasEligibleOpenWorkWebSubscription, syncOrganizationBillingQuantities } from "../../stripe-billing.js"
+import { organizationHasEligibleOpenWorkWebSubscription, recheckMemberCheckouts, syncOrganizationBillingQuantities } from "../../stripe-billing.js"
 import { finishLegacyAuditAction } from "../../audit/domain/legacy.js"
 import { auditChangeCapture, type AuditChangeCapture } from "../../audit/request-capture.js"
 import { jsonValidator, orgPermissionRoute, orgRoleRoute, paramValidator } from "../../middleware/index.js"
@@ -107,6 +107,9 @@ export async function updateMemberRoleAction(c: MemberActionContext, payload: Re
           nextRole: updated.nextRole,
         },
       }, updated.auditEventIds)
+      await recheckMemberCheckouts(payload.organization.id, memberId).catch(() => {
+        appLogger.warn("could not withdraw a checkout after a role change", { organization_id: payload.organization.id })
+      })
     }
 
     return c.json({ success: true })

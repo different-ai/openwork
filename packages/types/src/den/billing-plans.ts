@@ -175,16 +175,50 @@ export const billingNotConfiguredErrorSchema = z.object({
 });
 export type BillingNotConfiguredError = z.infer<typeof billingNotConfiguredErrorSchema>;
 
+export const chatProductSchema = z.enum(["web", "inference"]);
+export const chatOfferSchema = z.object({
+  product: chatProductSchema,
+  quantity: z.number().int().positive(),
+  unitAmount: z.number().int().positive(),
+  otherMonthlyTotal: z.number().int().nonnegative(),
+  currency: z.literal("usd"),
+  interval: z.literal("month"),
+});
+export type ChatOffer = z.infer<typeof chatOfferSchema>;
+export const chatCheckoutSchema = chatOfferSchema.extend({ reference: z.string().uuid() });
+export type ChatCheckout = z.infer<typeof chatCheckoutSchema>;
+export const chatSetupSchema = z.object({
+  offers: z.array(chatOfferSchema),
+  canManageBilling: z.boolean(),
+  canManageConnections: z.boolean(),
+  canStartComputer: z.boolean(),
+  invitations: z.object({
+    people: z.number().int().nonnegative(),
+    userLimit: z.number().int().positive().nullable(),
+    additionalMonthly: z.number().int().nonnegative().nullable(),
+    billingRequired: z.boolean(),
+  }).nullable(),
+});
+export type ChatSetup = z.infer<typeof chatSetupSchema>;
+export const chatReceiptSchema = z.object({
+  synced: z.boolean(),
+  state: z.enum(["open", "pending", "confirmed", "expired", "failed", "superseded"]),
+  claimed: z.boolean().optional(),
+});
+export type ChatReceipt = z.infer<typeof chatReceiptSchema>;
+
 export const planCheckoutRequestSchema = z.object({
   type: z.enum(["inference", "seat", "web", "plan"]).optional(),
   plan: z.enum(PLAN_CHECKOUT_TIERS).optional(),
   addPeople: z.number().int().min(0).max(PLAN_MAX_ADD_PEOPLE).optional(),
   returnTo: z.string().max(2048).optional(),
+  chatCheckout: chatCheckoutSchema.optional(),
 });
 export type PlanCheckoutRequest = z.infer<typeof planCheckoutRequestSchema>;
 
 export const checkoutStartResponseSchema = z.object({
   url: z.string(),
+  sessionId: z.string().optional(),
   completed: z.boolean().optional(),
 });
 export type CheckoutStartResponse = z.infer<typeof checkoutStartResponseSchema>;

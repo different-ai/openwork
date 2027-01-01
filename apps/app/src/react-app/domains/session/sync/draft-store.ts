@@ -4,6 +4,7 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { PromptMode } from "../../../../app/types";
 import { z } from "zod";
 import { autoAccessWallSchema } from "@/app/lib/inference-access";
+import { isHostedPhone } from "@/app/lib/gateway-runtime";
 
 export const rejectedTurnSchema = z.object({
   id: z.string().min(1), text: z.string(), created: z.number().finite(), afterMessageId: z.string().nullable(),
@@ -431,7 +432,7 @@ function getBrowserStore(): SessionDraftStore | null {
   if (typeof window === "undefined") return null;
   let storage: Storage;
   try {
-    storage = window.localStorage;
+    storage = isHostedPhone() ? window.sessionStorage : window.localStorage;
   } catch {
     return null;
   }
@@ -441,7 +442,10 @@ function getBrowserStore(): SessionDraftStore | null {
   browserStore = createSessionDraftStore({
     storage,
     subscribeToStorage: (listener) => {
-      const handleStorage = (event: StorageEvent) => listener({ key: event.key, newValue: event.newValue });
+      const handleStorage = (event: StorageEvent) => {
+        if (event.storageArea && event.storageArea !== storage) return;
+        listener({ key: event.key, newValue: event.newValue });
+      };
       window.addEventListener("storage", handleStorage);
       return () => window.removeEventListener("storage", handleStorage);
     },

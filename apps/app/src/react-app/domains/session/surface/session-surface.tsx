@@ -34,6 +34,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
 import { blockFirstSubmit, captureTaskRetry, featureAnalytics, rememberFailedTurn } from "@/app/lib/analytics";
+import { SetupEntry } from "../onboarding/setup-entry";
 import { firstSubmitErrorDetail, firstSubmitErrorReason } from "../sync/first-submit-error";
 import { startSendPreparation, taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption, type SendPreparation, type TrackedTaskTurn } from "../sync/task-turn-analytics";
 import type { TaskTurnOrigin } from "@openwork/product-analytics";
@@ -3647,6 +3648,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         <RemoteAccessAsk />
         <SignInHandoffNotice workspaceId={props.workspaceId} sessionId={props.sessionId} hasDraft={Boolean(persistableComposerDraftText(draft).trim())} />
         {sandboxSendNotice?.owner === sessionOwner ? <p role="status" data-testid="sandbox-send-note" className="mx-3 mb-2 text-xs text-muted-foreground">{sandboxSendNotice.message}</p> : null}
+        {!props.client && !composerBusy && !error && !usageError && !props.activePermission && !props.activeQuestion && !draft && !attachments.length
+          && visibleMessages.some(row => row.role === "assistant" && row.parts.some(part => part.type === "text" && part.text.trim()))
+          && <SetupEntry sessionId={props.sessionId} />}
         <SessionHeaderComputerPicker key={props.sessionId} target={computerTarget} />
         <ReactSessionComposer
           inlineSuggestions={true}

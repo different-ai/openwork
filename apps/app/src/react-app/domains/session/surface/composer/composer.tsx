@@ -2243,7 +2243,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   {props.contextControl && <PublicPart path="composer.toolbar.context" value={{}}>{props.contextControl}</PublicPart>}
                 </div>
                 {props.sandboxModeControl && <PublicPart path="composer.toolbar.sandbox" value={{}}>{props.sandboxModeControl}</PublicPart>}
-                {props.modelUnavailable && !catalogUnavailable ? props.onRefreshOrganizationModels ? (
+                {props.modelUnavailable && !catalogUnavailable && catalog?.cloudCatalogState !== "loading" ? props.onRefreshOrganizationModels ? (
                   <PublicPart path="composer.toolbar.refresh" active={!refreshingOrganizationModels} value={{ label: t("models.retry_organization_models"), Icon: RefreshCw, disabled: refreshingOrganizationModels }}>
                     {({ label, Icon }) => (
                       <button
@@ -2275,14 +2275,12 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   <NativeDictationControl dictation={dictation} disabled={props.disabled} text={props.draft} showLabel={moduleSlots.voice.appearance === "label"} />
                 </ModuleSlot>}
                 {controls.send && <ModuleSlot target="composer.button.send" {...moduleControls} active={controls.placements}>
+                <PublicPart path="composer.submitControl" value={{}}>
                 <ComposerSendButton
                   persistentActive={props.persistentActive}
                   showLabel={toolbar && moduleSlots.showSendLabel}
                   mode={props.stopping ? "stopping" : showStop ? "stop" : sendPreparing ? "preparing" : "send"}
                   ready={(canSend || canSubmitVoice) && !props.disabled}
-                  onPointerDown={(event) => {
-                    if (event.pointerType === "touch" && window.matchMedia("(max-width: 1023px)").matches) event.preventDefault();
-                  }}
                   onClick={
                     showStop
                       ? () => void props.onStop()
@@ -2307,6 +2305,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                             : t("composer.run_task")
                   }
                 />
+                </PublicPart>
                 </ModuleSlot>}
               </div>
             </div>

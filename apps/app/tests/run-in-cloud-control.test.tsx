@@ -21,7 +21,7 @@ const laptop = { id: "laptop", label: "Laptop", online: false, folder: "/shared"
 
 const cloud = { ...tower, kind: "cloud_sandbox" as const, id: `sandbox_${"b".repeat(64)}`, label: "My workspace", startsWhenNeeded: true };
 
-test("new chats use only a confirmed preference or the managed sandbox, even with a member workspace", async () => {
+test("new chats use only a confirmed preference, even when a managed sandbox appears", async () => {
   const vm = { ...cloud, id: `${cloud.id}_rdv_${"x".repeat(26)}` };
   const managed = { ...cloud, id: "managed" };
   const scope = "cloud:member:org";
@@ -31,7 +31,7 @@ test("new chats use only a confirmed preference or the managed sandbox, even wit
     expect(newChatComputer([extension], scope)).toBeUndefined();
     expect(newChatComputer([extension, cloud], scope)).toBeUndefined();
     expect(newChatComputer([tower, vm], scope)).toBeUndefined();
-    expect(newChatComputer([tower, vm, cloud, managed], scope)).toBe(managed);
+    expect(newChatComputer([tower, vm, cloud, managed], scope)).toBeUndefined();
     expect(newChatComputer([cloud], scope)).toBeUndefined();
     expect(newChatComputer([{ ...cloud, startsWhenNeeded: false }], scope)).toBeUndefined();
     let reads = 0;

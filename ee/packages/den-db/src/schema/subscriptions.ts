@@ -1,5 +1,5 @@
 import { relations } from "drizzle-orm"
-import { boolean, index, int, mysqlEnum, mysqlTable, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
+import { boolean, index, int, mysqlEnum, mysqlTable, primaryKey, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
 import { denTypeIdColumn, timestamps } from "../columns"
 import { MemberTable, OrganizationTable } from "./org"
 
@@ -59,3 +59,17 @@ export const orgSubscriptionRelations = relations(OrgSubscriptionTable, ({ one }
 }))
 
 export const orgSubscription = OrgSubscriptionTable
+
+export const OrgProductCheckoutTable = mysqlTable("org_product_checkout", {
+  organizationId: denTypeIdColumn("organization", "organization_id").notNull(),
+  product: mysqlEnum("product", ["web", "inference"]).notNull(),
+  memberId: denTypeIdColumn("member", "member_id"),
+  customerId: varchar("stripe_customer_id", { length: 255 }),
+  sessionId: varchar("stripe_session_id", { length: 255 }),
+  quantity: int("quantity"),
+  expiresAt: timestamp("expires_at", { fsp: 3 }),
+  claimedAt: timestamp("claimed_at", { fsp: 3 }),
+  adjustmentRevision: int("adjustment_revision", { unsigned: true }).notNull().default(0),
+  leaseOwner: varchar("lease_owner", { length: 36 }),
+  leaseUntil: timestamp("lease_until", { fsp: 3 }),
+}, (t) => [primaryKey({ columns: [t.organizationId, t.product] })])

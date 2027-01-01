@@ -39,6 +39,22 @@ export const createCloudChatSchema = z.object({
   title: z.string().trim().min(1).max(120),
 }).strict()
 
+export const slackReviewIdSchema = z.string().regex(/^[a-f0-9]{64}$/)
+export const slackReviewRequestSchema = z.discriminatedUnion("intent", [
+  z.strictObject({ intent: z.literal("review"), eventId: slackReviewIdSchema }),
+  z.strictObject({ intent: z.literal("preview"), eventId: slackReviewIdSchema, sessionId: createCloudChatSchema.shape.sessionId }),
+  z.strictObject({ intent: z.literal("share"), eventId: slackReviewIdSchema, sessionId: createCloudChatSchema.shape.sessionId, reply: slackReviewIdSchema }),
+])
+export const slackReviewResponseSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("connect"), connectionId: z.string().min(1) }),
+  z.object({ state: z.literal("ready"), sessionId: createCloudChatSchema.shape.sessionId, text: z.string(), hasFiles: z.boolean() }),
+  z.object({ state: z.literal("preview"), text: z.string().min(1).max(39_000), reply: slackReviewIdSchema }),
+  z.object({ state: z.literal("sent") }),
+  z.object({ state: z.literal("uncertain") }),
+])
+export type SlackReviewRequest = z.infer<typeof slackReviewRequestSchema>
+export type SlackReviewResponse = z.infer<typeof slackReviewResponseSchema>
+
 export const CLOUD_CHAT_MAX_FILES = 20
 export const CLOUD_CHAT_MAX_FILE_BYTES = 20 * 1024 * 1024
 export const CLOUD_CHAT_INLINE_BASE64_LIMIT = 5 * 1024 * 1024

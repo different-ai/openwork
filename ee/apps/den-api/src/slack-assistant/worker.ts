@@ -10,6 +10,8 @@ import {
 import { z } from "zod"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { organizationFeatureEnabled } from "../features.js"
+import { env } from "../env.js"
+import { cloudChatConfigured } from "../remote-sessions/chat-cell.js"
 import { getCloudCodingApproval, getCloudCodingPullRequest } from "../cloud-coding/gateway/approvals.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { appLogger } from "../observability/logger.js"
@@ -318,7 +320,7 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
   let actor = actorForContinuation ?? await resolveSlackActor(installation, event.slackUserId)
   if (!actor && event.status !== "running" && installation.enabled && (await linkConnectedSlackMembers(installation, deps.slack)) > 0)
     actor = await resolveSlackActor(installation, event.slackUserId)
-  if (!actor) {
+  if (!actor || cp.webReview) {
     if (event.status === "running" || !installation.enabled) {
       if (cp.channel) {
         try {
@@ -330,17 +332,27 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
       await releaseSlackThread(event)
       return checkpointEvent(event, { status: "done" })
     }
+    const review = env.gatewayOrigin && env.openworkWebEnabled && cloudChatConfigured()
+      && payload.type === "message" && payload.channel_type === "im" && isInvocation(payload)
+      && /^D[A-Z0-9]+$/.test(event.channelId) && !installation.shadowMode
+      && await organizationFeatureEnabled(installation.organizationId, "cloudChats")
+      && await organizationFeatureEnabled(installation.organizationId, "chatAndProjects")
+    if (cp.webReview && !review) return checkpointEvent(event, { status: "expired" })
+    if (review && !cp.webReview) await persistSlackCheckpoint(event, { ...cp, webReview: true })
+    const prompt = review
+      ? "Connect your Slack account and review this request in OpenWork. You decide when to send it and whether to share the answer here."
+      : "I work as you, with the apps and skills you have in OpenWork. Connect your Slack account once to continue. Your workspace must give you access to this connection."
     await slack("chat.postEphemeral", {
       channel: event.channelId,
       user: event.slackUserId,
       thread_ts: event.threadTs,
-      text: "I work as you in OpenWork. Connect once to get started.",
+      text: prompt,
       blocks: [
         {
           type: "section",
           text: {
             type: "mrkdwn",
-            text: "I work as you, with the apps and skills you have in OpenWork. Connect your Slack account once to continue. Your workspace must give you access to this connection.",
+            text: prompt,
           },
         },
         {
@@ -348,15 +360,15 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
           elements: [
             {
               type: "button",
-              text: { type: "plain_text", text: "Connect OpenWork" },
-              url: openworkYourConnectionsUrl(event.connectionId),
+              text: { type: "plain_text", text: review ? "Review in OpenWork" : "Connect OpenWork" },
+              url: review ? `${env.gatewayOrigin}/#slack_review=${event.id}` : openworkYourConnectionsUrl(event.connectionId),
               action_id: "connect_openwork",
             },
           ],
         },
       ],
     })
-    return checkpointEvent(event, { status: "awaiting_link" })
+    return checkpointEvent(event, { status: review ? "web_review" : "awaiting_link" })
   }
   const { thread, busy } = await lockSlackThread(event, actor)
   if (!thread) {

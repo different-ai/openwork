@@ -11,9 +11,24 @@ declare global {
 }
 
 const DEN_AUTH_TOKEN_STORAGE_KEY = "openwork.den.authToken";
+export const WEB_HANDOFF_PREFIX = "openwork.web-setup.v1:";
+
+export function clearWebHandoffs() {
+  try {
+    for (const key of Object.keys(window.sessionStorage)) {
+      if (key.startsWith(WEB_HANDOFF_PREFIX)) window.sessionStorage.removeItem(key);
+    }
+  } catch { return; }
+}
 
 export function isOpenworkGatewayRuntime() {
   return typeof window !== "undefined" && window.__OPENWORK_GATEWAY__?.version === 1;
+}
+
+export function isHostedPhone() {
+  if (!isOpenworkGatewayRuntime()) return false;
+  const agent = window.navigator.userAgent;
+  return /\b(iPhone|iPod|Windows Phone)\b/i.test(agent) || (/\bAndroid\b/i.test(agent) && /\bMobile\b/i.test(agent));
 }
 
 export function getOpenworkGatewayOrigin() {

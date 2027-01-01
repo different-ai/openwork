@@ -435,7 +435,7 @@ async function ensureMemberInferenceAccess(input: { organizationId: OrgId; membe
   await ensureOpenWorkLlmProviderForMember({ ...input, rawKey })
 }
 
-async function memberHasOpenWorkInferenceAccess(input: { organizationId: OrgId; memberId: MemberId }) {
+export async function memberHasOpenWorkInferenceAccess(input: { organizationId: OrgId; memberId: MemberId }) {
   const [provider] = await db
     .select({ id: LlmProviderTable.id, apiKey: LlmProviderTable.apiKey })
     .from(LlmProviderTable)

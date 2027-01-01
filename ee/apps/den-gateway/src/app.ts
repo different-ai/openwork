@@ -439,7 +439,7 @@ function buildResolveUrl(denApiBase: string) {
   return `${denApiBase}${resolvePath}`
 }
 
-async function resolveFromDenApi(config: GatewayConfig, bearer: string): Promise<InstanceResolution> {
+async function resolveFromDenApi(config: GatewayConfig, bearer: string, passive: boolean): Promise<InstanceResolution> {
   if (!config.gatewayKey) {
     return { kind: "error", statusCode: 503, error: "gateway_not_configured" }
   }
@@ -451,6 +451,7 @@ async function resolveFromDenApi(config: GatewayConfig, bearer: string): Promise
       headers: {
         Authorization: bearer,
         [gatewayKeyHeader]: config.gatewayKey,
+        ...(passive && { "x-openwork-gateway-passive": "1" }),
       },
       redirect: "manual",
     })
@@ -482,6 +483,7 @@ async function resolveInstance(input: {
   config: GatewayConfig
   cache: Map<string, ReadyCacheEntry>
   bearer: string
+  passive: boolean
 }) {
   const cached = input.cache.get(input.bearer)
   const now = input.config.now()
@@ -493,8 +495,8 @@ async function resolveInstance(input: {
     input.cache.delete(input.bearer)
   }
 
-  const resolution = await resolveFromDenApi(input.config, input.bearer)
-  if (resolution.kind === "ready") {
+  const resolution = await resolveFromDenApi(input.config, input.bearer, input.passive)
+  if (resolution.kind === "ready" && !input.passive) {
     input.cache.set(input.bearer, {
       resolution,
       expiresAtMs: Math.min(now + input.config.resolveTtlMs, resolution.expiresAtMs),
@@ -654,6 +656,14 @@ async function proxyToInstance(input: {
   return sanitizeProxyResponse(response)
 }
 
+const backgroundChecks = new Set([
+  "/experimental/ui-control/pending",
+  "/experimental/ui-control/surfaces/pending",
+  "/experimental/engine-v2-preview/status",
+  "/opencode/global/health",
+  "/opencode2/global/health",
+])
+
 async function handleProxy(input: {
   config: GatewayConfig
   cache: Map<string, ReadyCacheEntry>
@@ -664,7 +674,8 @@ async function handleProxy(input: {
     return jsonResponse({ error: "unauthorized" }, 401)
   }
 
-  const resolution = await resolveInstance({ config: input.config, cache: input.cache, bearer })
+  const passive = backgroundChecks.has(new URL(input.request.url).pathname.replace(/\/+$/, ""))
+  const resolution = await resolveInstance({ config: input.config, cache: input.cache, bearer, passive })
   if (resolution.kind === "not_ready") {
     const response = jsonResponse({
       error: "workspace_not_ready",

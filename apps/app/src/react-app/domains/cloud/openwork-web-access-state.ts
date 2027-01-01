@@ -4,6 +4,7 @@ export type OpenWorkWebAccessCheck = {
   scope: string;
   state: "granted" | "denied" | "not_assigned" | "error";
   accessSource: DenOpenWorkWebAccessSource;
+  memberCanChat?: boolean;
 };
 
 export type OpenWorkWebAccessGateState = "inactive" | "checking" | "granted" | "denied" | "not_assigned" | "error";
@@ -16,6 +17,7 @@ export function resolveOpenWorkWebAccessGateState(input: {
   verifiedIdentity: { principalId: string; organizationId: string } | null;
   expectedScope: string | null;
   check: OpenWorkWebAccessCheck | null;
+  chatRuntime?: boolean;
 }): OpenWorkWebAccessGateState {
   if (!input.gatewayMode || !input.authToken || !input.organizationId) return "inactive";
   if (input.authStatus === "unavailable") return "error";
@@ -28,5 +30,8 @@ export function resolveOpenWorkWebAccessGateState(input: {
     return "checking";
   }
   if (!input.check || input.check.scope !== input.expectedScope) return "checking";
+  if (input.chatRuntime && input.check.memberCanChat !== undefined) {
+    return input.check.memberCanChat ? "granted" : "not_assigned";
+  }
   return input.check.state;
 }

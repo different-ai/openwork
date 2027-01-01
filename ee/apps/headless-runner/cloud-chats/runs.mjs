@@ -62,7 +62,7 @@ export function createRunStore(storage, owner, scheduleDrain) {
     return `${sessionPrefix}message:${messageId}`
   }
 
-  async function admit({ conversation, messageId, prompt, binding, files, agent, promptContext, modelId, modelVariant, delivery = "queue", pendingPayload, originals, deferSteerReceipt = false, queueOnly = false }) {
+  async function admit({ conversation, messageId, prompt, binding, files, agent, promptContext, modelId, modelVariant, delivery = "queue", pendingPayload, originals, deferSteerReceipt = false, queueOnly = false, continueAfterMessageId }) {
     if (conversation?.organizationId !== organizationId || conversation.createdBy !== userId ||
       conversation.visibility !== "private") {
       throw Object.assign(new Error("Cloud chat not found."), { status: 404 })
@@ -78,7 +78,8 @@ export function createRunStore(storage, owner, scheduleDrain) {
       [computerId, computerLabel, bindingRevision, folder].some(value => value !== null && typeof value !== "string")) {
       throw Object.assign(new Error("Invalid Cloud run request."), { status: 400 })
     }
-    const hash = await hashRequest(key, prompt, files, agent, promptContext, modelId, delivery, modelVariant)
+    const requestKey = continueAfterMessageId ? await hashPayload([key, "continue", continueAfterMessageId]) : key
+    const hash = await hashRequest(requestKey, prompt, files, agent, promptContext, modelId, delivery, modelVariant)
     return storage.transaction(async tx => {
       const existing = await tx.get(key)
       if (existing) {
@@ -117,7 +118,7 @@ export function createRunStore(storage, owner, scheduleDrain) {
         await scheduleDrain?.(tx)
       }
       await tx.put(sequenceKey, sequence)
-      await tx.put(key, { hash, order, run, ...(modelVariant ? { modelVariant } : {}), dispatchAttempted: false,
+      await tx.put(key, { hash, order, run, fileCount: files?.length ?? 0, ...(modelVariant ? { modelVariant } : {}), dispatchAttempted: false,
         ...(queued ? { pending: queued.pending, receipt } : {}), ...(deferSteerReceipt ? { steerUnconfirmed: true } : {}) })
       await tx.put(`${sessionPrefix}history:${order}`, key)
       await tx.put(`${sessionPrefix}unsettled:${order}`, key)
@@ -137,6 +138,18 @@ export function createRunStore(storage, owner, scheduleDrain) {
 
   async function get(sessionId, messageId) {
     return (await storage.get(messageKey(prefix(sessionId), messageId)))?.run ?? null
+  }
+
+  async function resumableFileCount(sessionId, messageId) {
+    const start = prefix(sessionId)
+    const key = messageKey(start, messageId)
+    return storage.transaction(async tx => {
+      const recent = await tx.list({ prefix: `${start}history:`, reverse: true, limit: 1 })
+      if (recent.values().next().value !== key) return null
+      const entry = await tx.get(key)
+      if (entry?.run.status !== "completed" || entry.run.computerId !== null) return null
+      return entry.fileCount ?? null
+    })
   }
 
   async function indexedRuns(sessionId, index, limit, reverse) {
@@ -303,5 +316,5 @@ export function createRunStore(storage, owner, scheduleDrain) {
     await storage.delete(drainPrefix + sessionId)
   }
 
-  return { admit, confirmSteer, assign, get, list, unsettled, active, activePersistent, queue, readPending, hold, isDraining, clearDrainIfIdle, drainSessions, reconcileAll, transition, beginDispatch, recoverIdle, remove }
+  return { admit, confirmSteer, assign, get, list, resumableFileCount, unsettled, active, activePersistent, queue, readPending, hold, isDraining, clearDrainIfIdle, drainSessions, reconcileAll, transition, beginDispatch, recoverIdle, remove }
 }

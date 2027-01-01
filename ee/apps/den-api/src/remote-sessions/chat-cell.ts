@@ -62,6 +62,10 @@ function cellConfig(): CellConfig | null {
   return { origin: url.origin, token, modelId }
 }
 
+export function cloudChatConfigured() {
+  return cellConfig() !== null
+}
+
 function ownerKey({ organizationId, userId }: Scope): string | null {
   const id = /^[a-zA-Z0-9_-]+$/
   return id.test(organizationId) && id.test(userId) ? `${organizationId}:${userId}` : null
@@ -348,8 +352,9 @@ export function chatCellDeps(
   const clients = new WeakMap<RemoteSessionRuntime, RemoteSessionThreadClient>()
   return {
     ...deps,
-    cloudAvailable: () => cellConfig() !== null,
-    async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, model, files, agent, promptContext, delivery }) {
+    getOpenWorkWebAccess: deps.getCloudChatAccess ?? deps.getOpenWorkWebAccess,
+    cloudAvailable: cloudChatConfigured,
+    async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, continueAfterMessageId, model, files, agent, promptContext, delivery }) {
       if (files?.length && !allowStructuredAttachments(process.env.OPENWORK_REQUIRED_ATTACHMENT_RULES, scope.organizationId)) {
         return Response.json({ error: "attachments_denied", message: "Your organization does not allow attachments here." }, { status: 403 })
       }
@@ -407,7 +412,7 @@ export function chatCellDeps(
       return chatCellRequest(scope, `/api/session/${sessionId}/prompt`, {
         method: "POST",
         body: JSON.stringify({
-          id: messageId, text: prompt, expectedBindingRevision, files, imagePreviews, agent, documentText, promptContext, modelId,
+          id: messageId, text: prompt, expectedBindingRevision, continueAfterMessageId, files, imagePreviews, agent, documentText, promptContext, modelId,
           modelVariant: model?.variant, delivery: model?.variant && delivery === "steer" ? "queue" : delivery,
         }),
         signal: scope.signal,

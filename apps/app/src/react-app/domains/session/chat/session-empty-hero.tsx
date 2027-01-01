@@ -36,6 +36,10 @@ import { hideEmptyHeroIntroduction } from "./empty-hero-introduction";
 import { hasOrganizationStarterPrompts } from "./connected-app-starters";
 import { onboardingConnectorLogo } from "@/react-app/design-system/connector-logos";
 import { startFirstTask } from "@/app/lib/analytics";
+import { saveVisitorDraft, visitorDraft } from "@/react-app/kernel/web-chat-handoff";
+import { WebChatGreeting, WebChatStarters } from "../onboarding/web-chat-welcome";
+import { useWebSetup } from "@/react-app/kernel/web-setup-context";
+import { Button } from "@/components/ui/button";
 
 type HeroSuggestion = {
   title: string;
@@ -101,6 +105,8 @@ export type SessionEmptyHeroProps = {
 };
 
 export function SessionEmptyHero(props: SessionEmptyHeroProps) {
+  const setup = useWebSetup();
+  const phone = Boolean(setup && !props.composer?.destination?.parent && !props.project);
   const persistedDraft = useNewTaskDraftState(props.composer?.draftScope, props.composer?.workspaceId, props.composer?.draftSessionId);
   const [prompt, setPromptState] = useState(() => (
     props.composer?.draftOwnerKey ? useComposerStateStore.getState().sessions[props.composer.draftOwnerKey]?.draft : undefined
@@ -110,6 +116,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
   const sendInFlightRef = useRef(false);
   const [sendInFlight, setSendInFlight] = useState(false);
   const [composing, setComposing] = useState(false);
+  const [visitor, setVisitor] = useState("");
   const composerDockRef = useRef<HTMLDivElement>(null);
   const openCloudChat = props.onOpenCloudChat;
   const isMobile = useIsMobile();
@@ -157,29 +164,41 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     return () => window.removeEventListener(openWorkModelsPromoChangedEvent, handlePromoChanged);
   }, []);
 
+  const visitorScope = phone && persistedDraft.scopeKey && !props.composer?.destination?.groupId && !props.composer?.destination?.sectionId
+    && setup?.scope === props.composer?.draftScope ? setup?.scope : undefined;
   useEffect(() => {
     const seed = () => {
       if (!props.composer) return;
       const pending = consumePendingChatSeed(props.composer.destination?.parent ? props.composer.draftOwnerKey : undefined);
-      if (!pending) return;
-      if (pending.agent) props.composer.onSelectAgent(pending.agent);
-      if (pending.draft) setPrompt(pending.draft);
-      if (!props.composer.destination?.parent) window.dispatchEvent(new Event("openwork:focusPrompt"));
+      if (pending) {
+        if (pending.agent) props.composer.onSelectAgent(pending.agent);
+        if (pending.draft) setPrompt(pending.draft);
+        if (!props.composer.destination?.parent) window.dispatchEvent(new Event("openwork:focusPrompt"));
+      }
+      const text = visitorScope && visitorDraft(visitorScope);
+      if (!text) return;
+      if (promptRef.current && promptRef.current !== text) {
+        setVisitor(text);
+      } else {
+        setPrompt(text);
+        saveVisitorDraft("");
+      }
     };
     seed();
     window.addEventListener(pendingChatSeedEvent, seed);
     return () => window.removeEventListener(pendingChatSeedEvent, seed);
-  }, [props.composer, setPrompt]);
+  }, [props.composer, setPrompt, visitorScope]);
 
   const onFreeStarterModel = props.composer?.selectedModel.providerID === DEFAULT_MODEL.providerID;
   const showModelsHint =
+    !setup &&
     openWorkModelsPromoEligible &&
     !modelsPromoHidden &&
     !props.composer?.openWorkModelsEntitled &&
     onFreeStarterModel;
 
   const organizationPrompts = orgRestrictions.onboardingPrompts;
-  const useOrganizationStarters = organizationPrompts !== undefined && (!props.onLibraryStart || hasOrganizationStarterPrompts(organizationPrompts));
+  const useOrganizationStarters = organizationPrompts !== undefined && ((!phone && !props.onLibraryStart) || hasOrganizationStarterPrompts(organizationPrompts));
   const starterSource = useOrganizationStarters ? "organization" : props.onLibraryStart ? "library" : "default";
   const suggestions: HeroSuggestion[] = useOrganizationStarters
     ? organizationPrompts.map<HeroSuggestion>((orgPrompt, index) => {
@@ -226,7 +245,14 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
 
   return (
     <div data-chat-empty-hero className={cn("mx-auto flex w-full min-w-0 flex-col px-4 max-lg:h-full max-lg:min-h-0 max-lg:gap-4 max-lg:overflow-y-auto max-lg:px-3 max-lg:pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-6", props.project ? "max-w-[684px] gap-8" : "max-w-[640px] gap-6")}>
-      {props.project ? (
+      {phone ? !hideIntroduction && <>
+        <div className="grow" />
+        <WebChatGreeting />
+        {!useOrganizationStarters && <PublicPart path="session.webSetup.starters" value={{}}>
+          <WebChatStarters draft={prompt} onSelect={value => { startFirstTask("starter"); fillPrompt(value); }} />
+        </PublicPart>}
+        {!useOrganizationStarters && <div className="grow" />}
+      </> : props.project ? (
         <div data-empty-greeting hidden={hideIntroduction} className="shrink-0 max-lg:pt-6">
           <ProjectInfo project={props.project} />
         </div>
@@ -241,6 +267,21 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
       <div ref={composerDockRef} onFocusCapture={() => setComposing(true)} data-empty-composer-dock data-cloud-start-composer={openCloudChat ? "" : undefined} className="max-lg:sticky max-lg:bottom-0 max-lg:order-last max-lg:mt-auto max-lg:shrink-0 max-lg:bg-dls-surface">
       <RemoteAccessAsk />
       <SignInHandoffNotice workspaceId={props.composer?.workspaceId} sessionId={null} hasDraft={Boolean(persistableComposerDraftText(prompt).trim())} />
+      {phone && visitor && <PublicPart path="session.webSetup.review" value={{}}>
+        <div className="mb-2 flex flex-wrap items-center gap-1 text-sm">
+          <span className="grow">You also wrote a draft before signing in.</span>
+          <PublicPart path="session.webSetup.addDraft" value={{}}>
+          <Button type="button" variant="outline" onClick={() => {
+            fillPrompt([promptRef.current, visitor].filter(Boolean).join("\n"));
+            setVisitor("");
+            saveVisitorDraft("");
+          }}>Add to draft</Button>
+          </PublicPart>
+          <PublicPart path="session.webSetup.skipDraft" value={{}}>
+            <Button type="button" variant="ghost" onClick={() => { setVisitor(""); saveVisitorDraft(""); }}>Skip</Button>
+          </PublicPart>
+        </div>
+      </PublicPart>}
       <NewTaskComposer
         draft={prompt}
         onDraftChange={setPrompt}
@@ -295,7 +336,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
         </div>
       ) : null}
 
-      {!showModelsHint && canAddProviders && props.providerCount === 0 && props.onOpenProviderAuth ? (
+      {!setup && !showModelsHint && canAddProviders && props.providerCount === 0 && props.onOpenProviderAuth ? (
         <PublicPart path="session.newTask.models.connect" value={{ label: "Connect a model provider", Icon: Zap }}>
           {({ label, Icon }) => (
             <button
@@ -315,14 +356,14 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
         </PublicPart>
       ) : null}
 
-      {props.project ? !hideIntroduction && <ProjectChatList project={props.project} /> : <div data-empty-suggestions hidden={hideIntroduction} className={hideIntroduction ? "hidden" : "grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-x-2 gap-y-0.5"}>
+      {phone && !useOrganizationStarters ? null : props.project ? !hideIntroduction && <ProjectChatList project={props.project} /> : <div data-empty-suggestions hidden={hideIntroduction} className={hideIntroduction ? "hidden" : "grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-x-2 gap-y-0.5"}>
         <PublicPart path="session.newTask.starters" active={!hideIntroduction} value={{ count: suggestions.length, source: starterSource }}>
           {suggestions.map((suggestion) => {
             const disabled = suggestion.requiresEmptyDraft && Boolean(prompt);
             const activate = suggestion.open ?? (() => {
               if (suggestion.requiresEmptyDraft && promptRef.current) return;
               if (suggestion.prompt) startFirstTask(suggestion.sample ? "sample" : "starter");
-              fillPrompt(suggestion.prompt);
+              fillPrompt(phone && promptRef.current.trim() ? `${promptRef.current}\n${suggestion.prompt}` : suggestion.prompt);
             });
             const button = (label: string, onClick: () => void, Icon: Glyph | undefined = suggestion.icon) => (
               <DescriptiveButton

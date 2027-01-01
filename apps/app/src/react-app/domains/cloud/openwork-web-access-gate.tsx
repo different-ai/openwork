@@ -10,7 +10,7 @@ import {
 import { denSettingsChangedEvent } from "@/app/lib/den-session-events";
 import { isOpenworkGatewayRuntime } from "@/app/lib/gateway-runtime";
 import { Button } from "@/components/ui/button";
-import { useHostedWebRuntime } from "@/react-app/kernel/hosted-web-runtime";
+import { retryHostedWebRuntime, useHostedWebRuntime, useHostedWebRuntimeFailure } from "@/react-app/kernel/hosted-web-runtime";
 import { usePlatform } from "@/react-app/kernel/platform";
 import { WebStartupScreen } from "@/react-app/shell/workspace-startup-status";
 import { useDenAuth } from "./den-auth-provider";
@@ -70,12 +70,12 @@ export function OpenWorkWebAccessGateScreen(props: {
       data-testid="openwork-web-access-gate"
       data-state={props.state}
     >
-      <section className="w-full max-w-lg rounded-[24px] border border-border bg-background p-7 shadow-[var(--dls-card-shadow)] sm:p-9">
-        <div className="flex items-start gap-4">
-          <div className="flex size-12 shrink-0 items-center justify-center rounded-2xl border border-border bg-muted/40">
+      <section className="w-full min-w-0 max-w-lg rounded-[24px] border border-border bg-background p-5 shadow-[var(--dls-card-shadow)] sm:p-9">
+        <div className="flex flex-col items-start gap-4 sm:flex-row">
+          <div className="flex size-10 shrink-0 items-center justify-center rounded-2xl border border-border bg-muted/40">
             <AlertTriangle className="size-5 text-amber-11" aria-hidden="true" />
           </div>
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 max-w-full flex-1 [overflow-wrap:anywhere]">
             <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
               OpenWork Web
             </p>
@@ -84,14 +84,14 @@ export function OpenWorkWebAccessGateScreen(props: {
                   ? "Ask an admin for OpenWork Web"
                   : denied
                   ? "OpenWork Web access is required"
-                  : "OpenWork Web remains locked"}
+                   : "Couldn’t check access"}
             </h1>
             <p className="mt-3 text-sm leading-6 text-muted-foreground">
               {notAssigned
                   ? `${organizationName} uses OpenWork Web, but it isn't turned on for you. An admin can turn it on for you from Members in Den.`
                   : denied
                   ? `${organizationName} does not have an active OpenWork Web subscription or complimentary admin grant.`
-                  : `Den could not confirm OpenWork Web access for ${organizationName}. The workspace stays locked until it can.`}
+                   : `We couldn’t load settings for ${organizationName}. Try again to open your work.`}
             </p>
           </div>
         </div>
@@ -161,6 +161,7 @@ export function OpenWorkWebAccessGate({ children }: { children: ReactNode }) {
           scope: expectedScope,
           state: !access.hasAccess ? "denied" : access.memberHasAccess ? "granted" : "not_assigned",
           accessSource: access.accessSource,
+          memberCanChat: access.memberCanChat,
         });
       },
       () => {
@@ -174,7 +175,8 @@ export function OpenWorkWebAccessGate({ children }: { children: ReactNode }) {
     };
   }, [authToken, denAuth.status, expectedScope, organizationId, retry, settings.baseUrl]);
 
-  const runtimePending = useHostedWebRuntime() === "pending";
+  const runtime = useHostedWebRuntime();
+  const runtimeFailed = useHostedWebRuntimeFailure();
   const accessState = resolveOpenWorkWebAccessGateState({
     gatewayMode,
     authStatus: denAuth.status,
@@ -183,8 +185,10 @@ export function OpenWorkWebAccessGate({ children }: { children: ReactNode }) {
     verifiedIdentity: denAuth.verifiedIdentity,
     expectedScope,
     check,
+    chatRuntime: runtime === "cloud",
   });
-  const state = accessState === "granted" && runtimePending ? "checking" : accessState;
+  const state = runtimeFailed ? "error"
+    : runtime === "pending" && accessState !== "error" && accessState !== "inactive" ? "checking" : accessState;
 
   if (state === "inactive" || state === "granted") return children;
 
@@ -201,7 +205,11 @@ export function OpenWorkWebAccessGate({ children }: { children: ReactNode }) {
       state={state}
       organizationName={settings.activeOrgName?.trim() ?? ""}
       onManageAccess={() => platform.openLink(denWebBillingUrl(settings.baseUrl))}
-      onRetry={() => setRetry((value) => value + 1)}
+      onRetry={() => {
+        retryHostedWebRuntime();
+        if (denAuth.status === "unavailable") void denAuth.refresh();
+        setRetry((value) => value + 1);
+      }}
       onSignOut={signOut}
     />
   );

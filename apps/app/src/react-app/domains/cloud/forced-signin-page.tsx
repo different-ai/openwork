@@ -32,10 +32,17 @@ import { applyBrandAppName, readDesktopDistributionInfo } from "../../../app/lib
 import { DenSignInSurface } from "./den-signin-surface";
 import { tryOpenBrowserAuthUrl } from "./open-browser-auth";
 import { saveControlPlaneUrl } from "../settings/cloud/control-plane-url";
+import { isHostedPhone } from "@/app/lib/gateway-runtime";
+import { useDeploymentFeatures } from "../../kernel/use-deployment-feature";
+import type { ComponentType, Ref } from "react";
 
 export type ForcedSigninPageProps = {
   developerMode: boolean;
   updateNotice?: string | null;
+  phoneWelcome?: ComponentType<{
+    name: string; logo?: string | null; onContinue: (mode: "sign-in" | "sign-up") => void;
+    error?: string | null; busy: boolean; ref?: Ref<HTMLDivElement>;
+  }>;
 };
 
 function signinWebBaseUrl(baseUrl: string | null | undefined, activation: DenBootstrapConfig["enterpriseActivation"]) {
@@ -56,7 +63,7 @@ function signinWebBaseUrl(baseUrl: string | null | undefined, activation: DenBoo
   return savedBaseUrl;
 }
 
-export function ForcedSigninPage({ developerMode, updateNotice }: ForcedSigninPageProps) {
+export function ForcedSigninPage({ developerMode, updateNotice, phoneWelcome: PhoneWelcome }: ForcedSigninPageProps) {
   const signinRef = useOnboardingStep("signin");
   const platform = usePlatform();
   const denAuth = useDenAuth();
@@ -77,6 +84,9 @@ export function ForcedSigninPage({ developerMode, updateNotice }: ForcedSigninPa
   const [authError, setAuthError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [signinFallbackUrl, setSigninFallbackUrl] = useState<string | null>(null);
+  const canReturn = isHostedPhone() && new URL(buildDenAuthUrl(baseUrl, "sign-in")).searchParams.has("webAuth");
+  const phone = useDeploymentFeatures(features => features.cloudChats === true, canReturn);
+  const phoneEntry = !!PhoneWelcome && canReturn && phone.data === true && !phone.isError;
 
   useEffect(() => {
     document.title = appName;
@@ -93,6 +103,10 @@ export function ForcedSigninPage({ developerMode, updateNotice }: ForcedSigninPa
       const url = buildDenAuthUrl(baseUrl, mode);
       clearSignInReturnTarget();
       markDesktopSignInInitiated();
+      if (phoneEntry) {
+        window.location.assign(url);
+        return;
+      }
       setSigninFallbackUrl(url);
       setStatusMessage(
         mode === "sign-up"
@@ -107,7 +121,7 @@ export function ForcedSigninPage({ developerMode, updateNotice }: ForcedSigninPa
         setManualAuthOpen(true);
       });
     },
-    [baseUrl],
+    [baseUrl, phoneEntry],
   );
 
   const exchangeGrant = useCallback(async (grant: string, nextBaseUrl: string) => {
@@ -280,6 +294,9 @@ export function ForcedSigninPage({ developerMode, updateNotice }: ForcedSigninPa
       );
     };
   }, []);
+
+  if (phoneEntry) return <PhoneWelcome ref={signinRef} name={appName} logo={bootstrap.brandLogoUrl}
+    onContinue={openBrowserAuth} busy={authBusy || denAuth.status === "checking"} error={authError ?? denAuth.error} />;
 
   return (
     <DenSignInSurface

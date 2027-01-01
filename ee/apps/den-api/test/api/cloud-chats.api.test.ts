@@ -141,6 +141,7 @@ after(() => cell.close())
 
 const den = await bootDen({ env: {
   DEN_DEPLOYMENT: "cloud",
+  DEN_OPENWORK_WEB_ENABLED: "true",
   OPENWORK_CHAT_CELL_URL: cell.url,
   OPENWORK_CHAT_CELL_TOKEN: cellToken,
   OPENWORK_CHAT_DEN_TOKEN: serviceToken,
@@ -207,11 +208,36 @@ test("the Cloud chats flag blocks the chat actions and all picker routes before 
   expectStatus(await enabled("cloudChats"))
 })
 
-test("the picker requires the signed-in member's Web seat", async () => {
-  for (const result of [await send("GET", path), await send("POST", path, chat), await send("GET", computersPath), await send("GET", bindingPath), await send("PUT", bindingPath, selection)]) {
+test("a free chat can send and read without a machine and cannot select managed compute", async () => {
+  const free = await den.createOrg(await den.signUp("Free Chat"), "Chat without compute")
+  expectStatus(await enabled("cloudChats", true, free.orgId))
+  const caller = den.as(free.owner, free.orgId)
+  const billing = await caller("GET", "/v1/billing/web")
+  expectStatus(billing)
+  assert.equal(field(billing.body, "billing", "stripe", "web", "memberHasAccess"), false)
+  assert.equal(field(billing.body, "billing", "stripe", "web", "memberCanChat"), true)
+  expectStatus(await caller("GET", `${path}/composer`))
+  expectStatus(await caller("POST", path, chat))
+  assert.deepEqual((await caller("GET", computersPath)).body, { computers: [] })
+  assert.deepEqual((await caller("GET", bindingPath)).body, unbound)
+  expectStatus(await caller("PUT", bindingPath, { computerId: null, revision: null }))
+  expectStatus(await caller("POST", actionPath("send"), { ...explicit, messageId: followUp.id, prompt: followUp.text }))
+  expectStatus(await caller("POST", actionPath("read"), explicit))
+  expectStatus(await caller("POST", actionPath("status"), statusBody))
+  expectStatus(await caller("GET", path))
+  const count = calls.length
+  for (const result of [await caller("GET", "/v1/cloud/instance"),
+    await caller("PUT", bindingPath, { ...selection, computerId: "managed" }),
+    await caller("PUT", bindingPath, { ...selection, computerId: `sandbox_${"a".repeat(64)}` })]) {
     expectStatus(result, 403)
     assert.equal(field(result.body, "error"), "openwork_web_access_required")
   }
+  assert.equal(calls.length, count)
+  assert.equal(calls.some(call => call.url.pathname === "/computers"), false)
+  calls.length = 0
+})
+
+test("an admin can independently disable a member's Web access", async () => {
   await grantWeb(orgId, send, [owner.memberId])
   expectStatus(await send("POST", `/v1/members/${member.memberId}/openwork-web`, { enabled: false }))
   for (const result of [

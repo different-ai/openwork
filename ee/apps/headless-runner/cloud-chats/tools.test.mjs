@@ -242,20 +242,16 @@ test("context hook still appends only Cloud prompt context to user content", asy
   assert.equal(messages[2].content, content)
 })
 
-test("a tool call uses the Cloud sandbox a chat defaulted to and records it on the turn; no target means no call", async () => {
-  const sandbox = { computerId: "managed", revision: "rev_default", label: "Cloud sandbox", folder: "/shared", automatic: true }
+test("a tool call only uses the selected Cloud sandbox and never reassigns a run", async () => {
+  const sandbox = { computerId: "managed", revision: "rev_selected", label: "Cloud sandbox", folder: "/shared" }
   const assigned = []
-  const adopted = await setup({ approval: "auto", target: { binding: sandbox, adopted: true }, assigned })
-  await adopted.tools.get("read").execute({ path: "/shared/notes.txt" }, context)
-  assert.deepEqual(adopted.runs, [{ tool: "read", input: { path: "/shared/notes.txt" } }])
-  assert.deepEqual(assigned, [["ses_unit", sandbox]])
-  const later = await setup({ approval: "auto", target: { binding: sandbox, adopted: false }, assigned })
+  const later = await setup({ approval: "auto", target: { binding: sandbox }, assigned })
   await later.tools.get("read").execute({ path: "/shared/notes.txt" }, context)
-  assert.equal(assigned.length, 1)
+  assert.deepEqual(later.runs, [{ tool: "read", input: { path: "/shared/notes.txt" } }])
   for (const binding of [{ computerId: null, revision: null }, { computerId: null, revision: "rev_none" }]) {
-    const none = await setup({ approval: "auto", target: { binding, adopted: false }, assigned })
+    const none = await setup({ approval: "auto", target: { binding }, assigned })
     await assert.rejects(none.tools.get("read").execute({ path: "/shared/notes.txt" }, context), /No computer selected for this chat\./)
     assert.deepEqual(none.runs, [])
   }
-  assert.equal(assigned.length, 1)
+  assert.equal(assigned.length, 0)
 })

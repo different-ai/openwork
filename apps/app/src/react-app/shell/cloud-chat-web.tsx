@@ -27,6 +27,7 @@ import { workspaceSessionRoute } from "./workspace-routes"
 import { useDenAuth } from "@/react-app/kernel/den-auth-context"
 import { usePlatform } from "@/react-app/kernel/platform"
 import { ForcedSigninPage } from "../domains/cloud/forced-signin-page"
+import { WebChatWelcome } from "../domains/session/onboarding/web-chat-welcome"
 import { denWebBillingUrl, OpenWorkWebAccessGateScreen } from "../domains/cloud/openwork-web-access-gate"
 import { useOrgFeatureState } from "../domains/cloud/use-org-feature"
 import { useAutomationDeploymentEnabled } from "../domains/automations/automation-availability"
@@ -167,7 +168,7 @@ export function CloudChatWeb() {
     </CloudChatNotice>
   )
   if (!auth.isSignedIn || !client) return returningFromSignIn
-    ? <ForcedSigninPage developerMode={false} />
+    ? <ForcedSigninPage developerMode={false} phoneWelcome={WebChatWelcome} />
     : <CloudChatSignIn />
 
   const signOut = () => {
@@ -204,9 +205,9 @@ function CloudChatWebAccess({ org, scope, client, signOut }: { org: string; scop
     </CloudChatNotice>
   )
   if (access.isPending) return <CloudChatNotice><ChatLoading /></CloudChatNotice>
-  if (access.isError || !access.data?.hasAccess || !access.data.memberHasAccess) return (
+  if (access.isError || !(access.data?.memberCanChat ?? access.data?.memberHasAccess)) return (
     <OpenWorkWebAccessGateScreen
-      state={access.isError ? "error" : access.data?.hasAccess ? "not_assigned" : "denied"}
+      state={access.isError ? "error" : access.data?.hasAccess || access.data?.memberCanChat === false ? "not_assigned" : "denied"}
       organizationName={settings.activeOrgName?.trim() ?? ""}
       onManageAccess={() => platform.openLink(denWebBillingUrl(settings.baseUrl))}
       onRetry={() => void access.refetch()}

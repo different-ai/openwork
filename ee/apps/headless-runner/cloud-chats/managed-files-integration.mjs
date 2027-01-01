@@ -13,7 +13,7 @@ const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex")
 const unbound = { computerId: null, revision: null, label: null, folder: null, approval: "auto" }
 
-test("files made in the managed Cloud sandbox open as bytes, and a chat with no selection uses the sandbox", { timeout: 420_000 }, async t => {
+test("files made in the selected Cloud sandbox open as bytes, and no selection keeps execution off", { timeout: 420_000 }, async t => {
   assert.ok(!process.env.OPENWORK_CHAT_MODEL_URL?.trim() && !process.env.OPENWORK_CHAT_MODEL_ID?.trim(),
     "Unset the model overrides to use the deterministic local fixture")
   const deck = await presentation("Quarterly review")
@@ -58,19 +58,21 @@ test("files made in the managed Cloud sandbox open as bytes, and a chat with no 
   t.diagnostic("a) A chat-only turn in a chat with no selection created no guest and no selection.")
 
   const note = `default-note-${randomUUID()}`
-  const written = await thread.turn(`write /shared/notes.txt with ${note}`, null)
+  const noSelection = await thread.turn("write /shared/not-authorized.txt with never", null)
+  assert.match(JSON.stringify(noSelection.calls), /No computer selected for this chat/)
+  assert.equal(created.length, 0)
+  assert.deepEqual(await thread.binding(), unbound)
+  const selected = await thread.select(null)
+  const written = await thread.turn(`write /shared/notes.txt with ${note}`, selected.revision)
   assert.deepEqual(written.calls.map(part => part.name), ["write"])
   assert.equal(created.length, 1, "The first tool call must create the guest")
-  const selected = await thread.binding()
   assert.deepEqual(selected, { computerId: "managed", revision: selected.revision, label: "Cloud sandbox", folder: "/shared", approval: "auto" })
   assert.ok(selected.revision)
   assert.deepEqual([written.run.computerId, written.run.computerLabel, written.run.bindingRevision], ["managed", "Cloud sandbox", selected.revision])
-  const stale = await thread.turn("read /shared/notes.txt", null)
-  assert.ok(stale.calls[0].output?.includes(`1: ${note}`), "A window that has not refreshed yet still sends to the default it shows")
   const current = await thread.turn("read /shared/notes.txt", selected.revision)
   assert.ok(current.calls[0].output?.includes(`1: ${note}`))
-  assert.deepEqual(await thread.binding(), selected, "The default is selected once and keeps its revision")
-  t.diagnostic("b) With no selection, the first tool call used the Cloud sandbox, stored the selection with a fresh revision and recorded it on the run.")
+  assert.deepEqual(await thread.binding(), selected, "The requested computer keeps its revision")
+  t.diagnostic("b) Only the selected Cloud sandbox was used and recorded on the run.")
 
   const none = chat(request, "No computer on purpose")
   await none.create()

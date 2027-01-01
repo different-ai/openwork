@@ -6,6 +6,8 @@ import { BrowserRouter, HashRouter } from "react-router";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { initializeDenBootstrapConfig } from "./app/lib/den";
+import { isHostedPhone, isOpenworkGatewayRuntime } from "./app/lib/gateway-runtime";
+import { captureCheckoutReturn, captureSlackReview } from "./react-app/kernel/web-chat-handoff";
 import { startWebErrorMonitoring } from "./app/lib/error-monitoring";
 import { getOpenWorkDeployment } from "./app/lib/openwork-deployment";
 import { bootstrapTheme } from "./app/theme";
@@ -30,6 +32,8 @@ if (!root) {
 }
 
 const startup = Promise.resolve().then(async () => {
+  if (isHostedPhone()) captureCheckoutReturn(new URL(window.location.href));
+  if (isOpenworkGatewayRuntime()) captureSlackReview(new URL(window.location.href));
   startWebErrorMonitoring();
   bootstrapTheme();
   initLocale();

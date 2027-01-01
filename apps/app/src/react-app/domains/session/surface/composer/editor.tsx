@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, type ForwardedRef } from "react";
 import { LexicalComposer } from "@lexical/react/LexicalComposer.js";
+import { isHostedPhone } from "@/app/lib/gateway-runtime";
 import { PlainTextPlugin } from "@lexical/react/LexicalPlainTextPlugin.js";
 import { ContentEditable } from "@lexical/react/LexicalContentEditable.js";
 import { LexicalErrorBoundary } from "@lexical/react/LexicalErrorBoundary.js";
@@ -1457,7 +1458,7 @@ function SubmitPlugin(props: { onSubmit: (options: { queue: boolean }) => void |
       (event: KeyboardEvent | null) => {
         if (props.readOnly) return false;
         if (event?.isComposing === true || event?.keyCode === 229) return false;
-        if (event?.shiftKey) return false;
+        if (event?.shiftKey || (isHostedPhone() && !event?.metaKey && !event?.ctrlKey)) return false;
         const selection = $getSelection();
         if (!$isRangeSelection(selection)) return false;
         if (props.disabled) {
