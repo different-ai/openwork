@@ -99,10 +99,16 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
       },
     });
     const ready = current() && query.isSuccess && !query.isPaused && !query.isStale;
-    function checkAccess() {
+    function liveRead() {
       const live = client.getQueryState<Read>(key);
       if (!ready || !current() || !live?.data || live.status !== "success" || live.fetchStatus === "paused" ||
-        Date.now() - live.dataUpdatedAt > 8000) throw new AccessEnded();
+        Date.now() - live.dataUpdatedAt > 8000) return;
+      return live.data;
+    }
+    function checkAccess() {
+      const live = liveRead();
+      if (!live) throw new AccessEnded();
+      return live.snapshot;
     }
     const state = ready ? query.data ?? empty : empty;
     const snapshot = state.snapshot;
@@ -138,6 +144,18 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
       canInvite: admin && snapshot?.externalSharing === true,
       canInviteToApp: admin && snapshot?.externalSharing === true && permissions.includes("workspace.app"),
       canAsk: can(["agent"], "use") && can(["conversation"], "read"),
+      reference(record) {
+        const live = checkAccess();
+        if (!live || live.id !== snapshot?.id) throw new AccessEnded();
+        if (record && !live.rows.some(row => row.id === record.id && row.revision === record.revision)) {
+          throw new Error("Check the latest record before copying its link.");
+        }
+        return { workspaceId: live.id, ...(record && { recordId: record.id }) };
+      },
+      recordPath(recordId) {
+        const row = liveRead()?.snapshot?.rows.find(item => item.id === recordId);
+        return row ? pathOf(row) : null;
+      },
       refresh,
       async create(name) {
         const workspaceId = crypto.randomUUID();

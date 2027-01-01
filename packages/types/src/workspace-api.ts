@@ -61,6 +61,8 @@ export type Workspace = {
   canInviteToApp: boolean
   canAsk: boolean
   can(path: Path, action: Action): boolean
+  reference(record?: RecordRef): { workspaceId: string; recordId?: string }
+  recordPath(recordId: string): Path | null
   refresh(): Promise<void>
   create(name: string): Promise<string>
   people(): Promise<readonly Teammate[]>

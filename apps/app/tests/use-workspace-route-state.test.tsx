@@ -470,6 +470,16 @@ test("a missing Projects draft never opens in the first remaining folder", async
   expect(route().routeNotFoundMessage).toBeNull();
 });
 
+test("a member link keeps its record when initialization selects a local workspace", async () => {
+  const address = "?openwork-module=organization/1.0.0/approvals/main/requests&openwork-item=org_01j00000000000000000000000/" + crypto.randomUUID() + "/" + crypto.randomUUID();
+  await mount("ws_1", undefined, "/session" + address);
+  await publishRouting(false);
+  expect(route().selectedWorkspaceId).toBe("ws_1");
+  expect(router.pathname).toBe("/session");
+  expect(router.search).toBe(address);
+  expect(hydrationRequests).toHaveLength(0);
+});
+
 test("workspace initialization preserves an owned pending route and never hydrates its local identity", async () => {
   input.preservePendingConversationRoute = true;
   await mount("ws_1", undefined, "/session?pendingConversation=local-pending");

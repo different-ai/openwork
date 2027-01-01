@@ -85,6 +85,7 @@ import {
 import { remoteThreadKeyFromRouteId } from "@/lib/remote-session-route";
 import {
   legacySessionRoute,
+  organizationModuleRoute,
   mergeWorkspaceRouteSession,
   preserveWorkspaceRouteSession,
   removeWorkspaceRouteSession,
@@ -172,6 +173,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     navigate(workspaceSessionRoute(id, sessionId), options);
   }, [navigate]);
   const normalizeWorkspaceRoute = useCallback((workspaceId: string, sessionId?: string | null, options?: { replace?: boolean }) => {
+    if (organizationModuleRoute(location)) return;
     if (extensionsRouteActive) {
       navigate(workspaceExtensionsRoute(workspaceId, extensionsRoutePath), options);
       return;
@@ -197,7 +199,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       return;
     }
     navigateToWorkspaceSession(workspaceId, sessionId, options);
-  }, [extensionsRouteActive, extensionsRoutePath, location.pathname, navigate, navigateToWorkspaceSession, workspaceRoute]);
+  }, [extensionsRouteActive, extensionsRoutePath, location.pathname, location.search, navigate, navigateToWorkspaceSession, workspaceRoute]);
 
   const {
     markRouteReady: markBootRouteReady,

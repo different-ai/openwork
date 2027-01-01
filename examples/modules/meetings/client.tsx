@@ -1,13 +1,18 @@
 import { useRef, useState } from "react"
-import { useLayoutProtection, type ClientExports, type PageProps } from "@openwork/ui/modules"
+import { MemberLink, useLayoutProtection, type ClientExports, type PageProps } from "@openwork/ui/modules"
 import { useWorkspace, usePresence } from "openwork:workspace"
 import { Notebook } from "./notebook"
 import { Access } from "./sharing"
 import { style } from "./style"
 
-function Meetings({ Button, close }: PageProps) {
+function Meetings({ Button, close, items }: PageProps) {
   const pageRef = useRef<HTMLElement>(null)
-  const [selected, select] = useState<string | null>(null)
+  const [local, setLocal] = useState<string | null>(null)
+  const selected = items ? items.target?.workspaceId ?? null : local
+  function select(workspaceId: string | null) {
+    if (items) items.open(workspaceId ? { workspaceId } : null)
+    else setLocal(workspaceId)
+  }
   const [title, setTitle] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
@@ -30,7 +35,7 @@ function Meetings({ Button, close }: PageProps) {
     const dirty = title || pageRef.current?.querySelector('[data-unsaved="true"]')
     if (!dirty || window.confirm("Discard your unsaved draft?")) next()
   }
-  const page = { space, Button }
+  const page = { space, Button, items }
   return <article ref={pageRef} className="ow-meet stack">
     <style>{style}</style>
     <div className="line split">
@@ -57,6 +62,7 @@ function Meetings({ Button, close }: PageProps) {
       <h1>{space.current.name}</h1>
       <div className="line">
         <span className="tag">{space.current.role}</span>
+        {items && <MemberLink key={space.current.id} items={items} Button={Button} label="Copy meeting link" target={() => space.reference()} />}
         {space.can(["people"], "read") && <span className="quiet live">{online.length} here</span>}
         {online.map(person => <span className="quiet" key={person.memberId}>{person.name}</span>)}
       </div>

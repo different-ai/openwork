@@ -108,6 +108,25 @@ test("the installed client scopes its data, skips incompatible rows and sends th
   expect(page().records.rows[0].data.text).toBe("Keep me");
 });
 
+test("a link resolves a nested record from the current snapshot without encoding its path or version", async () => {
+  const nested = { ...row, parent: ["teams", "north"], collection: "decisions" };
+  answer = async () => sync({ ...snapshot(), rows: [nested] });
+  await show();
+  const { space } = await settled("ready");
+  expect(space.reference()).toEqual({ workspaceId: id });
+  expect(space.reference(nested)).toEqual({ workspaceId: id, recordId: row.id });
+  expect(space.recordPath(row.id)).toEqual(["data", "teams", "north", "decisions", row.id]);
+  expect(space.recordPath(crypto.randomUUID())).toBeNull();
+  expect(() => space.reference({ id: row.id, revision: 2 })).toThrow();
+  answer = async () => sync({ ...snapshot(), revision: 4, rows: [] });
+  await act(async () => space.refresh());
+  expect(space.recordPath(row.id)).toBeNull();
+  expect(() => space.reference(nested)).toThrow();
+  current = false;
+  expect(space.recordPath(row.id)).toBeNull();
+  expect(() => space.reference(nested)).toThrow();
+});
+
 test("preparing a question measures saved inputs locally and sends only their references", async () => {
   await show();
   const { conversation, records } = await settled("ready");
@@ -146,6 +165,8 @@ test("a temporary outage hides the snapshot, recovers without replaying writes a
   const offline = await settled("offline");
   expect(offline.records.rows).toHaveLength(0);
   expect(offline.space.current).toBeNull();
+  expect(before.space.recordPath(row.id)).toBeNull();
+  expect(() => before.space.reference()).toThrow();
   await expect(before.records.create({ text: "Stale callback" })).rejects.toThrow("access");
   answer = async () => sync();
   await act(async () => offline.space.refresh());

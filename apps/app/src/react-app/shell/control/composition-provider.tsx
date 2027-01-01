@@ -117,8 +117,8 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   const voice = useMemo(() => recordingStore(store), [store, app]);
   const recording = useSyncExternalStore(voice.subscribe, voice.read, () => false);
   const visit = useMemo(() => crypto.randomUUID(), [voice]);
-  const activePage = workspace === "" ? organizationModuleRoute(location)
-    : location.pathname.includes("/modules/") ? location.pathname : undefined;
+  const activePage = organizationModuleRoute(location, workspace) ??
+    (location.pathname.includes("/modules/") ? location.pathname : undefined);
   const offered = extensions?.services ?? (catalog.isSuccess ? catalog.data.services : undefined);
   const revision = useMemo(() => crypto.randomUUID(), [visit, recording, raw, location.key, offered, installed, registryKey, data]);
   const lastInspection = useRef({ key: "", id: "" });
@@ -228,7 +228,9 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   const access = lifetime?.access ?? reviewedAccess;
   const provider = standalone ? null : saved?.provider ?? null;
   const ui: SourceUI | null = catalogApps && saved && resolved && (standalone || services) && workspace !== null ? {
-    instance: visit, resolved, apps: catalogApps.apps.map(identityOf), app: displayApp, revision, locked: locked || applying, current, report: voice.report,
+    instance: visit, resolved, apps: catalogApps.apps.map(identityOf), app: displayApp, revision, locked: locked || applying, report: voice.report,
+    current: source => current() && (!source || !lifetime || lifetime.active(source)),
+    organizationId: extensions?.release.organizationId,
     review: catalog.isLoading ? undefined : () => { if (current() && !locked && !writing.current) setPending({ revision, edits: saved.edits, provider, policies: composerPolicies() }); },
     select: id => {
       const app = catalogApps.apps.find(candidate => candidate.id === id);
