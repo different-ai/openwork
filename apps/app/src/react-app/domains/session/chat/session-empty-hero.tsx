@@ -26,6 +26,7 @@ import { RemoteAccessAsk } from "@/react-app/domains/devices/remote-access-ask";
 import { useCloudSignIn } from "@/react-app/domains/cloud/sign-in-return";
 import { persistableComposerDraftText, useComposerStateStore } from "@/react-app/domains/session/surface/composer-state-store";
 import { useNewTaskDraftState } from "@/react-app/domains/session/sync/draft-store";
+import { restoreWebDraft } from "@/react-app/domains/session/sync/web-draft-parts";
 import {
   NewTaskComposer,
   type NewTaskComposerContext,
@@ -108,7 +109,9 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
   const setup = useWebSetup();
   const phone = Boolean(setup && !props.composer?.destination?.parent && !props.project);
   const persistedDraft = useNewTaskDraftState(props.composer?.draftScope, props.composer?.workspaceId, props.composer?.draftSessionId);
-  const [prompt, setPromptState] = useState(() => (
+  const [restored] = useState(() => !useComposerStateStore.getState().sessions[persistedDraft.scopeKey]
+    ? restoreWebDraft(persistedDraft.scopeKey, persistedDraft.snapshot?.text ?? "") : undefined);
+  const [prompt, setPromptState] = useState(() => restored?.draft ?? (
     props.composer?.draftOwnerKey ? useComposerStateStore.getState().sessions[props.composer.draftOwnerKey]?.draft : undefined
   ) ?? persistedDraft.snapshot?.text ?? "");
   const promptRef = useRef(prompt);
@@ -283,6 +286,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
         </div>
       </PublicPart>}
       <NewTaskComposer
+        initialComposer={restored}
         draft={prompt}
         onDraftChange={setPrompt}
         onRunTask={submit}

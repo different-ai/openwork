@@ -1,5 +1,18 @@
 export type Parts = {
   /** @preserve */
+  "session.webSetup.fileTask": {}
+  "session.webSetup.continueOn": { label: string }
+  /** @preserve */
+  "session.webSetup.useOwn": {}
+  /** @preserve */
+  "session.webSetup.fileDesktop": {}
+  /** @preserve */
+  "session.webSetup.fileCloud": {}
+  /** @preserve */
+  "session.webSetup.fileRefresh": {}
+  /** @preserve */
+  "session.webSetup.fileSkip": {}
+  /** @preserve */
   "session.webSetup.slack": {}
   /** @preserve */
   "session.webSetup.slackReview": {}

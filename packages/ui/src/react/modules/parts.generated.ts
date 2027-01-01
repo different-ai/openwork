@@ -2144,6 +2144,7 @@ export type UI = {
       connectRetry?: PartChange<Parts["session.webSetup.connectRetry"], true>
       connectReturn?: PartChange<Parts["session.webSetup.connectReturn"], true>
       connectSkip?: PartChange<Parts["session.webSetup.connectSkip"], true>
+      continueOn?: PartChange<Parts["session.webSetup.continueOn"], false>
       copy?: PartChange<Parts["session.webSetup.copy"], false>
       desktopLink?: PartChange<Parts["session.webSetup.desktopLink"], true>
       dialog?: PartChange<Parts["session.webSetup.dialog"], true>
@@ -2151,6 +2152,11 @@ export type UI = {
       download?: PartChange<Parts["session.webSetup.download"], false>
       draft?: PartChange<Parts["session.webSetup.draft"], false>
       email?: PartChange<Parts["session.webSetup.email"], false>
+      fileCloud?: PartChange<Parts["session.webSetup.fileCloud"], true>
+      fileDesktop?: PartChange<Parts["session.webSetup.fileDesktop"], true>
+      fileRefresh?: PartChange<Parts["session.webSetup.fileRefresh"], true>
+      fileSkip?: PartChange<Parts["session.webSetup.fileSkip"], true>
+      fileTask?: PartChange<Parts["session.webSetup.fileTask"], true>
       greeting?: PartChange<Parts["session.webSetup.greeting"], false>
       heading?: PartChange<Parts["session.webSetup.heading"], false>
       hide?: PartChange<Parts["session.webSetup.hide"], false>
@@ -2189,6 +2195,7 @@ export type UI = {
       starters?: PartChange<Parts["session.webSetup.starters"], false>
       step?: PartChange<Parts["session.webSetup.step"], false>
       texture?: PartChange<Parts["session.webSetup.texture"], false>
+      useOwn?: PartChange<Parts["session.webSetup.useOwn"], true>
       welcomeBack?: PartChange<Parts["session.webSetup.welcomeBack"], true>
     }
   }
@@ -5474,6 +5481,13 @@ export const partDefinitions = {
   "tools.todoWrite.result": { fields: [], data: ["failed","running"], preserve: true },
   "tools.lsp.result": { fields: [], data: ["failed","running"], preserve: true },
   "settings.providers.row.usage.quota": { fields: [], data: [], preserve: true },
+  "session.webSetup.fileTask": { fields: [], data: [], preserve: true },
+  "session.webSetup.continueOn": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "session.webSetup.useOwn": { fields: [], data: [], preserve: true },
+  "session.webSetup.fileDesktop": { fields: [], data: [], preserve: true },
+  "session.webSetup.fileCloud": { fields: [], data: [], preserve: true },
+  "session.webSetup.fileRefresh": { fields: [], data: [], preserve: true },
+  "session.webSetup.fileSkip": { fields: [], data: [], preserve: true },
   "session.webSetup.slack": { fields: [], data: [], preserve: true },
   "session.webSetup.slackReview": { fields: [], data: [], preserve: true },
   "session.webSetup.slackOpen": { fields: [], data: [], preserve: true },

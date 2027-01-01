@@ -12,13 +12,17 @@ declare global {
 
 const DEN_AUTH_TOKEN_STORAGE_KEY = "openwork.den.authToken";
 export const WEB_HANDOFF_PREFIX = "openwork.web-setup.v1:";
+export const WEB_HANDOFFS_CLEARED = "openwork:web-handoffs-cleared";
+export const SESSION_DRAFT_STORAGE_KEY = "openwork.session-drafts.v2";
 
 export function clearWebHandoffs() {
+  if (!isOpenworkGatewayRuntime()) return;
   try {
     for (const key of Object.keys(window.sessionStorage)) {
-      if (key.startsWith(WEB_HANDOFF_PREFIX)) window.sessionStorage.removeItem(key);
+      if (key.startsWith(WEB_HANDOFF_PREFIX) || key === SESSION_DRAFT_STORAGE_KEY) window.sessionStorage.removeItem(key);
     }
-  } catch { return; }
+  } catch {}
+  window.dispatchEvent(new Event(WEB_HANDOFFS_CLEARED));
 }
 
 export function isOpenworkGatewayRuntime() {

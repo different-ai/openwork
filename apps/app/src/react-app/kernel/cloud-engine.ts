@@ -69,6 +69,13 @@ export function registerCloudEngine(input: {
   const key = base.href;
   const { orgId, token, isCurrent, den } = input;
   const abort = new AbortController();
+  let page = new AbortController();
+  if (typeof window !== "undefined" && !isDesktopRuntime()) {
+    window.addEventListener("pagehide", () => page.abort(), { signal: abort.signal });
+    window.addEventListener("pageshow", () => {
+      if (page.signal.aborted) page = new AbortController();
+    }, { signal: abort.signal });
+  }
   const assertActive = () => {
     if (engineFetches.get(key)?.fetch !== cloudFetch || isCurrent?.() === false) {
       throw new TypeError("Cloud engine registration is no longer active.");
@@ -91,9 +98,13 @@ export function registerCloudEngine(input: {
     const acceptsEvents = headers.get("accept")?.split(",").some((mediaType) =>
       mediaType.split(";", 1)[0]?.trim().toLowerCase() === "text/event-stream");
     const signal = init?.signal === undefined ? source?.signal : init.signal;
-    if (!acceptsEvents) return requireEngineResponse(await resolveFetch(url.href)(source ?? url.href, options), signal);
-    const streamSignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
+    if (!acceptsEvents && (init?.method ?? source?.method ?? "GET").toUpperCase() !== "GET") {
+      return requireEngineResponse(await resolveFetch(url.href)(source ?? url.href, options), signal);
+    }
+    const streamSignal = AbortSignal.any([abort.signal, page.signal, ...(signal ? [signal] : [])]);
+    streamSignal.throwIfAborted();
     const streamOptions = { ...options, signal: streamSignal };
+    if (!acceptsEvents) return requireEngineResponse(await resolveFetch(url.href)(source ?? url.href, streamOptions), streamSignal);
     if (isDesktopRuntime()) {
       if (hasDesktopStreamFetch()) return requireEngineResponse(await desktopStreamFetch(source ?? url.href, streamOptions), streamSignal);
       if (url.origin !== window.location.origin) throw new CloudEngineStreamingUnavailableError();

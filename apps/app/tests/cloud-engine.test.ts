@@ -54,6 +54,34 @@ test("uses an internal organization scope", () => {
   expect(isCloudEngineScope(undefined)).toBe(false);
 });
 
+test("navigation cancels Cloud catalog reads and a restored page can read again", async () => {
+  await withWindow(async () => {
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}"));
+    const dispose = registerCloudEngine(registration);
+    try {
+      const read = cloudEngineFetchFor(baseUrl);
+      if (!read) throw new Error("Missing engine");
+      const url = `${baseUrl}/api/agent`;
+      await read(url);
+      const original = fetchSpy.mock.calls[0]?.[1]?.signal;
+      expect(original?.aborted).toBe(false);
+      window.dispatchEvent(new Event("pagehide"));
+      expect(original?.aborted).toBe(true);
+      await expect(read(url)).rejects.toMatchObject({ name: "AbortError" });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      window.dispatchEvent(new Event("pageshow"));
+      await read(url);
+      const restored = fetchSpy.mock.calls[1]?.[1]?.signal;
+      expect(restored?.aborted).toBe(false);
+      dispose();
+      expect(restored?.aborted).toBe(true);
+    } finally {
+      dispose();
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
 test("overrides caller auth and org headers, preserves request data, and disables redirects and caching", async () => {
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 204 }));
   const dispose = registerCloudEngine(registration);

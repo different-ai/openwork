@@ -2,7 +2,7 @@ import { useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router";
 import type { ChatOffer, ChatReceipt } from "@openwork/types/den/billing-plans";
-import { availableWebWorkspace, isWebChatComputer } from "@openwork/types/den/remote-sessions";
+import { availableWebWorkspace, isWebChatComputer, type CloudChatComputers } from "@openwork/types/den/remote-sessions";
 import { DenApiError } from "@/app/lib/den";
 import { checkoutIntent, pendingCheckout, saveCheckout, writeWebHandoff, type WebCheckout } from "@/react-app/kernel/web-chat-handoff";
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,7 @@ import { refreshProviderListQueries } from "@/react-app/infra/provider-list-quer
 import { cloudEngineScope } from "@/react-app/kernel/cloud-engine";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { workspaceSessionRoute } from "@/react-app/shell/workspace-routes";
-import { useComposerStateStore } from "../surface/composer-state-store";
+import { webDraftsReady } from "../sync/web-draft-parts";
 import { currentWebAccount, monthlyPrice, type WebAccount, type WebSetupDetails } from "@/react-app/kernel/web-setup-context";
 
 type Product = ChatOffer["product"];
@@ -115,19 +115,22 @@ export function useWebCheckout(account: WebAccount, chat: string | null, refresh
     if (lock.current || !currentWebAccount(account)) return;
     const active = pendingCheckout(scope);
     if (active && (active.sessionId || !sameQuote(active, offer))) return;
-    if (Object.values(useComposerStateStore.getState().sessions).some(row => row.attachments.length || row.pasteParts.length)) {
-      setError("Finish or remove unsent attachments and pasted files before leaving this tab for checkout.");
+    lock.current = true;
+    const ready = await webDraftsReady();
+    if (!ready || !currentWebAccount(account) || current.current !== chat) {
+      lock.current = false;
+      if (!ready) setError("Your draft is still here. Finish or remove large attachments before leaving this tab for checkout.");
       return;
     }
     const quote = { ...offer, reference: active?.reference ?? crypto.randomUUID() };
     const origin = active ? active.chat : chat;
     const attempt = { ...quote, chat: origin, sessionId: null };
     if (!remember(attempt)) {
+      lock.current = false;
       setPending(null);
       setError("Your browser couldn’t save a way back to this chat. Allow site storage and try again.");
       return;
     }
-    lock.current = true;
     setBusy(true);
     setError("");
     setResult({ product: quote.product, state: "starting" });
@@ -226,7 +229,15 @@ export function WebPurchase({ offer, checkout, own, close }: {
   </PublicPart>;
 }
 
-export function StartWebComputer({ account, close }: { account: WebAccount; close: () => void }) {
+export function StartWebComputer({ account, close, task }: {
+  account: WebAccount;
+  close: () => void;
+  task?: {
+    target: string | null;
+    current: () => boolean;
+    resume: (computer: CloudChatComputers["computers"][number]) => Promise<void>;
+  };
+}) {
   const { client, org } = account;
   const cache = useQueryClient();
   const [status, setStatus] = useState<"idle" | "starting" | "ready" | "slow" | "failed" | "changed">("idle");
@@ -237,13 +248,16 @@ export function StartWebComputer({ account, close }: { account: WebAccount; clos
     if (active.current || !currentWebAccount(account)) return;
     active.current = true;
     setStatus("starting");
-    const valid = () => panel.current?.isConnected && active.current && currentWebAccount(account);
+    const valid = () => panel.current?.isConnected && active.current && currentWebAccount(account) && (!task || task.current());
     try {
       const details = await client.getChatSetup(org);
       if (!valid() || !details.canStartComputer || !details.hasComputer) throw new Error("computer_unavailable");
       const before = (await client.listCloudChatComputers(org)).computers.filter(row => isWebChatComputer(row.id));
       if (!valid()) return;
-      if (before.length > 1 || (intended && intended !== before[0]?.id)) { setStatus("changed"); return; }
+      if (before.length > 1 || (intended && intended !== before[0]?.id) || (task && task.target !== (before[0]?.id ?? null))) {
+        setStatus("changed");
+        return;
+      }
       const target = before[0]?.id ?? null;
       setIntended(target);
       for (let i = 0; i < 20 && valid(); i++) {
@@ -256,7 +270,9 @@ export function StartWebComputer({ account, close }: { account: WebAccount; clos
           if (choices.length > 1 || (target && choices.length && choices[0].id !== target)) { setStatus("changed"); return; }
           if (choices.length && !choices[0].startsWhenNeeded) {
             await cache.invalidateQueries({ queryKey: ["den", "cloud-chat-computers", org] });
+            if (!valid()) return;
             setStatus("ready");
+            if (task) await task.resume(choices[0]);
             return;
           }
         }
@@ -265,26 +281,29 @@ export function StartWebComputer({ account, close }: { account: WebAccount; clos
       if (valid()) setStatus("slow");
     } catch {
       if (valid()) setStatus("failed");
-    } finally { active.current = false; }
+    } finally {
+      active.current = false;
+      if (panel.current) setStatus(value => value === "starting" ? "changed" : value);
+    }
   };
   const line = {
-    idle: "Start your workspace computer, then select it in the chat where you need it.",
+    idle: task ? "Start your Cloud computer and continue this request here." : "Start your workspace computer, then select it in the chat where you need it.",
     starting: "Starting your Cloud computer…",
     slow: "Startup is taking longer than usual. You can keep chatting while it finishes.",
-    ready: "Your Cloud computer is ready. Choose it in the chat’s computer menu.",
+    ready: task ? "Your Cloud computer is ready." : "Your Cloud computer is ready. Choose it in the chat’s computer menu.",
     failed: "We couldn’t confirm startup. Your purchase is saved.",
     changed: "Your computer changed. Check the available computers in chat.",
   }[status];
   return <PublicPart path="session.webSetup.startComputer" value={{}}>
-    <div ref={panel} className="mt-5 space-y-3">
+    <div ref={panel} className={task ? "w-full space-y-2 text-[13px]" : "mt-5 space-y-3"}>
       <p role="status">{line}</p>
       {status !== "ready" && status !== "changed" && <PublicPart path="session.webSetup.start" value={{}}>
       <Button type="button" className="h-11 w-full" disabled={status === "starting"} onClick={() => void start()}>
-        {status === "failed" ? "Try again" : status === "slow" ? "Check again" : "Start Cloud computer"}
+        {status === "failed" ? "Try again" : status === "slow" ? "Check again" : task ? "Start and continue" : "Start Cloud computer"}
       </Button>
       </PublicPart>}
       <PublicPart path="session.webSetup.computerReturn" value={{}}>
-        <Button type="button" className="h-11 w-full" variant="ghost" onClick={close}>Back to chat</Button>
+        <Button type="button" className="h-11 w-full" variant="ghost" onClick={close}>{task ? "Other options" : "Back to chat"}</Button>
       </PublicPart>
     </div>
   </PublicPart>;

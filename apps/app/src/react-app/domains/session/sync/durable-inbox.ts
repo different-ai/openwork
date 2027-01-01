@@ -5,7 +5,12 @@ import { isOpencodeV2Client, type OpencodeV2Client, type PromptDelivery, type Un
 import { getComposerAttachments, getComposerDraft, getComposerMentions, getComposerPasteParts, useComposerStateStore, type ComposerSessionState, type QueuedComposerItem } from "../surface/composer-state-store";
 import { composerWithWithdrawnFollowUps } from "../surface/composer/undelivered-follow-ups";
 
-export type DurablePrompt = { delivery: PromptDelivery; expectedBindingRevision: string | null | undefined; continueAfterMessageId?: string };
+export type DurablePrompt = {
+  delivery: PromptDelivery;
+  expectedBindingRevision: string | null | undefined;
+  continueAfterMessageId?: string;
+  canContinue?: () => boolean;
+};
 
 export const durableInboxKey = (workspaceId: string, sessionId?: string) =>
   sessionId === undefined ? ["durable-inbox", workspaceId] : ["durable-inbox", workspaceId, sessionId];

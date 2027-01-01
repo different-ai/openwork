@@ -269,19 +269,6 @@ export function createRunStore(storage, owner, scheduleDrain) {
     })
   }
 
-  async function assign(sessionId, { computerId, label, revision, folder }) {
-    if ([computerId, label, revision, folder].some(value => typeof value !== "string")) return
-    const sessionPrefix = prefix(sessionId)
-    await storage.transaction(async tx => {
-      const pending = await tx.list({ prefix: `${sessionPrefix}unsettled:`, limit: maxUnsettled })
-      for (const key of pending.values()) {
-        const entry = await tx.get(key)
-        if (!entry || (entry.pending && !entry.dispatchAttempted) || entry.run.computerId !== null || entry.run.bindingRevision !== null) continue
-        await tx.put(key, { ...entry, run: { ...entry.run, computerId, computerLabel: label, bindingRevision: revision, folder } })
-      }
-    })
-  }
-
   async function beginDispatch(sessionId, messageId) {
     const key = messageKey(prefix(sessionId), messageId)
     return storage.transaction(async tx => {
@@ -316,5 +303,5 @@ export function createRunStore(storage, owner, scheduleDrain) {
     await storage.delete(drainPrefix + sessionId)
   }
 
-  return { admit, confirmSteer, assign, get, list, resumableFileCount, unsettled, active, activePersistent, queue, readPending, hold, isDraining, clearDrainIfIdle, drainSessions, reconcileAll, transition, beginDispatch, recoverIdle, remove }
+  return { admit, confirmSteer, get, list, resumableFileCount, unsettled, active, activePersistent, queue, readPending, hold, isDraining, clearDrainIfIdle, drainSessions, reconcileAll, transition, beginDispatch, recoverIdle, remove }
 }

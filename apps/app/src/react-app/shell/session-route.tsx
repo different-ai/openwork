@@ -1994,10 +1994,10 @@ export function SessionRoute() {
   const listAgents = useCallback(async () => {
     void engineReloadVersion;
     if (!opencodeClient) return [];
-    if (pluginAgents && isOpencodeV2Client(opencodeClient)) await opencodeClient.discoverPluginAgents();
+    if (!cloudEngine && pluginAgents && isOpencodeV2Client(opencodeClient)) await opencodeClient.discoverPluginAgents();
     const list = unwrap(await opencodeClient.app.agents());
     return list.filter(isLibraryAgent);
-  }, [engineReloadVersion, opencodeClient, pluginAgents]);
+  }, [cloudEngine, engineReloadVersion, opencodeClient, pluginAgents]);
 
   const handleOpenSettings = useCallback((route = "/settings/general", workspaceId = sidebarActiveWorkspaceId) => {
     const sessionId = workspaceId === sidebarActiveWorkspaceId ? connectSessionId : null;
@@ -2192,6 +2192,7 @@ export function SessionRoute() {
         const generation = getQueuedSendGeneration(targetSessionId);
         const assertCurrent = () => {
           assertWorkspaceChat(targetSessionId);
+          if (delivery?.canContinue && !delivery.canContinue()) throw new Error("Review the latest request in the original chat before continuing.");
           assertQueuedSendCurrent(targetSessionId, generation);
           if (draft.persistent && !draft.persistent.current()) throw new Error(persistentUnavailable);
           if (sessionWorkHeld(opencodeBaseUrl, targetSessionId)) throw new Error("This conversation is being archived.");
@@ -2342,7 +2343,12 @@ export function SessionRoute() {
                       ...(draft.persistent ? { persistent: draft.persistent } : {}),
                       system,
                     },
-                    send: (request) => promptClient.session.promptAsync(cloudEngine && delivery ? { ...request, ...delivery } : request),
+                    send: (request) => {
+                      assertCurrent();
+                      if (!cloudEngine || !delivery) return promptClient.session.promptAsync(request);
+                      const { canContinue, ...options } = delivery;
+                      return promptClient.session.promptAsync({ ...request, ...options });
+                    },
                     refreshModels: () => ensureProviderListQuery(getReactQueryClient(), {
                       client: promptClient,
                       baseUrl: opencodeBaseUrl,
