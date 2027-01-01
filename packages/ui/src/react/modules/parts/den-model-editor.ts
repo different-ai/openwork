@@ -1,6 +1,7 @@
 import type { Glyph } from "../contract"
 
 export type Parts = {
+  "dashboard.gateway.editor.credentials.persistent": {}
   /** @preserve */
   "dashboard.gateway.editor.credentials.heading": { label: string }
   /** @preserve */

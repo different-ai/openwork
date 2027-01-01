@@ -23,10 +23,9 @@ export function isToolLookup(call: DynamicToolUIPart) {
     || (call.toolName === "openwork_context" && call.state === "output-available");
 }
 
-export function isSilentCodeModePart(part: DynamicToolUIPart): boolean {
-  const calls = codeModeToolCalls(part);
-  if (!calls || isToolPartInFlight(part) || part.state === "output-error") return false;
-  return calls.every(isToolLookup);
+export function isLookupScript(part: DynamicToolUIPart): boolean {
+  if (part.state === "output-error") return false;
+  return codeModeToolCalls(part)?.every((call) => isToolLookup(call) || (call.toolName === "openwork_context" && isToolPartInFlight(call))) ?? false;
 }
 
 const shortReason = shortFailureReason;

@@ -489,6 +489,7 @@ export const gatewayProviderSettingsSchema = z.object({
   region: z.string().trim().max(63).optional(),
   upstreamBaseUrl: z.string().trim().max(2048).optional(),
   googleScope: vertexScopeSettingSchema.optional(),
+  persistentReasoning: z.enum(["enabled", "disabled"]).optional(),
   ...bedrockGuardrailSettingsSchema.shape,
 }).strict().refine(bedrockGuardrailSettingsPaired, {
   message: "Enter both the guardrail ID or ARN and its version, or leave both empty.",

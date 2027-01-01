@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { extensionDigest, sha256, verifyExtensionRelease } from "@openwork/types/extensions"
 import { createDenDb } from "../src/client.ts"
-import { persistentApproval, requestBehaviorApprovals } from "../src/persistent-approval.ts"
+import { nativePersistentApproval, persistentApproval, requestBehaviorApprovals } from "../src/persistent-approval.ts"
 
 const actor = {
   organizationId: createDenTypeId("organization"),
@@ -29,6 +29,7 @@ function fixture() {
   const state: {
     member: boolean
     metadata: unknown
+    native?: string
     organizationFlag?: boolean
     memberFlag?: boolean
     killed?: boolean
@@ -38,6 +39,9 @@ function fixture() {
   const queries: string[] = []
   const overrides = (grant: boolean | undefined) => grant === undefined ? [] : [["openworkModules", grant]]
   const result = (query: string, args: unknown[]) => {
+    if (query.includes("from `gateway_providers`")) {
+      return state.native ? [["openai", {}, { persistentReasoning: state.native }, "gpt-6.3-astra", {}, null]] : []
+    }
     if (query.includes("from `member`")) {
       return state.member && args.includes(actor.organizationId) && args.includes(actor.orgMembershipId) ? [[actor.userId, state.metadata]] : []
     }
@@ -179,4 +183,25 @@ test("request behavior pins bind each approved plan to the active member, releas
   state.killed = false
   state.unavailable = true
   assert.deepEqual(await read(), [])
+})
+
+test("native Persistent checks the live provider permission and organization key without a module", async () => {
+  const { db, state, queries } = fixture()
+  state.rows = []
+  state.memberFlag = false
+  const route = {
+    gatewayProviderId: createDenTypeId("inferenceProvider"), modelGroupId: createDenTypeId("gatewayModelGroup"),
+    credentialSetId: createDenTypeId("gatewayCredentialSet"), modelId: "gpt-6.3-astra", endpoint: "https://api.openai.com/v1/responses",
+  }
+  const read = () => nativePersistentApproval(db, actor, route)
+  assert.equal(await read(), undefined)
+  state.native = "enabled"
+  const choice = await read()
+  assert.match(choice?.pin ?? "", /^gateway-native:1:[0-9a-f]{64}$/)
+  assert.notEqual((await nativePersistentApproval(db, { ...actor, orgMembershipId: createDenTypeId("member") }, route))?.pin, choice?.pin)
+  assert.equal(await nativePersistentApproval(db, actor, { ...route, modelId: "other" }), undefined)
+  assert.equal(await nativePersistentApproval(db, actor, { ...route, endpoint: "https://example.invalid/responses" }), undefined)
+  state.native = "disabled"
+  assert.equal(await read(), undefined)
+  assert.ok(queries.every(q => q.includes("gateway_providers") && q.includes("credential_mode") && !q.includes("extension_installations")))
 })

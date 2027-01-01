@@ -8,7 +8,7 @@ import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
 import {
   extensionAssigned, extensionAudience, extensionCatalog, extensionManifest, extensionPin, extensionSourceCatalog, extensionStatus,
-  MAX_EXTENSIONS, modelBehaviorCatalog, sha256, verifyExtensionRelease, type ExtensionAudience, type ExtensionAudienceChange,
+  MAX_EXTENSIONS, modelBehaviorCatalog, nativeGatewayEffort, sha256, verifyExtensionRelease, type ExtensionAudience, type ExtensionAudienceChange,
   type ExtensionChange, type ExtensionInvocation, type ExtensionManifest, type ExtensionPin, type ExtensionSnapshot,
 } from "@openwork/types/extensions"
 import { db } from "../db.js"
@@ -22,7 +22,7 @@ import { adminReauthMaxAgeMs } from "../session-security-settings.js"
 import { sessionTokenMatches } from "../session-token.js"
 import { backendActions, invokeBackend, validateBackend } from "./extension-backend.js"
 import { InvalidExtensionInput } from "./extension-service.js"
-import { lockModuleAdministrator, moduleAccess, normalizeActor, type Actor } from "./registry.js"
+import { activeMember, lockModuleAdministrator, moduleAccess, normalizeActor, type Actor } from "./registry.js"
 
 export type Principal = { actor: Actor; sessionId: string; sessionToken: string }
 export type Reference = Pick<ExtensionPin, "id" | "digest" | "revision">
@@ -107,14 +107,20 @@ export async function listInstallations(principal: Principal, source = false) {
   return (source ? extensionSourceCatalog : extensionCatalog).parse({ ...actor, installations })
 }
 
-export async function modelBehaviors(principal: Principal, signal: AbortSignal) {
-  await access(principal)
+export async function modelBehaviors(principal: Principal, signal: AbortSignal, native = false) {
   const actor = normalizeActor(principal.actor)
+  const checkMember = async () => {
+    await activeSession(principal)
+    if (!await activeMember(db.$primary, actor)) throw new InstallationError(403, "forbidden")
+  }
+  await checkMember()
+  const extensions = await moduleAccess(actor)
+  if (!native && !extensions) throw new InstallationError(403, "forbidden")
   const { organizationId, userId, memberId } = actor
   const approve = () => persistentApproval(db, env.features, { organizationId, orgMembershipId: memberId, userId })
   const ordinary = () => requestBehaviorApprovals(db, env.features, { organizationId, orgMembershipId: memberId, userId })
-  const [selected, plans] = await Promise.all([approve(), ordinary()])
-  if (!selected && !plans.length) return modelBehaviorCatalog.parse(actor)
+  const [selected, plans] = await Promise.all([extensions ? approve() : undefined, extensions ? ordinary() : []])
+  if (!native && !selected && !plans.length) return modelBehaviorCatalog.parse(actor)
   const { cloudAgentGatewayCatalogModels } = await import("../workbot/gateway-model.js")
   const models = env.gatewayEnabled
     ? await withPrimaryReads(() => cloudAgentGatewayCatalogModels({ organizationId, userId })).catch(() => [])
@@ -125,8 +131,12 @@ export async function modelBehaviors(principal: Principal, signal: AbortSignal) 
     gateways: models.flatMap(model => model.behaviors?.some(entry => entry.pin === pin && entry.variant === variant)
       ? [{ providerID: model.gatewayProviderId, modelID: model.id }] : []),
   })).filter(item => item.gateways.length)
-  const result = { ...actor, ...(behaviors.length && { behaviors }) }
-  await access(principal)
+  const effort = native ? await nativeGatewayEffort(organizationId, memberId) : undefined
+  const nativeGateways = models.flatMap(model => effort && model.persistent?.pin === effort.pin && model.persistent.variant === effort.variant
+    ? [{ providerID: model.gatewayProviderId, modelID: model.id }] : [])
+  const result = { ...actor, ...(behaviors.length && { behaviors }), ...(nativeGateways.length && { nativeGateways }) }
+  if (extensions) await access(principal)
+  else await checkMember()
   if (behaviors.length && JSON.stringify(await ordinary()) !== JSON.stringify(plans)) throw new InstallationError(403, "forbidden")
   if (!selected) return modelBehaviorCatalog.parse(result)
   const gateways = models.flatMap(model => model.protocol === "openai-responses" &&

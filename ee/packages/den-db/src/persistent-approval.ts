@@ -2,7 +2,7 @@ import { and, eq, isNotNull, isNull, sql } from "drizzle-orm"
 import { normalizeDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import type { FeatureEnvironment } from "@openwork/features"
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
-import { behaviorLabelKey, extensionAssigned, MAX_EXTENSIONS, sha256, verifyExtensionRelease, type ExtensionManifest } from "@openwork/types/extensions"
+import { modelRoute, nativeGatewayEffort, behaviorLabelKey, extensionAssigned, MAX_EXTENSIONS, sha256, verifyExtensionRelease, type ExtensionManifest } from "@openwork/types/extensions"
 import type { DenDb } from "./client"
 import { readFeatures } from "./organization-features"
 import { AuthUserTable } from "./schema/auth"
@@ -81,6 +81,20 @@ export async function requestBehaviorApprovals(...args: GrantInput): Promise<Req
   } catch {
     return []
   }
+}
+
+export async function nativePersistentApproval(
+  db: Pick<DenDb, "$primary">,
+  actor: { organizationId: string; orgMembershipId: string },
+  route: { gatewayProviderId: string; modelGroupId: string; credentialSetId: string; modelId: string; endpoint: string },
+) {
+  if (!["false", "0"].includes(process.env.OPENWORK_DISABLE_PERSISTENT ?? "false")) return
+  const { gatewayProviderId, modelGroupId, credentialSetId, modelId, endpoint } = route
+  const parsed = modelRoute.safeParse({ gatewayProviderId, modelGroupId, credentialSetId, modelId, endpoint })
+  if (!parsed.success) return
+  const current = await customerModelRoute(db.$primary, actor.organizationId, parsed.data)
+  if (current?.provider.settings.persistentReasoning !== "enabled") return
+  return nativeGatewayEffort(actor.organizationId, actor.orgMembershipId)
 }
 
 export async function persistentApproval(

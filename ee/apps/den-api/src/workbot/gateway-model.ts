@@ -188,15 +188,16 @@ const databaseDeps: CloudAgentGatewayDeps = {
       ? await import("@openwork-ee/den-db/persistent-approval").then(({ requestBehaviorApprovals }) =>
         requestBehaviorApprovals(db, env.features, { organizationId, userId, orgMembershipId: member.id }))
       : []
-    const reads = approval
+    const native = primary && providers.some(provider => provider.provider_id === "openai" && provider.settings.persistentReasoning === "enabled")
+    const reads = approval || native
       ? await readGatewaySummaries({ identities: false, manage: false, memberId: member.id, organizationId, providers, primary: true })
       : undefined
     for (const provider of providers) {
       const summary = await gatewaySummary(provider, member.id, env.gatewayPublicBaseUrl, false, { primary }, reads)
       const rows = reads?.providers.get(provider.id)
-      if (approval && rows && provider.provider_id === "openai") {
+      if (rows && provider.provider_id === "openai") {
         const { gatewayPersistentEndpoint, gatewayPersistentModel, supportsGatewayPersistentResponses } = await import("@openwork-ee/gateway-upstreams/upstream")
-        const { persistentGatewayRoute } = await import("@openwork-ee/den-db/persistent-approval")
+        const { persistentGatewayRoute, nativePersistentApproval } = await import("@openwork-ee/den-db/persistent-approval")
         const endpoint = gatewayPersistentEndpoint(provider)
         for (const usable of summary.models) {
           if (!endpoint || usable.modelProfile || usable.upstreamModelId !== gatewayPersistentModel) continue
@@ -205,8 +206,11 @@ const databaseDeps: CloudAgentGatewayDeps = {
           const model = rows.catalogModels.find(row => row.id === alias.gatewayProviderModelId)
           const group = rows.groups.find(row => row.id === alias.modelGroupId && row.status === "active")
           if (!model || !group || !supportsGatewayPersistentResponses({ provider, model, profile: group.profile }, endpoint)) continue
-          if (await persistentGatewayRoute({ organizationId, orgMembershipId: member.id, gatewayProviderId: provider.id,
-            modelGroupId: alias.modelGroupId, credentialSetId: alias.credentialSetId, modelId: model.model_id, endpoint }, approval.modelRoute)) {
+          const route = { organizationId, orgMembershipId: member.id, gatewayProviderId: provider.id,
+            modelGroupId: alias.modelGroupId, credentialSetId: alias.credentialSetId, modelId: model.model_id, endpoint }
+          const effort = provider.settings.persistentReasoning === "enabled" ? await nativePersistentApproval(db, route, route) : undefined
+          if (effort) persistent.set(usable.id, effort)
+          else if (approval && await persistentGatewayRoute(route, approval.modelRoute)) {
             persistent.set(usable.id, { pin: approval.pin, variant: approval.variant, ...(approval.scheduled && { scheduled: approval.scheduled }) })
           }
         }
