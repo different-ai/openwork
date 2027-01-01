@@ -115,9 +115,10 @@ export function buildInputPatterns(target, options = {}) {
   const api = () => [...closure("@openwork-ee/den-api"), WORKSPACE_BUILD, "apps/desktop/package.json"];
   const inference = () => [...closure("@openwork-ee/gateway"), WORKSPACE_BUILD];
   const workbot = () => closure("@openwork-ee/workbot");
+  const sandbox = ["apps/server/src/mcp-app-sandbox.ts", "apps/server/src/mcp-loopback.ts"];
   const client = () => [
     ...closure("@openwork-ee/den-gateway", "@openwork/app"), WORKSPACE_BUILD,
-    "packages/free-auto/**", "apps/server/src/mcp-app-sandbox.ts",
+    "packages/free-auto/**", ...sandbox,
     ...copies("packaging/docker/Dockerfile.den-gateway"),
   ];
   const desktop = () => [
@@ -192,7 +193,7 @@ export function buildInputPatterns(target, options = {}) {
     // builds its app from the repository root with the root .vercelignore.
     case "vercel-den-web": patterns = [...closure("@openwork-ee/den-web"), ".vercelignore"]; break;
     case "vercel-app": patterns = [
-      ...closure("@openwork/app"), "apps/server/src/mcp-app-sandbox.ts", "apps/desktop/package.json", ".vercelignore",
+      ...closure("@openwork/app"), ...sandbox, "apps/desktop/package.json", ".vercelignore",
     ]; break;
     // The landing build command also builds packages/email, which it does not declare.
     case "vercel-landing": patterns = [...closure("@openwork-ee/landing", "@openwork/email"), ".vercelignore"]; break;

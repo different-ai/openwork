@@ -85,6 +85,19 @@ test("native Render scopes do not accidentally include unrelated Docker recipes"
   assert.equal(isBuildAffected("client-web", ["packaging/docker/Dockerfile.den-gateway"]), true);
 });
 
+test("client-web copies and tracks the sandbox and its local imports", () => {
+  const recipe = readFileSync(join(root, "packaging/docker/Dockerfile.den-gateway"), "utf8").split(/\r?\n/);
+  const inputs = new Set(["apps/server/src/mcp-app-sandbox.ts"]);
+  for (const input of inputs) {
+    assert.ok(recipe.includes(`COPY ${input} /app/${input}`), `Missing client-web COPY for ${input}`);
+    for (const target of ["client-web", "vercel-app"]) assert.ok(isBuildAffected(target, [input]), `${target}: ${input}`);
+    const source = readFileSync(join(root, input), "utf8");
+    for (const [, name] of source.matchAll(/from\s+["']\.\/([^"']+)\.js["']/g)) {
+      inputs.add(`apps/server/src/${name}.ts`);
+    }
+  }
+});
+
 test("the direct server sandbox import and desktop bundled plugin are explicit edges", () => {
   assert.equal(isBuildAffected("client-web", ["apps/server/src/mcp-app-sandbox.ts"]), true);
   assert.equal(isBuildAffected("client-web", ["apps/server/src/server.ts"]), false);
