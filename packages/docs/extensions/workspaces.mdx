@@ -300,7 +300,7 @@ await agent.send("Find actions and assign each to a member.", {
 
 Each turn identifies the requester and model. Members with conversation access see `agent.turns` and `agent.pending` when they can read the sources. The sender or workspace owner can call `await agent.stop()`. The provider may have already processed a request and billed for it.
 
-People can keep editing unrelated records during a question. Updating or deleting an input, including a source of a generated record, invalidates the pending answer. New records outside a selection leave it intact. A new eligible record changes a whole-workspace question. Stop, workspace access changes and lost permissions still prevent a stale answer from being saved.
+People can keep editing unrelated records during a question. Updating or deleting an input, including a source of a generated record, invalidates the pending answer. New records outside a selection leave it intact. A new eligible record changes a whole-workspace question. Stop, workspace access changes and lost permissions still prevent a stale answer from being saved. Once a question is accepted, it finishes for everyone in the workspace even if the person who asked closes the page.
 
 The whole-workspace request includes the title, permitted records and member details, up to 12 eligible prior turns and the new request.
 

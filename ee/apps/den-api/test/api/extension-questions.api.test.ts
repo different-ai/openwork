@@ -132,6 +132,28 @@ test("an extension can ask about specific saved records in a large workspace", a
   }
 
   const focus = { records: [refs[0]] }
+  await t.test("an accepted turn finishes after its HTTP reader disconnects", async subtest => {
+    const revision = (await open()).revision
+    const pending = gate()
+    pause = pending
+    const controller = new AbortController()
+    const response = den.app.request(url + "/workspaces/turns", {
+      method: "POST", signal: controller.signal,
+      headers: { authorization: "Bearer " + owner.token, "x-openwork-org-id": orgId, "content-type": "application/json" },
+      body: JSON.stringify({ memberId: owner.memberId, operation: { workspaceId, ...request, ...focus, revision } }),
+    })
+    subtest.after(() => { pending.finish.resolve() })
+    await Promise.race([pending.started.promise, Promise.resolve(response).then(r => assert.fail("Unexpected " + r.status))])
+    const turn = (await open(editor)).pending
+    assert.ok(turn)
+    controller.abort()
+    pending.finish.resolve()
+    await response
+    const latest = await open(editor)
+    assert.equal(latest.pending, null)
+    assert.equal(latest.turns.at(-1)?.id, turn.id)
+  })
+
   await t.test("a whole-workspace question survives a change outside the assistant policy", async subtest => {
     await amend({ op: "agentAccess", resources: [rule] })
     subtest.after(async () => { await amend({ op: "agentAccess", resources: null }) })
