@@ -1,0 +1,9 @@
+{
+  "id": "sales-department",
+  "name": "Sales Department",
+  "version": "1.0.0",
+  "client": "client.tsx",
+  "permissions": [],
+  "requiredPermissions": [],
+  "sessions": "Start and coordinate private Cloud chats and talk to your Sales Department agents."
+}

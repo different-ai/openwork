@@ -87,7 +87,9 @@ Call `sessions.send(ref, { requestId?, prompt, delivery? })` to send a follow-up
 
 Use `sessions.get(ref)` to read a structured summary and `sessions.subscribe(ref, onState, { onError? })` to watch for live updates. The summary reports `status` (`idle`, `working`, `needs_input` or `error`), `waitingFor`, `latestStep`, `computerId`, optional `questionCount` and `errorCode`, never a transcript. Call the function returned by `subscribe` when the view no longer needs updates.
 
-Keep Goals, Missions or Kanban cards in extension state and let native Cloud chats own durable execution and conversation history. Tool permissions stay in native chat; no Personal Agent identity, agent-callable tool or local service is supplied. Removing access blocks the extension, not the member’s existing conversation. As with all installed React clients, approval is a user interaction, not a sandbox for untrusted code.
+`sessions.agents()` lists accessible Personal Agents with their summaries and Slack channels, or returns `[]` when Personal Agents are off. Use `sessions.ask(agentId, { message, requestId? })` to ask a Personal Agent directly. The agent runs under its own brief, memory and permissions. The [Sales Department](https://github.com/different-ai/openwork/tree/dev/examples/modules/sales-department) example combines native Cloud chats, Personal Agents and extension-owned Goals.
+
+Keep Goals, Missions or Kanban cards in extension state and let native Cloud chats own durable execution and conversation history. Tool permissions stay with the native chat or Personal Agent; the extension does not gain an agent identity, agent-callable tool or local service. Removing access blocks the extension, not the member’s existing conversation. As with all installed React clients, approval is a user interaction, not a sandbox for untrusted code.
 
 ### Guide Mac permission setup
 

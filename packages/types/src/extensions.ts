@@ -261,6 +261,17 @@ export const extensionSessionComputer = z.strictObject({
   kind: z.enum(["member_machine", "local_sandbox", "cloud_sandbox"]).optional(),
   startsWhenNeeded: z.boolean().optional(),
 })
+export const extensionSessionAgent = z.strictObject({
+  id: z.string().min(1).max(160),
+  name: z.string(),
+  summary: z.string(),
+  paused: z.boolean(),
+  slackChannels: z.array(z.string()),
+})
+export const extensionSessionAsk = z.strictObject({
+  requestId: sessionRequestId,
+  message: sessionPrompt,
+})
 export const extensionSessionRequest = z.discriminatedUnion("op", [
   extensionSessionCreate.extend({ op: z.literal("create"), memberId: identifier }),
   z.strictObject({ op: z.literal("find"), memberId: identifier, requestId: sessionRequestId }),
@@ -273,6 +284,8 @@ export const extensionSessionRequest = z.discriminatedUnion("op", [
     waitMs: z.number().int().min(0).max(20_000).optional(),
   }),
   z.strictObject({ op: z.literal("computers"), memberId: identifier }),
+  z.strictObject({ op: z.literal("agents"), memberId: identifier }),
+  extensionSessionAsk.extend({ op: z.literal("ask"), memberId: identifier, agentId: z.string().trim().min(1).max(160) }),
 ])
 export const extensionSessionResult = z.union([
   z.strictObject({ op: z.literal("create"), ref: digest }),
@@ -289,6 +302,16 @@ export const extensionSessionResult = z.union([
   z.strictObject({ op: z.literal("get"), state: extensionSessionState }),
   z.strictObject({ op: z.literal("get"), unchanged: z.literal(true), version: z.string().min(1).max(64) }),
   z.strictObject({ op: z.literal("computers"), computers: z.array(extensionSessionComputer) }),
+  z.strictObject({ op: z.literal("agents"), agents: z.array(extensionSessionAgent) }),
+  z.strictObject({
+    op: z.literal("ask"),
+    agentId: z.string(),
+    agentName: z.string(),
+    turnId: z.string(),
+    status: z.enum(["succeeded", "running", "failed"]),
+    reply: z.string().nullable(),
+    error: z.string().nullable(),
+  }),
 ])
 export const extensionInvocation = z.strictObject({
   action, input: jsonObject, request: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,95}$/),
@@ -334,6 +357,8 @@ export type ExtensionSessionStatus = z.infer<typeof extensionSessionStatus>
 export type ExtensionSessionWaitingFor = z.infer<typeof extensionSessionWaitingFor>
 export type ExtensionSessionState = z.infer<typeof extensionSessionState>
 export type ExtensionSessionComputer = z.infer<typeof extensionSessionComputer>
+export type ExtensionSessionAgent = z.infer<typeof extensionSessionAgent>
+export type ExtensionSessionAsk = z.infer<typeof extensionSessionAsk>
 export type ExtensionSessionRequest = z.infer<typeof extensionSessionRequest>
 export type ExtensionSessionResult = z.infer<typeof extensionSessionResult>
 export type ExtensionInvocation = z.infer<typeof extensionInvocation>

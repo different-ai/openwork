@@ -3,7 +3,7 @@ import * as JSX from "react/jsx-runtime";
 import * as ReactDOM from "react-dom";
 import * as modules from "@openwork/ui/modules";
 import {
-  CHANNEL_FRAME_TYPE, extensionCatalog, extensionInvocation, extensionSessionCreate, extensionSessionFollowUp, extensionSessionRequest, extensionSessionResult, extensionSnapshot, sha256, verifyExtensionRelease,
+  CHANNEL_FRAME_TYPE, extensionCatalog, extensionInvocation, extensionSessionAsk, extensionSessionCreate, extensionSessionFollowUp, extensionSessionRequest, extensionSessionResult, extensionSnapshot, sha256, verifyExtensionRelease,
   type ExtensionCatalog, type ExtensionPin,
 } from "@openwork/types/extensions";
 import { z } from "zod";
@@ -172,6 +172,9 @@ export function extensionSession(client: Client, organizationId: string, userId:
               if (code === "computer_unavailable") return new Error("The selected computer is unavailable. Check that it’s online and try again.");
               if (code === "computer_conflict") return new Error("This chat is already linked to a different computer.");
               if (code === "chat_unavailable") return new Error("This chat could not be found in Cloud chats.");
+              if (code === "agent_paused") return new Error("That agent is currently paused.");
+              if (code === "agent_busy") return new Error("That agent is finishing another reply. Try again in a moment.");
+              if (code === "agent_unavailable") return new Error("That agent is not available.");
               if (code === "chat_not_confirmed" && op === "send") {
                 return new Error("Couldn’t confirm this follow-up. Check Cloud chats before resending.");
               }
@@ -181,6 +184,8 @@ export function extensionSession(client: Client, organizationId: string, userId:
               case "send": return new Error("Couldn’t confirm this follow-up. Check Cloud chats before resending.");
               case "stop": return new Error("Couldn’t stop this chat. Try again.");
               case "computers": return new Error("Couldn’t load available computers. Try again.");
+              case "agents": return new Error("Couldn’t load available agents. Try again.");
+              case "ask": return new Error("Couldn’t reach that agent. Try again.");
               case "find":
               case "open": return new Error("Couldn’t open this chat. Try again.");
               default: return new Error("Couldn’t check chat status. Try again.");
@@ -262,6 +267,28 @@ export function extensionSession(client: Client, organizationId: string, userId:
             },
             async computers(options) {
               return listComputers(options?.signal);
+            },
+            async agents(options) {
+              const effective = options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
+              check(current, effective);
+              const result = await requestChat({ op: "agents", memberId }, options?.signal);
+              if (result.op !== "agents") throw unavailable();
+              return result.agents;
+            },
+            async ask(agentId, input, options) {
+              const effective = options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
+              check(current, effective);
+              const askInput = extensionSessionAsk.parse({ ...input, requestId: input.requestId ?? crypto.randomUUID() });
+              const result = await requestChat({ op: "ask", memberId, agentId, ...askInput }, options?.signal);
+              if (result.op !== "ask") throw unavailable();
+              return {
+                agentId: result.agentId,
+                agentName: result.agentName,
+                turnId: result.turnId,
+                status: result.status,
+                reply: result.reply,
+                error: result.error,
+              };
             },
             subscribe(ref, onState, options) {
               const sub = new AbortController();

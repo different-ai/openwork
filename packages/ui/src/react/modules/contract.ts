@@ -42,6 +42,21 @@ export type ExtensionSessionSendResult = {
   position?: number
   steered?: true
 }
+export type ExtensionSessionAgent = {
+  id: string
+  name: string
+  summary: string
+  paused: boolean
+  slackChannels: string[]
+}
+export type ExtensionSessionAskResult = {
+  agentId: string
+  agentName: string
+  turnId: string
+  status: "succeeded" | "running" | "failed"
+  reply: string | null
+  error: string | null
+}
 export type PageProps = Services & ViewState & {
   items?: {
     readonly target: WorkspaceItem | null
@@ -63,6 +78,8 @@ export type PageProps = Services & ViewState & {
       options?: { onError?: (error: Error) => void },
     ): () => void
     computers(options?: { signal?: AbortSignal }): Promise<ExtensionSessionComputer[]>
+    agents(options?: { signal?: AbortSignal }): Promise<ExtensionSessionAgent[]>
+    ask(agentId: string, input: { requestId?: string; message: string }, options?: { signal?: AbortSignal }): Promise<ExtensionSessionAskResult>
   }
   discover(signal?: AbortSignal): Promise<string[]>
   close(): void

@@ -1870,6 +1870,13 @@
       "when": 1798587141828,
       "tag": "0267_personal_drives",
       "breakpoints": true
+    },
+    {
+      "idx": 268,
+      "version": "5",
+      "when": 1798830000000,
+      "tag": "0268_multi_agent_slack_channels",
+      "breakpoints": true
     }
   ]
 }

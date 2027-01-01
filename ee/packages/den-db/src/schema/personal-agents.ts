@@ -120,9 +120,8 @@ export const PersonalAgentAudienceTable = mysqlTable(
 /**
  * A Slack channel an agent answers in. The channel belongs to the Slack
  * workspace the organization installed OpenWork in (`slack_team_id` is copied
- * from that install when the row is written), and one channel has at most one
- * agent. Who may get an answer there is decided by the agent's shares and
- * audiences, never by this row.
+ * from that install when the row is written). Who may get an answer there is
+ * decided by the agent's shares and audiences, never by this row.
  */
 export const PersonalAgentSlackChannelTable = mysqlTable(
   "personal_agent_slack_channel",
@@ -138,7 +137,12 @@ export const PersonalAgentSlackChannelTable = mysqlTable(
     ...timestamps,
   },
   (table) => [
-    uniqueIndex("personal_agent_slack_channel_channel").on(table.slack_team_id, table.slack_channel_id),
+    uniqueIndex("personal_agent_slack_channel_agent_channel").on(
+      table.slack_team_id,
+      table.slack_channel_id,
+      table.agent_id,
+    ),
+    index("personal_agent_slack_channel_channel").on(table.slack_team_id, table.slack_channel_id),
     index("personal_agent_slack_channel_agent").on(table.organization_id, table.agent_id),
   ],
 )
