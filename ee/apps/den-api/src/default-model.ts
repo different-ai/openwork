@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, isNull, ne } from "@openwork-ee/den-db/drizzle"
+import { and, asc, count, eq, inArray, isNotNull, isNull, ne } from "@openwork-ee/den-db/drizzle"
 import {
   GatewayModelGroupModelTable,
   GatewayModelGroupTable,
@@ -7,6 +7,7 @@ import {
   LlmProviderModelTable,
   LlmProviderTable,
   MemberChatModelTable,
+  MemberTable,
   OrganizationTable,
   OrgDefaultModelTable,
   TeamMemberTable,
@@ -383,17 +384,6 @@ export async function readPersonalChatModel(organizationId: OrganizationId, memb
   return row ? choiceOf(row) : null
 }
 
-export async function savePersonalChatModel(organizationId: OrganizationId, memberId: MemberId, model: DefaultModelChoice | null) {
-  if (model) {
-    await db.insert(MemberChatModelTable).values({ organizationId, memberId, ...model })
-      .onDuplicateKeyUpdate({ set: { ...model, updatedAt: new Date() } })
-  } else {
-    await db.delete(MemberChatModelTable).where(and(
-      eq(MemberChatModelTable.organizationId, organizationId), eq(MemberChatModelTable.memberId, memberId),
-    ))
-  }
-}
-
 export async function readChatModelPolicy(actor: PreferenceActor) {
   const member = await preferenceMember(actor)
   const organizationId = normalizeDenTypeId("organization", member.organizationId)
@@ -453,8 +443,28 @@ export async function updatePersonalChatModel(actor: PreferenceActor & { organiz
     const reference = await lookup(model)
     if (!reference || reference.problem || reference.modelID !== model.modelId) return "unknown_model"
   }
-  await savePersonalChatModel(actor.organizationId, actor.memberId, model)
-  return "saved"
+  const { organizationId, memberId, userId } = actor
+  return db.transaction(async tx => {
+    // A membership or policy may have changed while the provider was being resolved.
+    const [member] = await tx.select({ id: MemberTable.id }).from(MemberTable).where(and(
+      eq(MemberTable.organizationId, organizationId), eq(MemberTable.id, memberId),
+      eq(MemberTable.userId, normalizeDenTypeId("user", userId)), isNull(MemberTable.removedAt), isNotNull(MemberTable.joinedAt),
+    )).for("share")
+    if (!member) return "forbidden"
+    const [everyone] = await tx.select({ locked: OrgDefaultModelTable.locked }).from(OrgDefaultModelTable).where(and(
+      eq(OrgDefaultModelTable.organizationId, organizationId), eq(OrgDefaultModelTable.scopeKey, DEFAULT_MODEL_EVERYONE_SCOPE),
+    )).for("share")
+    if (everyone?.locked) return "locked"
+    if (model) {
+      await tx.insert(MemberChatModelTable).values({ organizationId, memberId, ...model })
+        .onDuplicateKeyUpdate({ set: { ...model, updatedAt: new Date() } })
+    } else {
+      await tx.delete(MemberChatModelTable).where(and(
+        eq(MemberChatModelTable.organizationId, organizationId), eq(MemberChatModelTable.memberId, memberId),
+      ))
+    }
+    return "saved"
+  })
 }
 
 export async function desktopChatDefaults(actor: PreferenceActor): Promise<Pick<DesktopConfig, "defaultModel" | "chatModelDefaults">> {

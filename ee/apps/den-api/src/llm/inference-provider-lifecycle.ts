@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
-import { GatewayApiKeyTable, GatewayKeyTable, GatewayCredentialSetTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderOauthStateTable, GatewayProviderTable, InferenceKeyTable, MemberTable, TeamMemberTable, TeamTable } from "@openwork-ee/den-db/schema"
+import { GatewayApiKeyTable, GatewayKeyTable, GatewayCredentialSetTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderOauthStateTable, GatewayProviderTable, InferenceKeyTable, MemberChatModelTable, MemberTable, TeamMemberTable, TeamTable } from "@openwork-ee/den-db/schema"
 import { parseGatewayProviderSecret } from "@openwork/types/den/gateway"
 import { db } from "../db.js"
 import { isLiteLlmProviderId, isTrueFoundryProviderId } from "@openwork-ee/gateway-catalog"
@@ -13,8 +13,9 @@ type Provider = typeof GatewayProviderTable.$inferSelect
 type Credential = typeof GatewayProviderCredentialTable.$inferSelect
 type CredentialSet = typeof GatewayCredentialSetTable.$inferSelect
 
-export async function revokeInferenceCredentialsForMembers(tx: Tx, memberIds: MemberId[]) {
+export async function removeMemberInferenceData(tx: Tx, memberIds: MemberId[]) {
   if (!memberIds.length) return []
+  await tx.delete(MemberChatModelTable).where(inArray(MemberChatModelTable.memberId, memberIds))
   await tx.delete(GatewayProviderOauthStateTable).where(inArray(GatewayProviderOauthStateTable.org_membership_id, memberIds))
   const credentials = await tx.select().from(GatewayProviderCredentialTable)
     .where(inArray(GatewayProviderCredentialTable.org_membership_id, memberIds)).for("update")
@@ -24,7 +25,8 @@ export async function revokeInferenceCredentialsForMembers(tx: Tx, memberIds: Me
     .where(and(inArray(GatewayKeyTable.org_membership_id, memberIds), eq(GatewayKeyTable.status, "active")))
   await tx.update(GatewayApiKeyTable).set({ status: "revoked", revoked_at: new Date(), updated_at: new Date() })
     .where(and(inArray(GatewayApiKeyTable.org_membership_id, memberIds), eq(GatewayApiKeyTable.status, "active")))
-  await tx.update(GatewayProviderCredentialTable).set({ status: "revoked", secret: "{}", expires_at: null, scopes: null, refreshing_until: null, last_error: null, updated_at: new Date() })
+  await tx.update(GatewayProviderCredentialTable).set({ status: "revoked", secret: "{}", secretRevision: null, health_problem: null, health_observed_at: null,
+    expires_at: null, scopes: null, refreshing_until: null, last_error: null, updated_at: new Date() })
     .where(inArray(GatewayProviderCredentialTable.org_membership_id, memberIds))
   return credentials.filter((credential) => credential.status !== "revoked")
 }
@@ -57,7 +59,7 @@ export async function revokeMemberGatewayCredentials(input: { organizationId: Pr
     const [member] = await tx.select({ organizationId: MemberTable.organizationId }).from(MemberTable)
       .where(eq(MemberTable.id, input.memberId)).for("update")
     if (member && member.organizationId !== input.organizationId) return []
-    return revokeInferenceCredentialsForMembers(tx, [input.memberId])
+    return removeMemberInferenceData(tx, [input.memberId])
   })
   await revokeUpstreamCredentials(credentials)
 }

@@ -43,6 +43,7 @@ async function saveCatalog(storage, owner, catalog) {
         })),
       }
   if (JSON.stringify(snapshot).length < 110_000) await storage.put(catalogKey(owner), snapshot)
+  else await storage.delete(catalogKey(owner))
 }
 
 async function waitForModel(host, model) {
@@ -113,6 +114,10 @@ export class DurableChat {
       const [catalog, manifest] = await Promise.all([
         loadModelCatalog(this.env, resolved).catch(async cause => {
           catalogError = cause
+          if (!cause.retryable) {
+            await storage.delete(catalogKey(resolved))
+            return null
+          }
           // Snapshot IDs describe engine storage, not grants. Den still authorizes inference.
           const saved = await storage.get(catalogKey(resolved))
           return saved ? catalogSnapshot(saved) : null
@@ -206,11 +211,13 @@ export class DurableChat {
       try {
         catalog = await loadModelCatalog(this.env, cell.owner)
       } catch (cause) {
-        cell.catalogError = cause
+        // A later outage cannot restore access after Den has withdrawn it.
+        if (!cause.retryable) await this.ctx.storage.delete(catalogKey(cell.owner))
+        if (!cell.catalogError || cell.catalogError.retryable) cell.catalogError = cause
         return
       }
       if (hostModels(catalog) === hostModels(cell.catalog)) {
-        const changed = JSON.stringify(cell.catalog) !== JSON.stringify(catalog)
+        const changed = cell.catalogError || JSON.stringify(cell.catalog) !== JSON.stringify(catalog)
         Object.assign(cell, { catalog, catalogError: undefined })
         if (changed) await saveCatalog(this.ctx.storage, cell.owner, catalog)
         return
@@ -227,7 +234,7 @@ export class DurableChat {
           const engine = await this.#startHost(cell, catalog)
           Object.assign(cell, engine, { catalog, catalogError: undefined })
         } catch {
-          cell.catalogError = catalogUnavailable()
+          cell.catalogError ??= catalogUnavailable()
           Object.assign(cell, await this.#startHost(cell, cell.catalog))
           return
         }

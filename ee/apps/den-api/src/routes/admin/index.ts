@@ -1,7 +1,7 @@
 import { registerAdminMcpRegistrationRoutes } from "./mcp-registration.js"
 import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { expireUsageRequestsForMembers, removeMemberUsageAssignments } from "@openwork-ee/den-db/gateway-usage-limits"
-import { revokeUpstreamCredentials, revokeInferenceCredentialsForMembers } from "../../llm/inference-provider-lifecycle.js"
+import { revokeUpstreamCredentials, removeMemberInferenceData } from "../../llm/inference-provider-lifecycle.js"
 import type { SQL } from "@openwork-ee/den-db/drizzle"
 import {
   AuthAccountTable,
@@ -1795,7 +1795,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
             .set({ extensionMicroUsd: 0 })
             .where(and(inArray(GatewayUsageBucketTable.memberId, memberIds), gt(GatewayUsageBucketTable.resetAt, removedAt)))
         }
-        const credentials = await revokeInferenceCredentialsForMembers(tx, memberIds)
+        const credentials = await removeMemberInferenceData(tx, memberIds)
         const consentRows = await tx
           .select({ id: OAuthConsentTable.id })
           .from(OAuthConsentTable)

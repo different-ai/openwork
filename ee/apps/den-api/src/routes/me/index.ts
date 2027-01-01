@@ -596,7 +596,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
         200: jsonResponse("Saved personal chat model.", personalChatModelSchema),
         400: jsonResponse("Invalid or unavailable model.", invalidRequestSchema),
         401: jsonResponse("Sign in required.", unauthorizedSchema),
-        403: jsonResponse("Everyone's starting model is locked.", forbiddenSchema),
+        403: jsonResponse("Everyone's starting model is locked or this membership is no longer active.", forbiddenSchema),
         404: jsonResponse("Chat model defaults are off.", z.object({ error: z.string() })),
       },
     }),
@@ -610,6 +610,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
         organizationId: organization.id, memberId: currentMember.id, userId: currentMember.userId,
       }, model)
       if (status === "locked") return c.json({ error: "default_model_locked" }, 403)
+      if (status === "forbidden") return c.json({ error: "forbidden" }, 403)
       if (status === "unknown_model") return c.json({ error: "unknown_model" }, 400)
       return c.json({ model })
     },

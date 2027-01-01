@@ -45,7 +45,7 @@ import { cache } from "./cache.js"
 import { deleteMemberManagedOpencodeConfig } from "./managed-opencode-configs.js"
 import { deleteMemberListeners } from "./listeners/repository.js"
 import { revokeMembershipSessionCredentials } from "./credential-revocation.js"
-import { revokeUpstreamCredentials, revokeInferenceCredentialsForMembers } from "./llm/inference-provider-lifecycle.js"
+import { revokeUpstreamCredentials, removeMemberInferenceData } from "./llm/inference-provider-lifecycle.js"
 import { ensureMemberGatewayKey } from "./gateway-keys.js"
 import { db } from "./db.js"
 import { isDeploymentPrincipalEmail } from "./deployment-principal.js"
@@ -2169,7 +2169,7 @@ export async function removeOrganizationMember(input: {
   actorlessAuthorityUserId?: typeof AuthUserTable.$inferSelect["id"] | null
 }): Promise<MemberMutationResult> {
   let githubTokens: string[] = []
-  let gatewayCredentials: Awaited<ReturnType<typeof revokeInferenceCredentialsForMembers>> = []
+  let gatewayCredentials: Awaited<ReturnType<typeof removeMemberInferenceData>> = []
   const capture = currentAuditChangeCapture(input.organizationId)
   if (input.removedByOrgMemberId) {
     await resolvePermissionsForMember({ organizationId: input.organizationId, memberId: input.removedByOrgMemberId })
@@ -2257,7 +2257,7 @@ export async function removeOrganizationMember(input: {
       }
     }
 
-    gatewayCredentials = await revokeInferenceCredentialsForMembers(tx, [member.id])
+    gatewayCredentials = await removeMemberInferenceData(tx, [member.id])
     githubTokens = await deleteCloudCodingMemberData({ organizationId: input.organizationId, memberId: member.id }, tx)
     await tx
       .delete(ConnectedAccountTable)

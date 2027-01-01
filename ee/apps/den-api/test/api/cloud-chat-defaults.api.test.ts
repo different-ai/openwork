@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createGatewayModelAlias } from "@openwork-ee/gateway-catalog"
-import { createDenTypeId } from "@openwork-ee/utils/typeid"
+import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, list, startFakeHttpServer, summary, text, type Call } from "./harness.js"
 import { gatewayFixtureEnv, grantGatewayModels, stubPublicModelCatalog } from "./gateway-fixture.js"
 
@@ -93,4 +93,9 @@ test("Cloud resolves the member's defaults and validates explicit choices before
   ok(await admin("PUT", everyone, { model: inaccessible, locked: false }))
   assert.equal(field(await composer(), "modelId"), second)
   assert.equal(field(await composer(), "start", "source"), "personal")
+  const { readPersonalChatModel } = await import("../../src/default-model.js")
+  const preference = () => readPersonalChatModel(normalizeDenTypeId("organization", orgId), normalizeDenTypeId("member", member.memberId))
+  assert.equal((await preference())?.modelId, second)
+  assert.equal((await admin("DELETE", `/v1/members/${member.memberId}`)).status, 204)
+  assert.equal(await preference(), null)
 })

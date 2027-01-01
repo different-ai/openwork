@@ -40,8 +40,8 @@ export function GatewayKeyReplacement({ providerId, set, reload, disabled, named
       await runReauthableAction("save-inference-provider", async () => {
         await saveGatewayResource(providerId, set.id, replacementKeyRequest({ credential: { kind: "api_key", secret: key } }), createAuditOperationContext());
         change(false);
-        setSaved(true);
         await reload();
+        setSaved(true);
       });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not replace this key.");
@@ -69,7 +69,7 @@ export function GatewayKeyReplacement({ providerId, set, reload, disabled, named
             data-testid="gateway-provider-save-key" onClick={() => void replace()}>Save key only</DenButton>
         </div>
       </PublicPart> : null}
-      {error || saved ? <PublicPart path="dashboard.gateway.editor.credentials.result" value={{ saved }}>
+      {error || (saved && !set.problem) ? <PublicPart path="dashboard.gateway.editor.credentials.result" value={{ saved }}>
         <DenNotice presentation="inline" tone={error ? "error" : "success"} message={error ?? "Key saved. The next request will use it."} />
       </PublicPart> : null}
     </div>

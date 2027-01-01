@@ -165,6 +165,25 @@ test("cold catalog 409 keeps reads available and reports no models on creation",
   await assertDegraded(t, [409, { error: "no_models_available" }], 409, "no_models_available")
 })
 
+test("revoked access blocks the stored model even if the next catalog read times out", options, async t => {
+  let reply = [200, { modelId: model.id, start: { source: "personal" }, models: [model] }]
+  const { boot } = await fixture(t, () => reply)
+  const request = await boot()
+  assert.equal(ok(await request("/api/session", session)).data.model.id, model.id)
+  const path = `/api/session/${session.id}`
+  reply = [403, { error: "web_access_required" }]
+  assert.equal((await request("/api/model")).status, 409)
+  const refused = await request(`${path}/prompt`, { id: "msg_denied", text: "Keep working" })
+  assert.equal(refused.body.error, "no_models_available")
+  assert.equal(refused.body.retryable, false)
+  reply = [503, { error: "cloud_catalog_unavailable", retryable: true }]
+  const restarted = await boot()
+  assert.equal(ok(await restarted(path)).data.id, session.id)
+  const unavailable = await restarted(`${path}/prompt`, { id: "msg_offline", text: "Keep working" })
+  assert.equal(unavailable.body.error, "cloud_catalog_unavailable")
+  assert.equal(unavailable.status, 503)
+})
+
 test("catalog lists the valid model and drops the entry with an empty name", options, async t => {
   const { boot } = await fixture(t, () => [200, { modelId: model.id, models: [model, { ...secondModel, name: "" }] }])
   assert.deepEqual(await modelIds(await boot()), [model.id])

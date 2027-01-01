@@ -166,12 +166,14 @@ export async function loadModelCatalog(env, owner, signal) {
       redirect: "manual", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000),
     })
     status = response.status
-    if (status === 200 || status === 409) payload = await response.json()
+    if (status === 200 || status === 409 || status === 503) payload = await response.json()
     else await response.body?.cancel()
   } catch {
     throw catalogUnavailable()
   }
-  if (status === 409 && payload?.error === "no_models_available") throw noModels()
+  if ([400, 401, 403, 404].includes(status) ||
+      (status === 409 && payload?.error === "no_models_available") ||
+      (status === 503 && payload?.error === "cloud_model_not_configured" && payload.retryable === false)) throw noModels()
   if (status !== 200) throw catalogUnavailable()
   return checkedCatalog(payload)
 }

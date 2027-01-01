@@ -56,6 +56,7 @@ export const CONFIG_BLOB_EXCLUDED_TABLES: Record<string, ConfigExclusion> = {
   inference_usage_ledger_entries: { reason: "runtime" },
   inference_usage_ledger_bucket_charges: { reason: "runtime" },
   llm_provider_member_credential: { reason: "personal", note: "per-member BYOK credentials" },
+  member_chat_model: { reason: "personal", note: "the member's starting model for new chats" },
   free_auto_limit_events: { reason: "runtime" },
   free_auto_purchases: { reason: "billing" },
   models_analytics_event: { reason: "runtime" },
