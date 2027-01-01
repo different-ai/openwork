@@ -2,6 +2,12 @@
 
 This alpha example runs inside the installed React host. It uses the public `openwork:workspace` hooks for shared notes, presence, permissions and a meeting assistant. There is no extension server or service credential to set up.
 
+## Member links
+
+Open a meeting and choose **Copy link** for the meeting, a note or an action. The link opens the latest accessible version for a signed-in teammate. It does not invite them. If the owner removes access, reopening the same URL hides the protected content. The page falls back to local navigation on older hosts.
+
+The shared controls are `PageProps.items` and `MemberLink` from `@openwork/ui/modules`. Build targets with `space.reference(row)`. Use `space.recordPath(id)` to locate an accessible record, including nested data.
+
 ## Build offline
 
 Run these commands from the checkout root after installing dependencies.

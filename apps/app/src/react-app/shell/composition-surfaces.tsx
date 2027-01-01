@@ -78,10 +78,11 @@ function ReviewedItems({ ui }: { ui: SourceUI }) {
   </>;
 }
 
-export function useCompositionPage(pathname: string, workspace: string | null | undefined) {
+export function useCompositionPage(requested: string, workspace: string | null | undefined) {
   const ui = useSourceUI();
   const navigate = useNavigate();
   const location = useLocation();
+  const pathname = workspace ? organizationModuleRoute(location, workspace) ?? requested : requested;
   const organizationPage = !workspace && ui?.resolved.report.state.workspaceId === "" ? organizationModuleRoute(location) : undefined;
   if (!organizationPage && !/^\/workspace\/[^/]+\/modules(?:\/|$)/.test(pathname)) return null;
   const row = ui?.resolved.pages.find(item => item.node.visible && item.node.props.path === (organizationPage ?? pathname));
@@ -90,6 +91,15 @@ export function useCompositionPage(pathname: string, workspace: string | null | 
     content: <div className="flex flex-col items-start gap-3 p-6">
       <p role="status">This page is unavailable in the current app and workspace.</p>
       <Button variant="outline" onClick={() => navigate(workspace ? workspaceSessionRoute(workspace) : "/session")}>Back to chat</Button>
+    </div>,
+  };
+  if (ui.invalidItemLink) return {
+    title: row.item.label,
+    content: <div className="flex flex-col items-start gap-3 p-6">
+      <p role="status">This link is unavailable. Check your organization and access.</p>
+      <PublicPart path="app.workspace.memberLink.back" value={{ label: "Open list" }}>
+        {({ label }) => <Button variant="outline" onClick={() => navigate(row.node.props.path)}>{label}</Button>}
+      </PublicPart>
     </div>,
   };
   const Page = row.item.render;

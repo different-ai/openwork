@@ -14,7 +14,13 @@ export type Services = {
   call(operation: string, input?: unknown, signal?: AbortSignal, requestId?: string): Promise<unknown>
 }
 export type ExtensionHold = Readonly<{ signal: AbortSignal; release(): void }>
+export type WorkspaceItem = { workspaceId: string; recordId?: string }
 export type PageProps = Services & ViewState & {
+  items?: {
+    readonly target: WorkspaceItem | null
+    open(target: WorkspaceItem | null): void
+    url(target: WorkspaceItem): Promise<string>
+  }
   hold?: () => ExtensionHold
   sessions?: {
     readonly storageKey: string

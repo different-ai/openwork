@@ -9,6 +9,8 @@ export const style = `
 .ow-meet .single { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .ow-meet a { text-decoration:underline; text-underline-offset:3px; }
 .ow-meet .split { justify-content:space-between }
+.ow-meet .columns > [role=alert] { grid-column:1/-1; }
+.ow-meet [aria-current=true] { outline:2px solid var(--ring); outline-offset:5px; border-radius:9px; }
 .ow-meet.stack, .ow-meet .stack { display:grid; gap:14px; align-content:start; }
 .ow-meet .pad { padding-block:18px; border-top:1px solid var(--border); }
 .ow-meet .quiet { font-size:12px; color:var(--muted-foreground); }

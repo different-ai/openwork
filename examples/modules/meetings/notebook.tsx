@@ -1,11 +1,15 @@
 import { useState } from "react"
 import { NoteBody } from "./note-body"
-import { useLayoutProtection, type PageProps } from "@openwork/ui/modules"
+import { MemberLink, useLayoutProtection, type PageProps } from "@openwork/ui/modules"
 import {
   useAgent, useCollection, type Collection, type Fields, type RecordRef, type Row, type SharedAgent, type Workspace,
 } from "openwork:workspace"
 
-export type Props = { space: Workspace; Button: PageProps["Button"] }
+export type Props = { space: Workspace } & Pick<PageProps, "Button" | "items">
+function focusItem(element: HTMLElement | null) {
+  element?.focus({ preventScroll: true })
+  element?.scrollIntoView({ block: "center" })
+}
 type Note = { text: string }
 type Task = { text: string; assignedTo: string | null; done?: boolean }
 const note = (value: Fields): value is Note => typeof value.text === "string"
@@ -41,7 +45,11 @@ export function Notebook(props: Props) {
   const agent = useAgent(props.space)
   const [selected, select] = useState<readonly RecordRef[] | null>(null)
   const page = { ...props, notes, agent, selected, select }
+  const record = props.items?.target?.recordId
+  const path = record && props.space.recordPath(record)
+  const missing = record && (!path || path.length !== 3 || !["notes", "tasks"].includes(path[1]))
   return <div className="columns">
+    {missing && props.space.status === "ready" && <p role="alert">This item is unavailable. Check your access or ask for a new link.</p>}
     <Notes {...page} />
     <aside className="stack">
       <Actions {...props} />
@@ -50,7 +58,7 @@ export function Notebook(props: Props) {
   </div>
 }
 
-function Notes({ space, Button, notes, agent, selected, select }: NotebookProps) {
+function Notes({ space, Button, items, notes, agent, selected, select }: NotebookProps) {
   const [draft, setDraft] = useState("")
   const [editing, edit] = useState<Row<Note> | null>(null)
   const { busy, run, issue } = useAction()
@@ -89,10 +97,14 @@ function Notes({ space, Button, notes, agent, selected, select }: NotebookProps)
     {notes.rows.map(item => {
       const included = selected?.some(ref => ref.id === item.id)
       const ask = selected ? "Include note" : "Ask about this note"
-      return <article className="stack pad" key={item.id}>
+      const linked = items?.target?.recordId === item.id
+      return <article className="stack pad" key={item.id} aria-current={linked || undefined}
+        tabIndex={linked ? -1 : undefined} ref={linked ? focusItem : undefined}>
         <div className="line split">
           <span className="quiet">{name(space, item.by)}</span>
           <div className="line">
+            {linked && <span className="tag">Linked note</span>}
+            {items && <MemberLink items={items} Button={Button} label="Copy note link" target={() => space.reference(item)} />}
             {space.canAsk && typeof agent.prepare === "function" && (included
               ? <span className="tag">Selected</span>
               : <Button label={ask} disabled={!!agent.pending} onClick={() =>
@@ -109,7 +121,7 @@ function Notes({ space, Button, notes, agent, selected, select }: NotebookProps)
   </section>
 }
 
-export function Actions({ space, Button }: Props) {
+export function Actions({ space, Button, items }: Props) {
   const tasks = useCollection(space, "tasks", task)
   const [mine, filter] = useState(false)
   const { busy, run, issue } = useAction()
@@ -122,11 +134,15 @@ export function Actions({ space, Button }: Props) {
     {issue}
     {tasks.rejected > 0 && <p role="alert">This version can’t display {tasks.rejected} action items.</p>}
     {!rows.length && <p className="quiet">{mine ? "No actions assigned to you." : "Actions from the meeting assistant appear here."}</p>}
-    {rows.map(item => <div className="line split" key={item.id}>
+    {rows.map(item => <div className="line split" key={item.id}
+      aria-current={items?.target?.recordId === item.id || undefined}
+      tabIndex={items?.target?.recordId === item.id ? -1 : undefined}
+      ref={items?.target?.recordId === item.id ? focusItem : undefined}>
       <div style={{ flex: "1 1 160px" }}>
         <p style={{ textDecoration: item.data.done ? "line-through" : "none" }}>{item.data.text}</p>
         <span className="quiet">{item.data.assignedTo ? name(space, item.data.assignedTo) : "Unassigned"}</span>
       </div>
+      {items && <MemberLink items={items} Button={Button} label="Copy action link" target={() => space.reference(item)} />}
       {space.can(item.path, "update") && <Button label={item.data.done ? "Reopen" : "Done"} disabled={busy}
         onClick={() => void run(() => tasks.update(item, { ...item.data, done: !item.data.done }))}>
         {item.data.done ? "Reopen" : "Done"}

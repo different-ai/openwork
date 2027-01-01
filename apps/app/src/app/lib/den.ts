@@ -1026,7 +1026,7 @@ function readRuntimeConfigDenApiUrl(payload: unknown): string | null {
   return normalizeDenBaseUrl(denApiUrl);
 }
 
-async function fetchRuntimeConfigDenApiUrl(baseUrl: string): Promise<string | null> {
+async function fetchDenRuntimeConfig(baseUrl: string): Promise<unknown> {
   const url = denRuntimeConfigUrl(baseUrl);
   if (!url) return null;
 
@@ -1043,10 +1043,22 @@ async function fetchRuntimeConfigDenApiUrl(baseUrl: string): Promise<string | nu
       2_000,
     );
     if (!response.ok) return null;
-    return readRuntimeConfigDenApiUrl(await response.json());
+    return await response.json();
   } catch {
     return null;
   }
+}
+
+async function fetchRuntimeConfigDenApiUrl(baseUrl: string): Promise<string | null> {
+  return readRuntimeConfigDenApiUrl(await fetchDenRuntimeConfig(baseUrl));
+}
+
+export async function openworkWebOrigin(): Promise<string> {
+  if (!isDesktopRuntime()) return window.location.origin;
+  const config = await fetchDenRuntimeConfig(readDenSettings().baseUrl);
+  const address = isRecord(config) && typeof config.openworkWebUrl === "string" ? normalizeDenBaseUrl(config.openworkWebUrl) : null;
+  if (!address) throw new Error("Open this extension on the web to copy a link.");
+  return new URL(address).origin;
 }
 
 async function resolveDenBootstrapConfigWithRuntimeApi(
