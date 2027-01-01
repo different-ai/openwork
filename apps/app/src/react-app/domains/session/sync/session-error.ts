@@ -4,7 +4,7 @@ import { gatewayModelCredentialSetId } from "@/app/lib/gateway-usable-model";
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX, type GatewayModelAuthorization } from "@/app/types";
 import type { DispatchAction } from "@/components/chat/message-list-provider";
 import type { UIMessage } from "ai";
-import { autoAccessWallFromError, autoAccessWallSchema, autoWallCopy, canRetryAutoAccessWall, providerKeyErrorCode, type AutoAccessWall } from "@/app/lib/inference-access";
+import { autoAccessWallFromError, autoAccessWallSchema, autoWallCopy, canRetryAutoAccessWall, providerFailureEvidence, providerKeyErrorCode, type AutoAccessWall } from "@/app/lib/inference-access";
 import { parseGatewayUsageError, gatewayUsageErrorEvidenceSchema, type GatewayUsageErrorEvidence } from "../../cloud/gateway-usage-state";
 import { openWorkModelsLimitSchema, parseOpenWorkModelsLimitError, type OpenWorkModelsLimit } from "../../cloud/usage-limit-state";
 
@@ -13,7 +13,7 @@ import { GATEWAY_USAGE_LIMIT_ERROR_CODE, GATEWAY_USAGE_LIMIT_MESSAGE } from "@op
 import { safeStringify } from "../../../../app/utils";
 import { normalizeErrorText } from "../../../../lib/error-text";
 
-export type OpencodeSessionErrorKind = "aborted" | "provider-timeout" | "provider-incomplete" | "provider-unavailable" | "provider-access-denied" | "provider-credentials" | "rate-limited" | "gateway-usage-limit" | "provider-payment-required" | "provider-budget-exceeded" | "conversation-too-long" | "output-invalid" | "output-limit" | "attachment-unsupported" | "network-unavailable" | "provider-unreachable" | "provider-connection-dropped" | "model-unavailable" | "workspace-unavailable" | "free-model-limit" | "disk-full" | "database-error" | "gateway-auth-required" | "sandbox-trial-ended" | "gateway-provider-authentication-failed" | "gateway-provider-permission-denied" | "gateway-selection-required" | "session-group-assignment" | "config-invalid" | "generic";
+export type OpencodeSessionErrorKind = "aborted" | "provider-timeout" | "provider-incomplete" | "provider-unavailable" | "provider-access-denied" | "provider-credentials" | "rate-limited" | "gateway-usage-limit" | "provider-request-rejected" | "provider-request-too-large" | "provider-payment-required" | "provider-budget-exceeded" | "conversation-too-long" | "output-invalid" | "output-limit" | "attachment-unsupported" | "network-unavailable" | "provider-unreachable" | "provider-connection-dropped" | "model-unavailable" | "workspace-unavailable" | "free-model-limit" | "disk-full" | "database-error" | "gateway-auth-required" | "sandbox-trial-ended" | "gateway-provider-authentication-failed" | "gateway-provider-permission-denied" | "gateway-selection-required" | "session-group-assignment" | "config-invalid" | "generic";
 
 export function sessionErrorAnalyticsProperties(
   kind: OpencodeSessionErrorKind,
@@ -28,6 +28,7 @@ export function sessionErrorAnalyticsProperties(
 
 const reasonsByKind = {
   aborted: "interrupted", "provider-timeout": "provider_timeout", "provider-incomplete": "provider_incomplete",
+  "provider-request-rejected": "request_rejected", "provider-request-too-large": "request_rejected",
   "provider-payment-required": "provider_payment_required",
   "provider-unavailable": "provider_unavailable", "provider-access-denied": "provider_access_denied",
   "provider-credentials": "provider_credentials", "rate-limited": "rate_limited", "gateway-usage-limit": "gateway_usage_limit", "provider-budget-exceeded": "provider_budget_exceeded",
@@ -42,7 +43,7 @@ const reasonsByKind = {
 } as const satisfies Record<OpencodeSessionErrorKind, string>;
 
 type ManagedReason = typeof reasonsByKind[OpencodeSessionErrorKind] | "allowance_exhausted" | "auto_access_wall" | "gateway_failure" | "request_rejected"
-  | "provider_not_found" | "provider_resource_gone" | "model_retired";
+  | "provider_not_found" | "provider_resource_gone" | "model_retired" | "provider_response_error";
 type ReasonSource = "openwork_limit" | "access_wall" | "error_code" | "error_kind" | "provider_error_type" | "http_status" | "http_status_and_message" | "none";
 type Responsible = "openwork" | "provider" | "user_account" | "user_action" | "unknown";
 
@@ -102,7 +103,7 @@ const genericStatusReasons: Partial<Record<number, { reason: ManagedReason; mode
   408: { reason: "provider_timeout" }, 504: { reason: "provider_timeout" },
   502: { reason: "provider_unavailable" }, 503: { reason: "provider_unavailable" },
 };
-const MESSAGE_NAMES_MISSING_MODEL = /\bmodels?\b[^\n]{0,120}\b(not found|not exist|does not exist|unknown|unsupported|not supported|unavailable|deprecated|retired|decommissioned|no longer)\b|\b(unknown|invalid|unsupported|deprecated|retired) model\b|\bmodel_not_found\b/i;
+const MESSAGE_NAMES_MISSING_MODEL = /(?<!\/)\bmodels?\b[^\n]{0,120}\b(not found|not exist|does not exist|unknown|unsupported|not supported|unavailable|deprecated|retired|decommissioned|no longer)\b|\b(unknown|invalid|unsupported|deprecated|retired) model\b|\bmodel_not_found\b/i;
 
 const SAFE_PROVIDER_ERROR_TYPES = new Set([
   "invalid_request_error", "authentication_error", "permission_error", "permission_denied", "not_found_error", "not_found",
@@ -135,24 +136,47 @@ function knownCode(value: unknown, fromProviderBody = false): NormalizedCode | n
   return isNormalizedCode(code) ? code : null;
 }
 
-function transportCauseCode(error: unknown): NormalizedCode | null {
-  for (const wrapper of [error, recordValue(error, "data")]) {
-    let cause = recordValue(wrapper, "cause");
-    for (let depth = 0; cause && depth < 4; depth++, cause = recordValue(cause, "cause")) {
-      for (const record of [cause, recordValue(cause, "data")]) {
-        const code = knownCode(recordValue(record, "code")) ?? knownCode(recordValue(record, "errorCode"));
-        if (code === "econnreset" || code === "etimedout" || code === "enotfound") return code;
-      }
-    }
-  }
-  return null;
-}
+const transportKinds = {
+  refused: "provider-unreachable", dns: "provider-unreachable", tls: "provider-unreachable",
+  timeout: "provider-timeout", headers_timeout: "provider-timeout", connect_timeout: "provider-timeout",
+  reset: "provider-connection-dropped", body_timeout: "provider-incomplete",
+} as const satisfies Record<NonNullable<ReturnType<typeof providerFailureEvidence>["transportFailure"]>, OpencodeSessionErrorKind>;
 
 function errorBody(value: string | null): unknown {
   if (!value || value.length > 16_384) return null;
   const start = value.indexOf("{");
   if (start < 0) return null;
   try { return JSON.parse(value.slice(start)); } catch { return null; }
+}
+
+function requestIssue(body: unknown) {
+  const nested = recordValue(body, "error");
+  const param = recordValue(nested, "param") ?? recordValue(body, "param");
+  const message = typeof nested === "string" ? nested : recordValue(nested, "message") ?? recordValue(body, "message");
+  if (typeof message === "string" && /\bdoes not support tools[.!]?$/i.test(message.trim())) return "tools";
+  if (typeof param !== "string") return null;
+  switch (param.split(/[.\[]/, 1)[0]) {
+    case "tool_choice":
+    case "parallel_tool_calls":
+    case "tools": return "tools";
+    case "max_completion_tokens":
+    case "max_output_tokens":
+    case "max_tokens": return "output_limit";
+    case "response_format": return "response_format";
+    case "temperature":
+    case "top_p": return "sampling";
+    default: return null;
+  }
+}
+
+function requestAdvice(body: unknown): string {
+  switch (requestIssue(body)) {
+    case "tools": return "The provider rejected the tool settings for this chat. Choose a model that supports tools.";
+    case "output_limit": return "The provider rejected the reply length setting. Choose a model with a larger output limit.";
+    case "response_format": return "The provider rejected the requested response format. Choose a model that supports it.";
+    case "sampling": return "The provider rejected the sampling settings. Check the model configuration or choose another model.";
+    default: return "Edit your message or choose a model that supports the tools and files in this chat.";
+  }
 }
 
 function runErrorResponsible(reason: ManagedReason, code: NormalizedCode | null, routeProvider: string | null | undefined): Responsible {
@@ -193,31 +217,41 @@ export function taskRunErrorAnalytics(error: unknown, presentation: OpencodeSess
     : presentation.kind === "gateway-usage-limit" ? GATEWAY_USAGE_LIMIT_ERROR_CODE
     : presentation.kind === "gateway-auth-required" ? GATEWAY_AUTH_REQUIRED_ERROR_CODE
     : presentation.kind === "gateway-selection-required" ? "gateway_selection_required"
-    : knownCode(wall?.code) ?? knownCode(recordValue(nested, "code"), true) ?? knownCode(recordValue(body, "code"), true) ?? knownCode(fields.code)
-      ?? (presentation.kind === "generic" || presentation.kind === "network-unavailable" ? transportCauseCode(error) : null);
+    : knownCode(wall?.code) ?? knownCode(recordValue(nested, "code"), true) ?? knownCode(recordValue(body, "code"), true) ?? knownCode(fields.code);
   const provider_error_type = providerErrorType([nested, body]);
   const typeReason = provider_error_type && hasProviderTypeReason(provider_error_type)
     ? providerTypeReasons[provider_error_type] : null;
-  const status = fields.status ?? Number(/\bHTTP (\d{3})\b/i.exec(fields.message ?? "")?.[1]);
-  const byStatus = presentation.kind === "generic" ? genericStatusReasons[status] : undefined;
+  const status = fields.status ?? Number(/\bHTTP ([1-5]\d{2})\b/i.exec(fields.message ?? "")?.[1]);
+  const transport = (!Number.isFinite(status) || status === 200) && fields.transportFailure && !typeReason
+    && (presentation.kind === transportKinds[fields.transportFailure] || presentation.kind === "network-unavailable")
+    ? fields.transportFailure : null;
+  const byStatus = presentation.kind === "generic" || presentation.kind === "model-unavailable" ? genericStatusReasons[status] : undefined;
   const namesModel = Boolean(byStatus?.model) && MESSAGE_NAMES_MISSING_MODEL.test([fields.message, fields.responseBody].filter(Boolean).join("\n"));
   const [reason, reason_source]: [ManagedReason, ReasonSource] = hasModelsLimit || wall?.state === "limit" ? ["allowance_exhausted", "openwork_limit"]
     : wall && !(error_code && Object.hasOwn(upstreamCodes, error_code)) ? ["auto_access_wall", "access_wall"]
     : status === 413 && (!error_code || error_code === "rate_limit_exceeded") ? ["request_rejected", "http_status"]
     : status === 429 && presentation.kind === "rate-limited" && dailyQuota(body) && (!error_code || error_code === "rate_limit_exceeded") ? ["allowance_exhausted", "http_status_and_message"]
     : error_code ? [normalizedCodes[error_code], "error_code"]
-    : presentation.kind === "provider-payment-required" ? [reasonsByKind[presentation.kind], "http_status"]
+    : transport ? [reasonsByKind[transportKinds[transport]], "error_code"]
+    : status === 200 && provider_error_type === "invalid_request_error" && presentation.kind === "provider-request-rejected" ? ["request_rejected", "provider_error_type"]
+    : status === 200 && provider_error_type === "api_error" && presentation.kind === "generic" ? ["provider_response_error", "provider_error_type"]
+    : presentation.kind === "provider-request-rejected" && typeReason ? [typeReason, "provider_error_type"]
+    : presentation.kind === "provider-request-rejected" || presentation.kind === "provider-payment-required" ? [reasonsByKind[presentation.kind], "http_status"]
     : status === 504 && presentation.kind === "provider-unavailable" ? ["provider_timeout", "http_status"]
+    : byStatus && namesModel && byStatus.model ? [byStatus.model, "http_status_and_message"]
     : presentation.kind !== "generic" ? [reasonsByKind[presentation.kind], "error_kind"]
     : typeReason ? [typeReason, "provider_error_type"]
-    : byStatus && namesModel && byStatus.model ? [byStatus.model, "http_status_and_message"]
     : byStatus ? [byStatus.reason, "http_status"]
     : ["unknown", "none"];
   const responsible = hasModelsLimit || (wall && reason === "allowance_exhausted") ? "openwork"
     : runErrorResponsible(reason, error_code, routeModel?.providerId ?? model?.providerId);
   const requestId = fields.requestId ?? safeRequestId(recordValue(nested, "request_id"));
   return {
-    ...sessionErrorAnalyticsProperties(presentation.kind, model), reason, reason_source, responsible, error_code, provider_error_type,
+    ...sessionErrorAnalyticsProperties(presentation.kind, model), reason, reason_source, responsible, provider_error_type,
+    error_code: error_code ?? (transport ? fields.transportCode : null),
+    transport_failure: transport,
+    http_status_source: fields.status === null && Number.isFinite(status) ? "message" : fields.statusSource,
+    request_issue: reason !== "request_rejected" ? null : status === 413 ? "request_size" : status === 405 ? "endpoint" : requestIssue(body),
     http_status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : null,
     gateway_request_id: requestId && /^[0-9a-f]{32}$/i.test(requestId) ? requestId : null,
   };
@@ -293,6 +327,7 @@ function sessionErrorKind(
   if (searchable.includes("gateway_selection_required")) return "gateway-selection-required";
   if (searchable.includes("openwork:desktop") && /\bECONNREFUSED\b/.test(searchable)
     && /127\.0\.0\.1|localhost|\[::1\]/.test(searchable)) return "workspace-unavailable";
+  if (name === "APIError" && status === 413) return "provider-request-too-large";
   if (name === "APIError" && status === 402) return "provider-payment-required";
   if (name === "APIError" && status === 403) return "provider-access-denied";
   if (/\b(?:ENOSPC|EDQUOT|SQLITE_FULL)\b|no space left on device|database or disk is full|disk quota exceeded/i.test(searchable)) {
@@ -303,7 +338,11 @@ function sessionErrorKind(
   }
   if (name === "MessageAbortedError") return "aborted";
   if (name === "TimeoutError" || code === "ETIMEDOUT" || /aborted due to timeout/i.test(searchable)) return "provider-timeout";
+  if (name === "APIError" && (status === 404 || status === 410)
+    && MESSAGE_NAMES_MISSING_MODEL.test([message, responseBody, code].filter(Boolean).join("\n"))) return "model-unavailable";
   if (name === "APIError" && status === 200) {
+    const body = errorBody(responseBody) ?? errorBody(message);
+    if (providerErrorType([recordValue(body, "error"), body]) === "invalid_request_error") return "provider-request-rejected";
     if (/^No (?:output|content) generated\b/i.test(message ?? "")) return "provider-incomplete";
     if (/^(?:JSON parsing failed|Invalid JSON response|Failed to parse JSON)\b/i.test(message ?? "")) return "output-invalid";
   }
@@ -316,6 +355,7 @@ function sessionErrorKind(
   if (/^Model unavailable:/i.test(message ?? "")) return "model-unavailable";
   const httpStatus = Number(/Provider request failed with HTTP (\d{3})\b/i.exec(message ?? "")?.[1] ?? NaN);
   if (Number.isFinite(httpStatus)) {
+    if (status === null && httpStatus === 413) return "provider-request-too-large";
     if (httpStatus === 429) return "rate-limited";
     if (httpStatus === 401) return "provider-credentials";
     if (httpStatus === 402) return "provider-payment-required";
@@ -347,6 +387,13 @@ function sessionErrorKind(
   if (responseBody?.includes("FreeUsageLimitError") || message?.includes("FreeUsageLimitError")) {
     return "free-model-limit";
   }
+  if ((name === "APIError" && (status === 400 || status === 405 || status === 422))
+    || (status === null && (httpStatus === 400 || httpStatus === 405 || httpStatus === 422))) {
+    const body = errorBody(responseBody) ?? errorBody(message);
+    const providerCode = recordValue(recordValue(body, "error"), "code") ?? recordValue(body, "code") ?? code;
+    if (providerCode === "context_length_exceeded") return "provider-request-too-large";
+    return "provider-request-rejected";
+  }
   if (name === "APIError" && (status === 429 || /^(?:too many requests|rate limit(?:ed| exceeded)?)[.!]?$/i.test(message ?? ""))) return "rate-limited";
   if (name === "APIError" && ((status !== null && status >= 500 && status < 600)
     || /^(?:internal server error|bad gateway|service unavailable|provider is overloaded)[.!]?$/i.test(message ?? ""))) return "provider-unavailable";
@@ -366,6 +413,8 @@ function errorTitle(kind: OpencodeSessionErrorKind, fallback: string) {
   if (kind === "workspace-unavailable") return "Can’t reach this workspace";
   if (kind === "provider-credentials") return "Check your model connection";
   if (kind === "rate-limited") return "This model is receiving too many requests";
+  if (kind === "provider-request-rejected") return "The provider rejected this request";
+  if (kind === "provider-request-too-large") return "This request is too large for the model";
   if (kind === "provider-payment-required") return "Your model provider requires payment";
   if (kind === "provider-budget-exceeded") return "Your model provider’s spending budget has been reached";
   if (kind === "gateway-usage-limit") return "You’ve reached your AI Gateway usage limit";
@@ -407,6 +456,7 @@ function errorDescription(kind: OpencodeSessionErrorKind, gatewayAuth: GatewayAu
   if (kind === "workspace-unavailable") return "Check the connection, then try again.";
   if (kind === "provider-credentials") return "Update your connection in model settings.";
   if (kind === "rate-limited") return "Wait a moment, then try again or choose another model.";
+  if (kind === "provider-request-too-large") return "The limit can include chat history, tools and files. Start a shorter chat, remove large files or choose another model.";
   if (kind === "provider-payment-required") return "Check your credits or billing with this provider, or choose a model from another provider.";
   if (kind === "provider-budget-exceeded") return "Check your usage or choose a model from another provider. Contact your admin if you need more budget.";
   if (kind === "gateway-usage-limit") return "Wait for your limit to reset, or ask your admin for more.";
@@ -512,7 +562,8 @@ export function sessionErrorRemediationFirst(kind: OpencodeSessionErrorKind): bo
 }
 
 function allowsRecoveryPrompt(kind: OpencodeSessionErrorKind, wall?: AutoAccessWall): boolean {
-  return kind !== "session-group-assignment" && kind !== "provider-budget-exceeded" && (!wall || canRetryAutoAccessWall(wall));
+  return kind !== "provider-request-rejected" && kind !== "provider-request-too-large"
+    && kind !== "session-group-assignment" && kind !== "provider-budget-exceeded" && (!wall || canRetryAutoAccessWall(wall));
 }
 
 export function latestSessionErrorMessage(messages: readonly UIMessage[]): UIMessage | undefined {
@@ -546,6 +597,8 @@ export function sessionErrorAction({ kind, gatewayAuthorization }: OpencodeSessi
     case "model-unavailable":
     case "rate-limited":
     case "gateway-usage-limit":
+    case "provider-request-rejected":
+    case "provider-request-too-large":
     case "provider-payment-required":
     case "provider-budget-exceeded":
     case "gateway-provider-authentication-failed":
@@ -615,11 +668,12 @@ function hasProviderBudgetMarker(error: unknown, responseBody: string | null, pr
 }
 
 function sessionErrorFields(error: unknown, fallback: string) {
+  const evidence = providerFailureEvidence(error);
   if (typeof error === "string") {
     return {
       name: null,
       message: error.trim() || fallback,
-      status: null,
+      ...evidence,
       provider: null,
       code: null,
       retries: null,
@@ -631,7 +685,7 @@ function sessionErrorFields(error: unknown, fallback: string) {
     return {
       name: null,
       message: fallback,
-      status: null,
+      ...evidence,
       provider: null,
       code: null,
       retries: null,
@@ -647,7 +701,7 @@ function sessionErrorFields(error: unknown, fallback: string) {
   return {
     name: firstStringValue(records, ["name", "type"]),
     message: firstStringValue(records, ["message", "detail", "reason", "error"]),
-    status: firstNumberValue(records, ["statusCode", "status"]),
+    ...evidence,
     provider: firstStringValue(records, ["providerID", "providerId", "provider"]),
     code: firstStringValue(records, ["code", "errorCode"])
       ?? providerKeyErrorCode(recordValue(recordValue(data, "metadata"), "providerKeyErrorCode")),
@@ -732,7 +786,15 @@ export function presentOpencodeSessionError(
   const credentialCopy = classified === "provider-credentials" || classified === "provider-access-denied"
     || (classified === "generic" && !openworkModelsLimit && (fields.status === null || fields.status === 401 || fields.status === 403))
     ? providerCredentialCopy(fields) : null;
-  const kind = credentialCopy ? "provider-credentials" : classified;
+  const embeddedError = classified === "generic" && !openworkModelsLimit && fields.status === 200
+    ? errorBody(fields.responseBody) ?? errorBody(fields.message) : null;
+  const embeddedType = providerErrorType([recordValue(embeddedError, "error"), embeddedError]);
+  const transport = (classified === "generic" || classified === "network-unavailable") && !openworkModelsLimit
+    && (fields.status === null || (fields.status === 200 && !embeddedType)) ? fields.transportFailure : null;
+  const kind = credentialCopy ? "provider-credentials" : transport ? transportKinds[transport] : classified;
+  const endpointRejected = kind === "provider-request-rejected" && (fields.status === 405
+    || (fields.status === null && /Provider request failed with HTTP 405\b/i.test(fields.message ?? "")));
+  const providerFailed = embeddedType === "api_error";
   const tooLarge = kind === "generic" && fields.status === 413;
   const dailyLimit = kind === "rate-limited" && dailyQuota(errorBody(fields.responseBody) ?? errorBody(fields.message));
   const fallbackTitle = normalizeSessionError(fields.message ?? defaultErrorMessage(fields.name, fallback));
@@ -743,8 +805,12 @@ export function presentOpencodeSessionError(
     : undefined;
   return {
     kind,
-    title: tooLarge ? "This request is too large for the model" : dailyLimit ? "This model’s daily limit has been reached" : openworkModelsLimit ? "Your workspace used its OpenWork Models allowance" : unexpected ? UNEXPECTED_STOP_TITLE : credentialCopy?.title ?? errorTitle(kind, fallbackTitle),
+    title: providerFailed ? "The model service reported an error" : tooLarge ? "This request is too large for the model" : dailyLimit ? "This model’s daily limit has been reached" : openworkModelsLimit ? "Your workspace used its OpenWork Models allowance" : unexpected ? UNEXPECTED_STOP_TITLE : credentialCopy?.title ?? errorTitle(kind, fallbackTitle),
     description: gatewayProviderAuth?.message ?? gatewayAuth?.message ?? (authorization ? "Select Connect to sign in, then retry." : credentialCopy?.description)
+      ?? (providerFailed ? "Check which steps finished before trying again." : null)
+      ?? (endpointRejected ? "This endpoint doesn’t support the request method. Check your provider’s API address or choose another model." : null)
+      ?? (kind === "provider-unreachable" && transport === "tls" ? "The provider’s certificate couldn’t be verified. Check the server address and certificate." : null)
+      ?? (kind === "provider-request-rejected" ? requestAdvice(errorBody(fields.responseBody) ?? errorBody(fields.message)) : null)
       ?? (tooLarge ? "Try a shorter message, remove large attachments or choose another model." : null)
       ?? (dailyLimit ? "Choose another model or wait for the daily limit to reset." : null)
       ?? (gatewayUsageLimit?.providerLimit ? "Your limit for this provider is used up. Choose a model from another provider, or wait for it to reset." : null)

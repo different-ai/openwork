@@ -160,6 +160,7 @@ test("summarizes overlapping launch phases once, identifying the inner failure a
     runtime(true);
     const summary = log.summarize("failed");
     assert.deepEqual(summary, {
+      startup_duration_ms: 3020, last_completed_phase: null,
       stalled: true, failed_phase: "engine.v2.serve", "phase_ms.engine.v2.serve": 3000,
       "phase_ms.runtime.start": 3020, "phase_open_ms.window.show": 3010,
     });

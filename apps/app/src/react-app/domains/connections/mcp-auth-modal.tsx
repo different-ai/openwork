@@ -466,7 +466,7 @@ export function McpAuthModal(props: McpAuthModalProps) {
 
   const isBusy = loading || statusChecking;
   const isPreparingReload = awaitingReload || reloadStarting;
-  const serverName = props.entry?.name ?? "MCP Server";
+  const serverName = props.entry?.name ?? "Connector";
   const phase = isBusy ? "waiting"
     : error ? "error"
     : isPreparingReload || reloadNotice ? (props.reloadBlocked ? "blocked" : "reload")

@@ -62,8 +62,8 @@ export function LibraryToolbar(props: {
   const action = props.filter === "skill" ? "skill" : props.filter === "plugin" ? "plugin" : "connection";
   const options = [
     { kind: "connection", label: t(props.restricted ? "extensions.discover_more" : "extensions.add_connector_short"), icon: Plug },
-    { kind: "skill", label: t("extensions.add_skill"), icon: FileText },
-    { kind: "plugin", label: t("extensions.create_plugin_title"), icon: Package },
+    { kind: "skill", label: t("extensions.add_skill_short"), icon: FileText },
+    { kind: "plugin", label: t("extensions.add_plugin"), icon: Package },
     { kind: "mcp", label: t("extensions.add_custom_connector"), icon: Link2 },
   ] as const;
   const choose = (kind: LibraryAddKind) => kind === "connection" ? props.onBrowse() : props.onAdd(kind);
@@ -72,7 +72,7 @@ export function LibraryToolbar(props: {
   const disabled = Boolean(props.disabledReason);
   return (
     <PublicPart path="library.toolbar" value={{ category: props.filter, browsing: props.browsing, guided: true }}>
-      <div className="@container mb-6" data-library-toolbar>
+      <div className="@container sticky top-0 z-10 before:absolute before:inset-x-0 before:bottom-full before:h-5 before:bg-background mb-3 bg-background pb-3 pt-1" data-library-toolbar>
         <div className="flex flex-wrap items-center gap-2.5">
           {props.browsing && (
             <PublicPart path="library.toolbar.back" value={{ label: t("extensions.back_to_library"), Icon: ArrowLeft }}>
@@ -94,12 +94,23 @@ export function LibraryToolbar(props: {
               )}
             </PublicPart>
           </div>
+          {props.warning}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
           {!props.browsing && (
-            <div role="group" aria-label={t("extensions.filters_label")} className="order-last flex max-w-full flex-wrap items-center rounded-lg bg-dls-hover p-0.5 @3xl:order-none">
+            <div role="group" aria-label={t("extensions.filters_label")} className="flex max-w-full flex-wrap items-center rounded-lg bg-dls-hover p-0.5">
               <LibraryCategories guided filter={props.filter} models={props.models} onFilter={props.onFilter} />
             </div>
           )}
-          {props.warning}
+          {!props.browsing && (props.needsSignIn > 0 || props.onlyNeedsSignIn) && (
+            <PublicPart path="library.toolbar.needsSignIn" value={{ label: t("extensions.filter_needs_sign_in"), count: props.needsSignIn, selected: props.onlyNeedsSignIn, invoke: props.toggleSignIn }}>
+              {({ label, count, selected, invoke }) => (
+                <Button size="xs" variant={selected ? "secondary" : "ghost"} className="gap-1.5" aria-pressed={selected} onClick={invoke} data-testid="library-needs-sign-in-filter">
+                  <span className="size-1.5 rounded-full bg-amber-9" aria-hidden="true" />{label} {count}
+                </Button>
+              )}
+            </PublicPart>
+          )}
           {props.browsing ? !props.restricted && (
             <PublicPart path="library.toolbar.add" value={{ kind: "mcp", label: t("extensions.add_custom_connector"), Icon: Link2, disabled, browseOnly: false }}>
               {({ label, Icon }) => (
@@ -138,15 +149,6 @@ export function LibraryToolbar(props: {
             </div>
           )}
         </div>
-        {!props.browsing && (props.needsSignIn > 0 || props.onlyNeedsSignIn) && (
-          <PublicPart path="library.toolbar.needsSignIn" value={{ label: t("extensions.filter_needs_sign_in"), count: props.needsSignIn, selected: props.onlyNeedsSignIn, invoke: props.toggleSignIn }}>
-            {({ label, count, selected, invoke }) => (
-              <Button size="xs" variant={selected ? "secondary" : "ghost"} className="mt-2 gap-1.5" aria-pressed={selected} onClick={invoke} data-testid="library-needs-sign-in-filter">
-                <span className="size-1.5 rounded-full bg-amber-9" aria-hidden="true" />{label} {count}
-              </Button>
-            )}
-          </PublicPart>
-        )}
       </div>
     </PublicPart>
   );

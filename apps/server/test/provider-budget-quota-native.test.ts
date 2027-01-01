@@ -69,9 +69,25 @@ test("pinned native V2 retries throughput but not JSON or early committed provid
   const binding = async () => (await fetch(bridge.url, { headers: { authorization: `Bearer ${bridge.token}` } })).json();
   const { inferenceKey } = await binding();
   const baseURL = `${origin}/api/v1/providers/${provider}`;
+  let groqRequests = 0;
+  const groq = createServer((request, response) => {
+    request.resume();
+    groqRequests++;
+    response.writeHead(413, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: { code: "rate_limit_exceeded", type: "tokens", message: "Request too large" } }));
+  });
+  groq.listen(0, "127.0.0.1");
+  await once(groq, "listening");
+  t.after(() => { groq.close(); });
+  const groqAddress = groq.address();
+  assert.ok(groqAddress && typeof groqAddress !== "string");
   await writeFile(join(config, "opencode.json"), JSON.stringify({
-    providers: { [provider]: { name: "Fixture Gateway", package: "@ai-sdk/openai-compatible", settings: { baseURL, apiKey: inferenceKey }, models: { [model]: { name: "Fixture", limit: { context: 8192, output: 1024 } } } } },
-    plugins: [{ package: pathToFileURL(plugin).href, options: { providers: { [provider]: baseURL } } }],
+    providers: {
+      [provider]: { name: "Fixture Gateway", package: "@ai-sdk/openai-compatible", settings: { baseURL, apiKey: inferenceKey }, models: { [model]: { name: "Fixture", limit: { context: 8192, output: 1024 } } } },
+      groq: { name: "Groq", package: "@ai-sdk/openai-compatible", settings: { baseURL: `http://127.0.0.1:${groqAddress.port}/v1`, apiKey: "fixture" },
+        models: { "fixture-chat": { name: "Chat", limit: { context: 8192, output: 1024 } } } },
+    },
+    plugins: [{ package: pathToFileURL(plugin).href, options: { groq: true, providers: { [provider]: baseURL } } }],
   }));
   const child = spawn(binary, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {
     cwd: root, env: { PATH: process.env.PATH, HOME: root, XDG_CONFIG_HOME: config, XDG_DATA_HOME: join(root, "data"), XDG_CACHE_HOME: join(root, "cache"), XDG_STATE_HOME: join(root, "state"),
@@ -108,6 +124,16 @@ test("pinned native V2 retries throughput but not JSON or early committed provid
     throw new Error(`${scenario}: ${attempts} calls; ${last.slice(-2000)}; ${output}`);
   }
   await until(() => call("/api/model"), (text) => text.includes(model), 20_000);
+  const fresh = JSON.parse(await call("/api/session", { title: "Token limit", location: { directory: root }, model: { providerID: "groq", id: "fixture-chat" } }));
+  await call(`/api/session/${fresh.data.id}/prompt`, { text: "hey" });
+  const rejected = await until(() => call(`/api/session/${fresh.data.id}/message`),
+    text => text.includes("rate_limit_exceeded") && text.includes('"type":"idle"') && text.includes("compaction.failed"), 15_000);
+  const outcome = JSON.parse(rejected).data.find((entry: { type: string }) => entry.type === "idle");
+  assert.equal(outcome.outcome, "failed");
+  assert.equal(outcome.error.status, 413);
+  assert.equal(outcome.error.message, "Request too large");
+  assert.match(rejected, /413/);
+  assert.equal(groqRequests, 1, "a fresh prompt has no previous turns to summarize");
   for (const kind of ["json", "early", "delayed", "throughput"] as const) {
     scenario = kind;
     attempts = 0;

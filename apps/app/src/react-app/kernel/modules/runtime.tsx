@@ -1,3 +1,4 @@
+import { createExtensionHolds, useExtensionHolds } from "./extension-holds";
 import { createContext, use, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { moduleRun, moduleView, type ModuleView } from "@openwork/types/modules";
@@ -115,11 +116,14 @@ export function ModuleProvider({ children, enabled, preview }: {
       return identity?.principalId === principal && identity.organizationId === activeOrgId
         && !readOrgSelectionPending().pending && isDenSessionSnapshotCurrent(settings);
     };
-    return { featureKey, client, organizationId: activeOrgId, principal, isCurrent, extensions: extensionSession(client, activeOrgId, principal) };
+    const holds = createExtensionHolds();
+    return { featureKey, client, organizationId: activeOrgId, principal, isCurrent, holds, extensions: extensionSession(client, activeOrgId, principal, holds) };
   }, [verified, principal, baseUrl, apiBaseUrl, authToken, activeOrgId]);
   const sessionCurrent = useSyncExternalStore(subscribeModuleSession, () => scope?.isCurrent() === true, () => false);
   useOrgFeatureInvalidation(FEATURE_QUERY);
+  const held = useExtensionHolds(scope?.holds);
   const access = useQuery({
+    refetchIntervalInBackground: held,
     queryKey: scope?.featureKey ?? FEATURE_QUERY,
     enabled: sessionCurrent,
     queryFn: async ({ signal }) => {

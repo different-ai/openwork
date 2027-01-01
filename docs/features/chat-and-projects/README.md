@@ -1,6 +1,6 @@
 # Chat and Projects
 
-`chatAndProjects` is off by default. Enable it for a test organization or deployment through the feature registry. It works on desktop and in OpenWork on the web. Web chats that run without a workspace server (`cloudChats`) keep their existing navigation.
+`chatAndProjects` is off by default. Enable it for a test organization or deployment through the feature registry. It works on desktop and in OpenWork on the web. On hosted Web with `cloudChats`, the existing Cloud chat home supports the same Projects switch. Creating a project never provisions a computer.
 
 Existing profiles keep Classic until they opt in. **Preview switch** shows the connected folders and their groups. Choose **Keep classic** to dismiss the offer or **Switch to Projects** to try it. You can change this later in **Settings → Appearance**. A new desktop install with a newly created, app-managed chat folder starts in Projects when eligible. A folder name alone never identifies that folder.
 
@@ -12,7 +12,9 @@ When you switch from Classic, every workspace appears once in **Projects** with 
 
 ## On the web
 
-Switching creates OpenWork Chat inside your web workspace's saved storage. It stays connected when the workspace restarts, and a chat running there keeps the workspace awake. Automations and remote tasks still run in your main workspace. If the web workspace is on a version that can't keep the chat location across restarts, switching asks you to try again after it updates.
+In Cloud, choose **Switch to Projects** or enable Projects in Appearance. Create a project and move an existing chat into it or start a new chat there. Project names, ordering, filing and instructions are private to your account in the organization. The current instructions apply to new turns, including turns in owned side chats. Removing a project keeps the conversations. Switching to Classic keeps Cloud project instructions active. Turning off `chatAndProjects` disables Cloud project reads and edits and pauses those instructions on new turns. Turning it back on restores access to saved projects, assignments and instructions. Neither action deletes chats. Existing Web history is unfiled unless it has been assigned in Cloud. Project membership never selects a computer or grants folder access.
+
+In a workspace-backed Web session, switching creates OpenWork Chat inside your web workspace's saved storage. It stays connected when the workspace restarts, and a chat running there keeps the workspace awake. Automations and remote tasks still run in your main workspace. If the web workspace is on a version that can't keep the chat location across restarts, switching asks you to try again after it updates.
 
 ## Sections across projects
 
@@ -24,15 +26,15 @@ Each section is its own group in the sidebar with the same look as **Pinned**, a
 - Names match regardless of capitalization or surrounding spaces. **Sales** and **Enterprise Sales** stay separate. A chat appears only once even if several links point to it.
 - New assignments appear automatically. If South renames Sales to Deals, its assigned chats appear under Deals. North keeps Sales. In the section editor, use the menu beside a project to manage only its original group.
 - **Move to project section** changes the original assignment within that project, including in Classic. For chat-only projects, **Move to project** changes the project assignment. Owned side chats follow their main chat.
-- **Add to section** links a chat without moving it. **New section** asks for a name and creates an empty personal list. Find it in the **Recent chats** menu, in **Add to section**, or as the **+** that appears when you point at a section heading. Right-click a list to rename it, add several chats at once or remove it. **•••** on its heading opens the same choices in one dialog. Personal lists with a matching name share one section. Removing a personal list preserves the original chats and groups. **Undo** restores the list.
+- **Add to section** links a chat without moving it. Right-click **Recent chats** or a section heading and choose **New section** to create an empty personal list. The **+** on a section starts a new chat in its first project. An empty personal list uses the usual New chat destination. Right-click a list to rename it, add several chats at once or remove it. **•••** on its heading opens the same choices in one dialog. Personal lists with a matching name share one section. Removing a personal list preserves the original chats and groups. **Undo** restores the list.
 
 Personal lists and direct links are saved on this device for the current profile and organization. Unavailable or archived chats stay hidden until they return. An empty section shows just its name until you drop a chat on it. Switching to Classic hides the lists and keeps them for the next switch back.
 
-[Projects and sections](groups.png) ([before](groups-before.png)) · [New section](new-section.png) ([before](new-section-before.png)) · [Manage Sales across projects](group-editor.png) · [Right-click menu in a browser](right-click-menu.png) ([beside the macOS menu](right-click-menu-native.png))
+[Projects and sections](groups.png) ([before](groups-before.png)) · [Section actions](section-actions.png) · [New section](new-section.png) ([before](new-section-before.png)) · [Manage Sales across projects](group-editor.png) · [Right-click menu in a browser](right-click-menu.png) ([beside the macOS menu](right-click-menu-native.png))
 
 ## Recent chats
 
-The filter beside **Recent chats** opens one menu. **New section** comes first. Checkmarks show the current sort order and scheduled chat visibility.
+The filter beside **Recent chats** opens one menu. Checkmarks show the current sort order and scheduled chat visibility.
 
 - **Sort by** last activity, date created or name. Last activity uses the latest work in the main chat or its side chats, even while collapsed. Date created uses the main chat's creation date.
 - **Scheduled** runs can appear alongside other chats, in a collapsible section, or stay hidden from Recent chats. The separate section shows just the run names. Hiding runs keeps section links and pins available and does not pause any automation.

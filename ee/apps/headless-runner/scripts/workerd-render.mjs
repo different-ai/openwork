@@ -37,7 +37,7 @@ if (mode === "all") {
   const { relayOrigin } = await import("../cloud-chats/den-callback.mjs")
   relay = callbackRelay({
     origin: denOrigin(process.env.CHAT_DEN_ADDRESS), gatewayOrigin: gatewayOrigin(process.env.CHAT_GATEWAY_ADDRESS),
-    token: process.env.OPENWORK_CHAT_DEN_TOKEN, org: process.env.OPENWORK_CHAT_ORG_ID,
+    token: process.env.OPENWORK_CHAT_DEN_TOKEN, org: process.env.OPENWORK_CHAT_ORG_ID, memberHashes: process.env.OPENWORK_CHAT_MEMBER_HASHES,
   })
   relay.listen(Number(new URL(relayOrigin).port), "127.0.0.1")
   await once(relay, "listening")

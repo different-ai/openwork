@@ -1,5 +1,5 @@
 import { and, asc, eq, gt, inArray, isNull, lt, lte, ne, or, sql, type SQL } from "@openwork-ee/den-db/drizzle"
-import { AutomationRunnerTable, ComputerAccessTable, ComputerCommandTable, ComputerGrantTable, MemberTable, RemoteDeviceTable } from "@openwork-ee/den-db/schema"
+import { AuthVerificationTable, AutomationRunnerTable, ComputerAccessTable, ComputerCommandTable, ComputerGrantTable, MemberTable, RemoteDeviceTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, isDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import { computerActionForToolCall, decide, projectComputer, refusal } from "@openwork/computers"
 import { CLOUD_CHAT_SOURCE_ID, COMPUTER_COMMAND_PICKUP_MS, COMPUTER_COMMAND_RETENTION_MS, COMPUTER_OWNER_WHOLE_VM_SOURCE_KEY, COMPUTER_SHELL_RUNNER_CAPABILITY, type ComputerAccessSetting, type ComputerAccessReport, type ComputerRunnerAccessResponse, type ComputerToolCall, type ComputerCommandAssignment, type ComputerCommandCompleteRequest, type ComputerGrantScope } from "@openwork/types/den/computers"
@@ -18,8 +18,17 @@ import { loadComputerPolicy } from "./policy.js"
 export type ComputerCommand = typeof ComputerCommandTable.$inferSelect
 type DeviceRow = typeof RemoteDeviceTable.$inferSelect
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
-type ComputerRunner = RemoteDeviceActor & { runnerId: string }
+type ComputerRunner = RemoteDeviceActor & { runnerId: string; enrollment?: { id: string; value: string; sandbox?: readonly string[] } }
 type AuthenticatedComputerRunner = ComputerRunner & { userId: DenTypeId<"user"> }
+
+async function currentEnrollment(tx: Transaction, runner?: ComputerRunner) {
+  if (!runner?.enrollment) return true
+  const t = AuthVerificationTable
+  const [row] = await tx.select({ value: t.value }).from(t).where(and(
+    eq(t.id, runner.enrollment.id), gt(t.expiresAt, new Date()),
+  )).for("share")
+  return row?.value === runner.enrollment.value
+}
 
 async function cloudChatFlags(tx: Transaction, { organizationId, userId }: AuthenticatedComputerRunner) {
   return getOrganizationFeatures(organizationId, { database: tx, lock: "share", userId })
@@ -88,6 +97,7 @@ async function storeComputerAccess(device: DeviceRow, reportedByRunnerId: string
   if (cloudGrants.length > 1) return false
   const [cloudGrant] = cloudGrants
   return withDeadlockRetry(() => db.transaction(async (tx): Promise<boolean | "cloud_chats_disabled"> => {
+    if (!await currentEnrollment(tx, options.runner)) return false
     if (cloudGrant) {
       const { runner } = options
       if (!runner || device.kind !== "desktop" || device.provider !== "openwork_desktop" || deviceId === CLOUD_CHAT_SOURCE_ID ||
@@ -254,8 +264,10 @@ export async function claimComputerCommand(runner: AuthenticatedComputerRunner, 
 }
 
 async function claimPendingComputerCommand(tx: Transaction, runner: AuthenticatedComputerRunner, device: DeviceRow, id: DenTypeId<"computerCommand">, cloudWebAccess: boolean): Promise<ComputerCommandAssignment | "command_not_found" | "command_conflict" | "command_refused"> {
+  if (!await currentEnrollment(tx, runner)) return "command_conflict"
   const command = await commandForUpdate(tx, device, id)
   if (!command) return "command_not_found"
+  if (runner.enrollment && !runner.enrollment.sandbox?.includes(command.sourceDeviceId)) return "command_conflict"
   if (command.status !== "pending") return "command_conflict"
   const deadline = pickupDeadline(command)
   const expire = async (): Promise<"command_conflict"> => {
@@ -329,8 +341,10 @@ function sameCompletion(command: ComputerCommand, body: ComputerCommandCompleteR
 
 export async function completeComputerCommand(runner: ComputerRunner, device: DeviceRow, id: DenTypeId<"computerCommand">, body: ComputerCommandCompleteRequest | Uint8Array) {
   return db.transaction(async (tx) => {
+    if (!await currentEnrollment(tx, runner)) return "command_conflict"
     const command = await commandForUpdate(tx, device, id)
     if (!command) return "command_not_found"
+    if (runner.enrollment && !runner.enrollment.sandbox?.includes(command.sourceDeviceId)) return "command_conflict"
     if (command.claimedByRunnerId !== runner.runnerId) return "command_conflict"
     const preview = command.sourceDeviceId === CLOUD_CHAT_SOURCE_ID && command.action.type === "read" && command.action.preview && !command.call
     if (body instanceof Uint8Array) {

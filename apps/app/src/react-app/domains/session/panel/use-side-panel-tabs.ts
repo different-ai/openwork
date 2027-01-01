@@ -1,7 +1,6 @@
 import * as React from "react";
 import { activeBrowserTabIdForSession, browserTabsForSession } from "@openwork/browser-tabs";
 
-import type { BrowserStatePayload } from "@/app/lib/desktop";
 import { toast } from "@/components/ui/sonner";
 import { markFeatureUsed } from "@/app/lib/den";
 import { featureAnalytics } from "@/app/lib/analytics";
@@ -10,36 +9,20 @@ import {
   type PanelTab,
   usePanelTabStore,
 } from "./panel-tab-store";
+import { subscribeBrowserSession } from "./browser-session-state";
 import { getElectronBrowser } from "./utils";
 
 export function useSidePanelTabs(sessionId: string) {
   const syncBrowserTabs = usePanelTabStore((state) => state.syncBrowserTabs);
 
-  const applyBrowserState = React.useCallback((browserState: BrowserStatePayload) => {
-    const tabs = browserTabsForSession(browserState.tabs ?? [], sessionId);
-    const activeTabId = activeBrowserTabIdForSession(browserState, sessionId, tabs);
-
-    syncBrowserTabs(sessionId, tabs, activeTabId);
-    if (browserState.phonePasskeyShown) markFeatureUsed("browserPhonePasskeys");
-  }, [sessionId, syncBrowserTabs]);
-
   React.useEffect(() => {
     const browser = getElectronBrowser();
-
-    if (!browser) {
-      return;
-    }
-
-    const unsub = browser.onStateChange?.(applyBrowserState);
-
-    void browser.getState?.().then((browserState) => {
-      if (browserState) {
-        applyBrowserState(browserState);
-      }
+    if (!browser) return;
+    return subscribeBrowserSession(browser, sessionId, (tabs, activeId, phonePasskeyShown) => {
+      syncBrowserTabs(sessionId, tabs, activeId);
+      if (phonePasskeyShown) markFeatureUsed("browserPhonePasskeys");
     });
-
-    return unsub;
-  }, [applyBrowserState]);
+  }, [sessionId, syncBrowserTabs]);
 
   const createTab = useCreateTab();
 

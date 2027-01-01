@@ -190,3 +190,28 @@ test("opting out between acceptance and reply clears the first-submit correlatio
     }
   });
 });
+
+test("only a linked retry can report recovery, with a separate outcome for missing or late matching text", async () => {
+  await withAnalytics("retry-outcome", (analytics, events) => {
+    const source = { message: "private draft" };
+    analytics.rememberFailedTurn(source, "original");
+    for (const [id, time] of [["answered", 0], ["late", 300_001], ["other-output", null], ["failed", 1]] as const) {
+      analytics.captureTaskRetry(source, id, "resume");
+      analytics.captureTaskTurnEvent(id === "failed" ? "task_run_errored" : "task_run_completed", {
+        turn_id: id, time_to_own_text_ms: time, has_text_output: true,
+      });
+    }
+    analytics.captureTaskTurnEvent("task_run_completed", { turn_id: "unrelated", time_to_own_text_ms: 0 });
+    expect(events("task_run_completed").map(p => p.recovery_outcome)).toEqual([
+      "answered", "answered_late", "no_matching_text", undefined,
+    ]);
+    expect(events("task_run_errored")[0]).toMatchObject({
+      recovery_action: "resume", previous_turn_id: "original", recovery_outcome: "failed_again",
+    });
+    expect(JSON.stringify(events("task_run_completed"))).not.toContain("private draft");
+    analytics.captureTaskRetry(source, "pending", "draft");
+    analytics.syncAnalyticsPreference(false);
+    analytics.captureTaskTurnEvent("task_run_completed", { turn_id: "pending", time_to_own_text_ms: 0 });
+    expect(events("task_run_completed").at(-1)).not.toHaveProperty("recovery_outcome");
+  });
+});

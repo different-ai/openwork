@@ -1,3 +1,4 @@
+import { driveFeatures } from "../drives/connection.js"
 import { StreamableHTTPTransport } from "@hono/mcp"
 import { McpServer } from "@modelcontextprotocol/server"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
@@ -92,7 +93,7 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
       cloudCodingCaller,
       redirectUriBase,
       generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled,
-      organizationFeatures,
+      organizationFeatures: await driveFeatures(organizationId, organizationFeatures),
       audit: auditPrincipal,
       usageSource: "agent",
       sourceKinds,
@@ -203,6 +204,7 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
             ? bindMcpAppStorage({
               organizationId,
               appId: definition.app.appId,
+              revisionId: definition.app.revisionId,
               storage: definition.storage,
               memberId: identity.orgMembershipId,
             }).status
@@ -292,7 +294,7 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
         storageStatus: async (appId) => {
           const definition = await loadMcpAppServerDefinition({ ...appAccess, appId }).catch(() => null)
           return definition?.storage
-            ? bindMcpAppStorage({ organizationId, appId: definition.app.appId, storage: definition.storage, memberId: identity.orgMembershipId }).status
+            ? bindMcpAppStorage({ organizationId, appId: definition.app.appId, revisionId: definition.app.revisionId, storage: definition.storage, memberId: identity.orgMembershipId }).status
             : undefined
         },
       })

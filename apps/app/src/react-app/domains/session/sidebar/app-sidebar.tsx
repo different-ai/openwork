@@ -32,6 +32,7 @@ import {
   Tag,
   Trash2,
   RotateCcw,
+  RefreshCw,
   FolderOpen,
   X,
 } from "lucide-react";
@@ -47,6 +48,7 @@ import type {
   WorkspaceSessionGroup,
 } from "../../../../app/types";
 import {
+  formatRelativeTime,
   getWorkspaceTaskLoadErrorDisplay,
   isWindowsPlatform,
 } from "../../../../app/utils";
@@ -181,6 +183,7 @@ import { WorkspaceAvatarPicker } from "./workspace-avatar-picker";
 import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey, type WorkbenchSessionTab } from "../chat/workbench-store";
 import { shouldHideAttachedSideChat } from "./side-chat-status";
 import { hideParentSideChat, returnToParentEligibility, returnToParentMenuProps, sideChatStatus, type ParentSideChatIndex } from "./parent-side-chats";
+import { MyDriveDestination } from "./my-drive-destination";
 import { SidebarDestination } from "./sidebar-destination";
 import { SessionTitle } from "./session-title";
 import { VirtualFeedRows } from "./virtual-feed-rows";
@@ -661,6 +664,7 @@ export type AppSidebarProps = {
   sessionNumberShortcuts: SessionNumberShortcutsState;
   workspaceSessionGroups: WorkspaceSessionGroup[];
   chatHistoryStatus?: ChatHistoryStatus;
+  chatHistoryPreview?: SidebarContextValue["chatHistoryPreview"];
   onRetryChatHistory?: () => void;
   selectedWorkspaceId: string;
   developerMode: boolean;
@@ -678,7 +682,7 @@ export type AppSidebarProps = {
   onSelectWorkspace: (workspaceId: string) => Promise<boolean> | boolean | void;
   onOpenSession: (workspaceId: string, sessionId: string) => void;
   onPrefetchSession?: (workspaceId: string, sessionId: string) => void | (() => void);
-  onCreateTaskInWorkspace: (workspaceId: string, groupId?: string) => void;
+  onCreateTaskInWorkspace: (workspaceId: string, groupId?: string, sectionId?: string) => void;
   onCreateSplitTaskInWorkspace: (workspaceId: string) => void;
   onOpenRenameSession?: (sessionId: string, workspaceId: string) => void;
   onOpenDeleteSession?: (sessionId: string, workspaceId: string) => void;
@@ -826,6 +830,9 @@ function AppSidebarContent(props: AppSidebarProps) {
     projects: props.projects?.active,
     chatGroups: props.projects?.chatGroups,
     draftScope: props.draftScope,
+    chatHistoryPreview: props.chatHistoryPreview?.length ? props.chatHistoryPreview.filter(row =>
+      !hiddenSessionIds?.has(row.id) && !hiddenRuns?.get(row.workspaceId)?.has(row.id)) : undefined,
+    onRetryChatHistory: props.onRetryChatHistory,
     parentSideChats: parentSideChatIndex !== undefined,
     sideChatDisclosure,
     sideChatStatusById: props.sideChatStatusById,
@@ -941,6 +948,7 @@ function AppSidebarContent(props: AppSidebarProps) {
                 {({ selected, Icon, label, invoke }) => <SidebarDestination active={selected} icon={Icon} label={label} onSelect={invoke} />}
               </PublicPart>
             ) : null}
+            <MyDriveDestination />
             {props.onOpenAutomations ? (
               <PublicPart path="sidebar.navigation.automations" value={{
                 selected: props.automationsActive === true, standalone: false, Icon: Clock3, label: "Automations",
@@ -1039,6 +1047,9 @@ function AppSidebarContent(props: AppSidebarProps) {
             </div>)}
             {projects?.active ? null : feed ? <SessionFeedList feed={feed} {...history} /> : (
               <PublicPart path="sidebar.workspaces.list" value={{ count: visibleWorkspaceGroups.length }}>
+                {!visibleWorkspaceGroups.length && history.historyStatus && history.historyStatus !== "ready" && (
+                  <EmptySessionFeed status={history.historyStatus} hasOtherChats={false} onRetry={history.onRetryHistory} />
+                )}
                 <Reorder.Group
                   as="div"
                   axis="y"
@@ -1200,6 +1211,7 @@ function ProjectsList({ groups, projects, feed, history, sections, filedKeys, ar
   );
   const chatGroups = projects.chatGroups && <ChatGroupsSection controls={projects.chatGroups} index={sections}
     editor={editor} setEditor={setEditor} entries={feed.filed}
+    renderDraft={(workspaceId, groupId, sectionId) => <NewSessionDraftRow workspaceId={workspaceId} groupId={groupId} sectionId={sectionId} />}
     renderChat={entry => <FeedSessionRow entry={entry} subtitle="" />}
     renderSideChat={chat => chat.parentId ? <SideChatSubRow session={chat.session} workspaceId={chat.workspaceId}
       parentId={chat.parentId} workspaceName={chat.project} /> : null}
@@ -1211,16 +1223,23 @@ function ProjectsList({ groups, projects, feed, history, sections, filedKeys, ar
     : <RecentChatsDropZone index={sections} filed={filedKeys}>
         <SidebarGroup className="pb-0 pt-4">
           <div className="flex h-6 items-center justify-between pe-2 ps-3">
-            <PublicPart path="sidebar.projects.recent" value={{ label: t("projects.recent") }}>
-              {({ label }) => <h2 className={SIDEBAR_SECTION_LABEL}>{label}</h2>}
+            <PublicPart path="sidebar.projects.recent.create" value={{ label: t("chat_groups.new"), Icon: Plus, invoke: () => setEditor(newChatGroup()) }}>
+              {({ label, Icon, invoke }) => <ActionContextMenu actions={projects.chatGroups ? [{ type: "item", id: "new-section", label,
+                icon: <Icon className="size-4" />, onSelect: invoke }] : []}
+                render={<h2 className={cn(SIDEBAR_SECTION_LABEL, "flex-1")} />}>
+                <PublicPart path="sidebar.projects.recent" value={{ label: t("projects.recent") }}>
+                  {({ label }) => <span>{label}</span>}
+                </PublicPart>
+              </ActionContextMenu>}
             </PublicPart>
-            {projects.recent && projects.chatGroups && <RecentChatMenu options={projects.recent} create={() => setEditor(newChatGroup())}
+            {projects.recent && projects.chatGroups && <RecentChatMenu options={projects.recent}
               openArchived={() => setShowArchived(true)} />}
           </div>
           <SidebarMenuSub className="pb-0.5 empty:hidden">
             {groups.map(({ workspace }) => <React.Fragment key={workspace.id}>
               <NewSessionDraftRow workspaceId={workspace.id} />
-              {states[workspace.id]?.groups.map(group => <NewSessionDraftRow key={group.id} workspaceId={workspace.id} group={group} />)}
+              {(workspace.id === projects.homeId || workspace.chatHome || !projects.chatGroups) && states[workspace.id]?.groups.map(group =>
+                <NewSessionDraftRow key={group.id} workspaceId={workspace.id} group={group} />)}
             </React.Fragment>)}
           </SidebarMenuSub>
         </SidebarGroup>
@@ -1418,7 +1437,7 @@ const FEED_SECTION_LABEL: Record<Exclude<FeedSection, "all">, () => string> = {
   inactive: () => t("workspace_list.feed_inactive"),
 };
 
-function RecentChatMenu({ options, create, openArchived }: { options: NonNullable<ChatProjects["recent"]>; create: () => void; openArchived: () => void }) {
+function RecentChatMenu({ options, openArchived }: { options: NonNullable<ChatProjects["recent"]>; openArchived: () => void }) {
   const trigger = React.useRef<HTMLButtonElement>(null);
   const choice = <T extends string,>(label: string, value: T, labels: Record<T, React.ReactNode>, change: (next: T) => void) => (
     <DropdownMenuGroup>
@@ -1444,9 +1463,6 @@ function RecentChatMenu({ options, create, openArchived }: { options: NonNullabl
     </PublicPart>
     <DropdownMenuContent side="inline-end" align="start" sideOffset={24}
       className={cn(COMPACT_MENU_CONTENT_CLASS, "w-max max-w-(--available-width)")}>
-      <PublicPart path="sidebar.projects.recent.create" value={{ label: t("chat_groups.new"), Icon: Plus, invoke: create }}>
-        {({ label, Icon, invoke }) => <DropdownMenuItem className="text-foreground!" onClick={invoke}><Icon />{label}</DropdownMenuItem>}
-      </PublicPart>
       <PublicPart path="sidebar.projects.recent.openArchived" value={{ label: t("recent.archived"), Icon: Archive, invoke: openArchived }}>
         {({ label, Icon, invoke }) => <DropdownMenuItem className="text-foreground!" onClick={invoke}><Icon />{label}</DropdownMenuItem>}
       </PublicPart>
@@ -1654,8 +1670,37 @@ function FeedRows({ rows, draggable }: { rows: readonly VisibleFeedRow[]; dragga
   );
 }
 
-function EmptySessionFeed({ status, hasOtherChats, onRetry }: {
+function SavedChatRows({ rows, failed, onRetry }: {
+  rows: NonNullable<SidebarContextValue["chatHistoryPreview"]>;
+  failed: boolean;
+  onRetry?: () => void;
+}) {
+  const savedAt = Math.min(...rows.map(row => row.savedAt));
+  return (
+    <>
+      <div className="min-w-0 px-3 py-1 text-muted-foreground" data-chat-history-preview>
+        <PublicPart path="sidebar.feed.history.preview" value={{
+          label: t("workspace_list.saved_chats", { time: formatRelativeTime(savedAt) }), count: rows.length, failed,
+        }}>
+          {({ label }) => <div role="status" className="flex h-6 items-center gap-1.5 text-xs">
+            {!failed && <RefreshCw className="size-3 motion-safe:animate-spin" aria-hidden />}
+            <span className="truncate">{label}</span>
+          </div>}
+        </PublicPart>
+        {rows.map(row => (
+          <PublicPart key={JSON.stringify([row.workspaceId, row.id])} path="sidebar.feed.history.preview.row" value={{}}>
+            <div className="truncate py-1.5 text-sm">{getDisplaySessionTitle(row.title)}</div>
+          </PublicPart>
+        ))}
+      </div>
+      {failed && <EmptySessionFeed status="failed" hasOtherChats onRetry={onRetry} refreshing />}
+    </>
+  );
+}
+
+function EmptySessionFeed({ status, hasOtherChats, onRetry, refreshing }: {
   status: ChatHistoryStatus;
+  refreshing?: boolean;
   hasOtherChats: boolean;
   onRetry?: () => void;
 }) {
@@ -1671,7 +1716,7 @@ function EmptySessionFeed({ status, hasOtherChats, onRetry }: {
   );
   if (status === "failed") return (
     <div role="alert" data-chat-history-failed className="flex flex-wrap items-center gap-x-2 px-5 py-3 text-xs text-muted-foreground">
-      <PublicPart path="sidebar.feed.history.failed" value={{ label: t("workspace_list.chats_load_failed") }}>
+      <PublicPart path="sidebar.feed.history.failed" value={{ label: refreshing ? t("workspace_list.chats_refresh_failed") : t("workspace_list.chats_load_failed") }}>
         {({ label }) => <span>{label}</span>}
       </PublicPart>
       {onRetry ? <PublicPart path="sidebar.feed.history.retry" value={{ label: t("common.retry") }}>
@@ -1694,7 +1739,7 @@ type FeedHistory = {
 };
 
 export function SessionFeedList({ feed, historyStatus = "ready", hasOtherChats = false, onRetryHistory }: FeedHistory & { feed: SessionFeed }) {
-  const { sideChatDisclosure, projects } = useSidebarContext();
+  const { sideChatDisclosure, projects, chatHistoryPreview } = useSidebarContext();
   const visibleSections = React.useMemo(() => feed.sections.map(({ section, entries }) => ({
     section,
     rows: flattenVisibleFeedRows(entries, sideChatDisclosure ? (workspaceId, parentId) =>
@@ -1763,7 +1808,9 @@ export function SessionFeedList({ feed, historyStatus = "ready", hasOtherChats =
   return (
     <div data-sidebar-feed className="flex flex-col pb-2">
       {visibleSections.map(({ section: key, rows }) => section(key, key === "all" ? null : FEED_SECTION_LABEL[key](), rows))}
-      {feed.sections.length === 0 ? (
+      {chatHistoryPreview?.length && historyStatus !== "ready" ? (
+        <SavedChatRows rows={chatHistoryPreview} failed={historyStatus === "failed"} onRetry={onRetryHistory} />
+      ) : feed.sections.length === 0 ? (
         <EmptySessionFeed status={historyStatus} hasOtherChats={hasOtherChats} onRetry={onRetryHistory} />
       ) : null}
     </div>
@@ -2110,6 +2157,9 @@ function WorkspaceSidebarGroup({
   const ctx = useSidebarContext();
   const workspace = group.workspace;
   const workspaceDraft = useNewSessionDraft(workspace.id);
+  const preview = ctx.chatHistoryPreview?.filter(row => row.workspaceId === workspace.id).slice(0, previewCount);
+  const waitingForChats = group.status === "loading" && group.sessions.length === 0;
+  const showSavedChats = preview?.length && (waitingForChats || group.status === "error");
 
   const isConnecting = ctx.connectingWorkspaceId === workspace.id;
   const connectionState: WorkspaceConnectionState = ctx.workspaceConnectionStateById[workspace.id] ?? {
@@ -2235,7 +2285,15 @@ function WorkspaceSidebarGroup({
 
             <CollapsibleContent className="pt-px">
               <SidebarMenuSub>
-                {group.status === "loading" && group.sessions.length === 0 ? null : activeSessions.length > 0 || ((wsGroups.length > 0 || workspaceDraft.hasDraft) && group.status !== "error") ? (
+                {showSavedChats && preview ? (
+                  <SidebarMenuSubItem>
+                    <SavedChatRows rows={preview} failed={group.status === "error"} onRetry={ctx.onRetryChatHistory} />
+                  </SidebarMenuSubItem>
+                ) : waitingForChats ? (
+                  workspace.workspaceType === "local" && <SidebarMenuSubItem>
+                    <EmptySessionFeed status="loading" hasOtherChats={false} />
+                  </SidebarMenuSubItem>
+                ) : activeSessions.length > 0 || ((wsGroups.length > 0 || workspaceDraft.hasDraft) && group.status !== "error") ? (
                   <>
                     {wsGroups.length > 0 ? (
                       <GroupedSessionList
@@ -2297,7 +2355,7 @@ function WorkspaceSidebarGroup({
                     </PublicPart>
                   </SidebarMenuSubItem>
                 )}
-                {(group.status === "loading" && group.sessions.length === 0) || (activeSessions.length === 0 && ((wsGroups.length === 0 && !workspaceDraft.hasDraft) || group.status === "error")) ? (
+                {waitingForChats || (activeSessions.length === 0 && ((wsGroups.length === 0 && !workspaceDraft.hasDraft) || group.status === "error")) ? (
                   wsGroups.length > 0 ? <GroupedSessionList
                     sessionRows={[]}
                     groups={wsGroups}
@@ -2316,30 +2374,37 @@ function WorkspaceSidebarGroup({
   );
 }
 
-function useNewSessionDraft(workspaceId: string, groupId?: string) {
+function useNewSessionDraft(workspaceId: string, groupId?: string, sectionId?: string) {
   const ctx = useSidebarContext();
-  const destination = { workspaceId, groupId };
+  const destination = { workspaceId, groupId, sectionId };
   const persisted = useNewTaskDraftState(ctx.draftScope, workspaceId, newSessionDraftSlot(destination));
   const key = newSessionDraftOwnerKey(ctx.draftScope, destination);
   const composer = useComposerStateStore((state) => state.sessions[key]);
   const conversations = usePendingConversationStore((state) => state.conversations);
   const pending = Object.values(conversations).filter((entry) => entry.scope === ctx.draftScope && entry.destination.workspaceId === workspaceId
-    && entry.destination.groupId === groupId && !entry.destination.parent && !entry.sessionId);
+    && entry.destination.groupId === groupId && entry.destination.sectionId === sectionId && !entry.destination.parent && !entry.sessionId);
   const preview = persistableComposerDraftText(composer?.draft ?? persisted.snapshot?.text ?? "").trim();
   const hasSourceDraft = Boolean(composer?.draft || composer?.attachments.length || persisted.snapshot?.text);
   return { hasDraft: hasSourceDraft || pending.length > 0, hasSourceDraft, pending, preview };
 }
 
-export function NewSessionDraftRow({ workspaceId, group }: { workspaceId: string; group?: SessionGroupDefinition }) {
-  const draft = useNewSessionDraft(workspaceId, group?.id);
+export function NewSessionDraftRow({ workspaceId, group, groupId = group?.id, sectionId, onOpen }: {
+  workspaceId: string;
+  group?: SessionGroupDefinition;
+  groupId?: string;
+  sectionId?: string;
+  onOpen?: () => void;
+}) {
+  const draft = useNewSessionDraft(workspaceId, groupId, sectionId);
+  const target = { workspaceId, groupId, sectionId, onOpen };
   return <>
-    {draft.pending.map((entry) => <DraftSessionRow key={entry.id} workspaceId={workspaceId} groupId={group?.id}
+    {draft.pending.map((entry) => <DraftSessionRow key={entry.id} {...target}
       title={persistableComposerDraftText(entry.submitted.draft).trim() || "New session"} pending={entry} />)}
-    {draft.hasSourceDraft ? <DraftSessionRow workspaceId={workspaceId} groupId={group?.id} title={draft.preview || "New session"} /> : null}
+    {draft.hasSourceDraft ? <DraftSessionRow {...target} title={draft.preview || "New session"} /> : null}
   </>;
 }
 
-function DraftSessionRow({ workspaceId, groupId, title, pending }: { workspaceId: string; groupId?: string; title: string; pending?: PendingConversation }) {
+function DraftSessionRow({ workspaceId, groupId, sectionId, title, pending, onOpen }: { onOpen?: () => void; workspaceId: string; groupId?: string; sectionId?: string; title: string; pending?: PendingConversation }) {
   const ctx = useSidebarContext();
   const location = useLocation();
   const navigate = useNavigate();
@@ -2348,6 +2413,7 @@ function DraftSessionRow({ workspaceId, groupId, title, pending }: { workspaceId
   const selected = ctx.selectedWorkspaceId === workspaceId && !ctx.selectedSessionId
     && location.pathname.endsWith("/session")
     && (new URLSearchParams(location.search).get("pendingConversation") || undefined) === pending?.id
+    && (new URLSearchParams(location.search).get("draftSection") || undefined) === sectionId
     && (new URLSearchParams(location.search).get("draftGroup") || undefined) === groupId;
   const metadata = pending ? pending.phase === "creation-failed" ? "Not sent" : "" : "Draft";
   return <SidebarMenuSubItem className="flex items-center" data-sidebar-draft-workspace-id={workspaceId} data-sidebar-draft-group-id={groupId ?? ""} data-sidebar-pending-conversation={pending?.id}>
@@ -2360,9 +2426,15 @@ function DraftSessionRow({ workspaceId, groupId, title, pending }: { workspaceId
           className={cn(SESSION_ROW_BUTTON_CLASS, "w-full text-start", ctx.projects && PROJECT_CHAT_LANE)}
           style={ctx.projects ? undefined : { paddingInlineStart: sidebarRowPaddingInlineStart(0) }}
           onClick={() => {
-            if (!pending) { ctx.onCreateTaskInWorkspace(workspaceId, groupId); return; }
+            onOpen?.();
+            if (!pending) {
+              if (sectionId) ctx.onCreateTaskInWorkspace(workspaceId, groupId, sectionId);
+              else ctx.onCreateTaskInWorkspace(workspaceId, groupId);
+              return;
+            }
             const query = new URLSearchParams({ pendingConversation: pending.id });
             if (groupId) query.set("draftGroup", groupId);
+            if (sectionId) query.set("draftSection", sectionId);
             navigate(`${workspaceSessionRoute(workspaceId)}?${query}`);
           }}
           onPointerEnter={() => setHovered(true)}
@@ -2382,6 +2454,31 @@ function DraftSessionRow({ workspaceId, groupId, title, pending }: { workspaceId
 }
 const EMPTY_PINNED_IDS = new Set<string>();
 const UNGROUPED_GROUP_ID = "__openwork_ungrouped";
+
+function GroupRemoval({ workspaceId, group, onOpen, children }: {
+  workspaceId: string;
+  group: SessionGroupDefinition;
+  onOpen: () => void;
+  children: React.ReactNode;
+}) {
+  const draft = useNewSessionDraft(workspaceId, group.id);
+  if (!draft.hasDraft) return children;
+  return <>
+    <PublicPart path="sidebar.groupMenu.remove.drafts" value={{ label: t("session_management.unsent_before_delete") }}>
+      {({ label }) => <>
+        <p className="text-sm text-muted-foreground">{label}</p>
+        <SidebarMenuSub className="m-0 max-h-52 overflow-y-auto border-0 p-0">
+          <NewSessionDraftRow workspaceId={workspaceId} group={group} onOpen={onOpen} />
+        </SidebarMenuSub>
+      </>}
+    </PublicPart>
+    <DialogFooter>
+      <PublicPart path="sidebar.groupMenu.remove.cancel" value={{ label: t("common.cancel") }}>
+        {({ label }) => <DialogClose render={<Button variant="outline" type="button" />}>{label}</DialogClose>}
+      </PublicPart>
+    </DialogFooter>
+  </>;
+}
 
 function SessionGroupActions({ group, groups, workspaceId, count, projectName, onComplete }: {
   projectName?: string;
@@ -2517,43 +2614,45 @@ function SessionGroupActions({ group, groups, workspaceId, count, projectName, o
           <DialogHeader>
             <DialogTitle>{deleteTitle}{section && " · " + projectName}</DialogTitle>
           </DialogHeader>
-          <label className="grid gap-2 text-sm font-medium">
-            {t("session_management.move_sessions_to")}
-            <Select
-              value={deleteDestination}
-              onValueChange={(value) => setDeleteDestination(value ?? UNGROUPED_GROUP_ID)}
-            >
-              <SelectTrigger className="w-full rounded-xl" data-destination-group-id={deleteDestination}>
-                <SelectValue>{deleteDestinationLabel}</SelectValue>
-              </SelectTrigger>
-              <SelectContent align="start">
-                <SelectItem value={UNGROUPED_GROUP_ID}>{ungroupedLabel}</SelectItem>
-                {otherGroups.map((candidate) => (
-                  <SelectItem key={candidate.id} value={candidate.id}>{candidate.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </label>
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline" type="button" />}>
-              {t("common.cancel")}
-            </DialogClose>
-            <Button
-              type="button"
-              variant="destructive"
-              onClick={() => {
-                useSessionManagementStore.getState().removeGroup(
-                  workspaceId,
-                  group.id,
-                  deleteDestination === UNGROUPED_GROUP_ID ? null : deleteDestination,
-                );
-                setDeleteOpen(false);
-                onComplete?.();
-              }}
-            >
-              {t("common.confirm")}
-            </Button>
-          </DialogFooter>
+          <GroupRemoval workspaceId={workspaceId} group={group} onOpen={() => { setDeleteOpen(false); onComplete?.(); }}>
+            <label className="grid gap-2 text-sm font-medium">
+              {t("session_management.move_sessions_to")}
+              <Select
+                value={deleteDestination}
+                onValueChange={(value) => setDeleteDestination(value ?? UNGROUPED_GROUP_ID)}
+              >
+                <SelectTrigger className="w-full rounded-xl" data-destination-group-id={deleteDestination}>
+                  <SelectValue>{deleteDestinationLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectContent align="start">
+                  <SelectItem value={UNGROUPED_GROUP_ID}>{ungroupedLabel}</SelectItem>
+                  {otherGroups.map((candidate) => (
+                    <SelectItem key={candidate.id} value={candidate.id}>{candidate.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </label>
+            <DialogFooter>
+              <DialogClose render={<Button variant="outline" type="button" />}>
+                {t("common.cancel")}
+              </DialogClose>
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={() => {
+                  useSessionManagementStore.getState().removeGroup(
+                    workspaceId,
+                    group.id,
+                    deleteDestination === UNGROUPED_GROUP_ID ? null : deleteDestination,
+                  );
+                  setDeleteOpen(false);
+                  onComplete?.();
+                }}
+              >
+                {t("common.confirm")}
+              </Button>
+            </DialogFooter>
+          </GroupRemoval>
         </DialogContent>
       </Dialog>
     </>

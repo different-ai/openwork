@@ -145,6 +145,7 @@ function isSameTab(left: PanelTab, right: PanelTab) {
       left.preview === right.preview
       && left.target?.id === right.target?.id
       && left.target?.updatedAt === right.target?.updatedAt
+      && left.target?.computerRevision === right.target?.computerRevision
     );
   }
 

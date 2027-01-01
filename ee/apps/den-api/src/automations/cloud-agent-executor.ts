@@ -65,6 +65,7 @@ export type CloudAgentEvent = {
 export type CloudAgentExecution =
   | {
       ok: true
+      answer?: string
       threadId: string
       workspaceId: string
       resultSummary: string
@@ -801,6 +802,7 @@ export async function executeCloudAgent(input: CloudAgentExecutorInput): Promise
     return {
       ok: true,
       threadId: nativeThreadId,
+      answer: resultSummary,
       workspaceId,
       resultSummary: resultSummary.slice(0, RESULT_SUMMARY_LIMIT),
       usage,

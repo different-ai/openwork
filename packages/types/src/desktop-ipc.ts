@@ -579,7 +579,7 @@ export type DesktopCommandMap = {
     args: [input: { sessionId: string; id: string; action: "takeover" | "resume" }];
     result: void;
   };
-  computerSetup: { args: [permission: ComputerPermission]; result: { setupId: string } };
+  computerSetup: { args: [permission: ComputerPermission, mode?: "single"]; result: { setupId: string } };
   computerDismissSetup: { args: [setupId?: string]; result: void };
   computerChoose: { args: [targetId: string]; result: ComputerStatus };
   computerHalt: { args: [sessionId: string]; result: ComputerSnapshot };

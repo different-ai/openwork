@@ -59,6 +59,7 @@ import { WorkbenchPanelGroup, PRIMARY_PANEL_ID, sideChatPanelId } from "./workbe
 import ProviderAuthModal, { type ProviderAuthModalProps } from "../../connections/provider-auth/provider-auth-modal";
 import { RenameSessionModal } from "../modals/rename-session-modal";
 import { AppSidebar } from "../sidebar/app-sidebar";
+import type { ChatHistoryPreview } from "../../../shell/desktop-chat-preview";
 import type { ChatHistoryStatus } from "../sidebar/session-feed";
 import { projectArchive, projectForChat, projectGroup, projectHistory, projectLabel, type ChatProjects } from "../sidebar/chat-projects";
 import { WorkbenchPaneHeader } from "./workbench-pane-header";
@@ -122,6 +123,8 @@ import { FloatingSlotProvider, SessionFloatingLayer } from "../panel/floating-sl
 import { useCloudChatAccess } from "../status/use-desktop-feature";
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope";
 import { SelectionSideChat } from "../links/selection-side-chat";
+import { appendQuoteToDraft } from "../links/selection-quote";
+import { getComposerDraft, useComposerStateStore } from "../surface/composer-state-store";
 import { RetainedArtifactSurface } from "../../dashboard/retained-artifact-surface";
 import { CloudComputerControl } from "../computer/cloud-computer-control";
 import { ComputerControl } from "../computer/computer-control";
@@ -191,13 +194,14 @@ export type SessionPageSidebarProps = {
   workspaceConnectionStateById: Record<string, WorkspaceConnectionState>;
   newTaskDisabled: boolean;
   chatHistoryStatus?: ChatHistoryStatus;
+  chatHistoryPreview?: readonly ChatHistoryPreview[];
   onRetryChatHistory?: () => void;
   sidebarHydratedFromCache: boolean;
   startupPhase: BootPhase;
   onSelectWorkspace: (workspaceId: string) => Promise<boolean> | boolean | void;
   onOpenSession: (workspaceId: string, sessionId: string) => void;
   onPrefetchSession?: (workspaceId: string, sessionId: string) => void | (() => void);
-  onCreateTaskInWorkspace: (workspaceId: string, groupId?: string) => void;
+  onCreateTaskInWorkspace: (workspaceId: string, groupId?: string, sectionId?: string) => void;
   onCreateSplitTaskInWorkspace: (workspaceId: string) => void;
   onCreateTaskWithPrompt?: (
     workspaceId: string,
@@ -698,6 +702,7 @@ export function SessionPage(pageProps: SessionPageProps) {
   const compactChrome = !isMobile && !props.mainContentHeaderActionsRef && (nativeShell || props.serverlessWorkspace === true);
   const nativeSignIn = compactChrome && nativeShell;
   const flatPanes = compactChrome && !props.developerMode && props.primarySurface !== "flat";
+  const showRail = props.developerMode || (!compactChrome && (nativeShell || hasArtifactTargets));
   const [primaryChatElement, setPrimaryChatElement] = useState<HTMLElement | null>(null);
   const computerUse = isElectronRuntime();
   useComputerEndTurn(props.runtimeSessionStatusById, computerUse);
@@ -849,7 +854,7 @@ export function SessionPage(pageProps: SessionPageProps) {
     const sessionId = sourceSessionId ?? panelSessionId ?? undefined;
     if (fileService && !namedApp && target.kind === "file") {
       const preview = target.preview === "external" ? "code" : target.preview;
-      presentFilePreview({ ...target, preview }, sessionId ?? null);
+      presentFilePreview({ ...target, preview, computerRevision: target.computerRevision ?? fileService.revision ?? undefined }, sessionId ?? null);
       return;
     }
     void openSessionFile({ ...runtime, desktop: isElectronRuntime(), officeVisualReview }, target, options, sessionId,
@@ -1678,7 +1683,7 @@ export function SessionPage(pageProps: SessionPageProps) {
       workspaceRoot={props.selectedWorkspaceRoot}
       runPages={runPages}
       fileService={fileService}
-      fileActionController={fileActionController}
+      fileActionController={fileService ? undefined : fileActionController}
       onClose={closeRightPane}
       compactChrome={compactChrome}
       titlebar={flatPanes}
@@ -1715,8 +1720,8 @@ export function SessionPage(pageProps: SessionPageProps) {
             className={cn(
               "window-titlebar relative flex shrink-0 items-center justify-between gap-3 border-b border-border bg-dls-surface px-3 electron:titlebar-drag @container/titlebar lg:px-4 mac:bg-transparent",
               "[&_[data-session-centered-title]]:absolute [&_[data-session-centered-title]]:left-1/2 [&_[data-session-centered-title]]:max-w-[32%] [&_[data-session-centered-title]]:-translate-x-1/2 lg:[&_[data-session-title-panel-open=true]]:left-[calc(50%-9.375rem)]",
-              props.mainContentHeaderActionsRef ? "min-h-13" : flatPanes ? "lg:px-3" : compactChrome && !props.developerMode ? "lg:pr-2" : "lg:pr-1",
-              props.primarySurface !== "flat" && "lg:border-b-0",
+              props.mainContentHeaderActionsRef ? "min-h-13" : flatPanes ? "lg:px-3" : !showRail ? "lg:pr-2" : "lg:pr-1",
+              props.primarySurface !== "flat" && "lg:border-b-0 lg:bg-transparent",
               (!shellConfig.sidebar || !sidebarOpen || isMobile) && "mac:mac-window-controls-inset",
             )}
           >
@@ -1825,7 +1830,7 @@ export function SessionPage(pageProps: SessionPageProps) {
             {props.mainContentHeaderActionsRef ? (
               <div ref={props.mainContentHeaderActionsRef} className="shrink-0 titlebar-no-drag" />
             ) : <div className="flex shrink-0 items-center gap-1.5 text-gray-10 titlebar-no-drag">
-              {parentSideChatsEnabled && canRenderSplitSurface && !props.primarySlot && !hasMainContentTakeover ? (
+              {parentSideChatsEnabled && canRenderSplitSurface && sidePanes.length > 1 && !props.primarySlot && !hasMainContentTakeover ? (
                 <PublicPart path="session.header.maximize" active={layoutActive} value={{ label: t("session_management.maximize_main_chat"), Icon: PanelRightClose, disabled: sidePanes.some(pane => !canCloseSideChatPane(pane, true)) }}>
                   {({ label, Icon, disabled }) => <Button variant="ghost" size="icon-sm" aria-label={label} title={label} disabled={disabled} onClick={maximizeMain}>
                     <Icon size={16} strokeWidth={1.5} />
@@ -2000,7 +2005,7 @@ export function SessionPage(pageProps: SessionPageProps) {
     />
   );
 
-  const rail = !compactChrome || props.developerMode ? (
+  const rail = showRail ? (
     <aside className={cn("w-10 shrink-0 flex-col items-center gap-1 px-1 py-2 text-muted-foreground mac:titlebar-no-drag", props.developerMode ? "flex" : "hidden", props.primarySurface !== "flat" && "lg:flex")}>
       {!compactChrome ? <>
         {isElectronRuntime() && browserPresentation.enabled ? <BrowserRailButton controller={browserPresentation} /> : isElectronRuntime() ? (
@@ -2021,7 +2026,7 @@ export function SessionPage(pageProps: SessionPageProps) {
             </Button>}
           </PublicPart>
         ) : null}
-        <PublicPart path="session.frame.rail.files" active={layoutActive} value={{ label: "Files", Icon: FileText, pressed: filesRailActive, count: artifactTargetCount }}>
+        {hasArtifactTargets ? <PublicPart path="session.frame.rail.files" active={layoutActive} value={{ label: "Files", Icon: FileText, pressed: filesRailActive, count: artifactTargetCount }}>
           {({ label, Icon }) => <Button
             variant="ghost"
             size="icon-sm"
@@ -2035,13 +2040,11 @@ export function SessionPage(pageProps: SessionPageProps) {
             aria-pressed={filesRailActive}
           >
             <Icon size={15} />
-            {artifactTargetCount > 0 ? (
-              <span className="absolute right-0 top-0 flex min-w-3.5 translate-x-1 -translate-y-1 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold leading-3 text-primary-foreground">
-                {artifactTargetCount > 9 ? "9+" : artifactTargetCount}
-              </span>
-            ) : null}
+            <span className="absolute right-0 top-0 flex min-w-3.5 translate-x-1 -translate-y-1 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold leading-3 text-primary-foreground">
+              {artifactTargetCount > 9 ? "9+" : artifactTargetCount}
+            </span>
           </Button>}
-        </PublicPart>
+        </PublicPart> : null}
       </> : null}
       <DebugRailSlot />
     </aside>
@@ -2087,6 +2090,7 @@ export function SessionPage(pageProps: SessionPageProps) {
           onCloseSidePane={parentSideChatsEnabled ? closeSplitPane : undefined}
           workspaceSessionGroups={sidebarSessionGroups}
           chatHistoryStatus={props.sidebar.chatHistoryStatus}
+          chatHistoryPreview={props.sidebar.chatHistoryPreview}
           onRetryChatHistory={props.sidebar.onRetryChatHistory}
           selectedWorkspaceId={props.sidebar.selectedWorkspaceId}
           developerMode={props.sidebar.developerMode}
@@ -2153,7 +2157,7 @@ export function SessionPage(pageProps: SessionPageProps) {
           <FloatingSlotProvider>
           {flatPanes ? null : sessionHeader}
 
-          <div className={cn("flex min-h-0 flex-1 max-lg:p-0", props.primarySurface !== "flat" && "lg:pb-2 lg:pl-2", props.primarySurface !== "flat" && compactChrome && !props.developerMode && "lg:pr-2")}>
+          <div className={cn("flex min-h-0 flex-1 max-lg:p-0", props.primarySurface !== "flat" && "lg:pb-2 lg:pl-2", props.primarySurface !== "flat" && !showRail && "lg:pr-2")}>
           <SessionFrame
             active={layoutActive}
             narrow={isMobile}
@@ -2313,10 +2317,22 @@ export function SessionPage(pageProps: SessionPageProps) {
                         ) : null}
                         <div className="min-h-0 flex-1" ref={setPrimaryChatElement}>
                           {props.onStartSideChatWithQuote ? (
-                            <SelectionSideChat scope={primaryChatElement} onStart={props.onStartSideChatWithQuote} />
+                            <SelectionSideChat
+                              key={props.selectedSessionId}
+                              scope={primaryChatElement}
+                              onStart={props.onStartSideChatWithQuote}
+                              onAdd={currentSessionArchive?.archived ? undefined : (text) => {
+                                const id = props.selectedSessionId;
+                                if (!id) return;
+                                const composer = useComposerStateStore.getState();
+                                composer.setDraft(id, appendQuoteToDraft(getComposerDraft(composer, id), text));
+                                focusPaneComposerSoon("primary");
+                              }}
+                            />
                           ) : null}
                           <SessionSurface
                             {...props.surface!}
+                            computerFiles={fileService}
                             client={props.openworkServerClient}
                             sandboxBackend={props.selectedWorkspaceDisplay.sandboxBackend}
                             environmentClient={props.environmentClient}
@@ -2392,7 +2408,7 @@ export function SessionPage(pageProps: SessionPageProps) {
                       </div>}
                     </PublicPart>
                   ) : (
-                    <div ref={props.startupComposerRef} className={cn("flex flex-1 items-center justify-center max-lg:h-full max-lg:min-h-0", projectPage ? "lg:pt-2 lg:pb-8" : "lg:py-16")}>
+                    <div ref={props.startupComposerRef} className={cn("flex flex-1 items-center justify-center max-lg:h-full max-lg:min-h-0", projectPage ? "lg:pt-2 lg:pb-8" : "lg:pt-[max(2rem,16dvh)] lg:pb-16")}>
                       <SessionEmptyHero
                         busy={Boolean(props.startupComposerRef)}
                         onLibraryStart={props.onLibraryStart}

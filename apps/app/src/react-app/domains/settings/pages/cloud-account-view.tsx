@@ -203,7 +203,7 @@ const permissionLabels = {
   allowZenModel: "Use the free starter model",
   allowMultipleWorkspaces: "Create more workspaces",
   allowControlSettings: "Change app settings",
-  allowManageExtensions: "Add tools, skills & MCP servers",
+  allowManageExtensions: "Add tools, skills & connectors",
   allowBuiltInExtensions: "Use built-in extensions",
   allowAlphaUpdates: "Try experimental updates",
   showWelcomePage: "Show welcome page",

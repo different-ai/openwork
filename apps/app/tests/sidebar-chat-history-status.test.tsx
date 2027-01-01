@@ -32,6 +32,7 @@ function status(groups: WorkspaceSessionGroup[], workspacesLoading = false) {
 test("history is ready only once every expected workspace has answered", () => {
   expect(status([], true)).toBe("loading");
   expect(status([])).toBe("ready");
+  expect(chatHistoryStatus([], { selectedWorkspaceId: "", workspacesLoading: false, workspacesFailed: true })).toBe("failed");
   expect(status([group("selected", "local", "ready"), group("other", "local", "loading")])).toBe("loading");
   expect(status([group("selected", "remote", "loading")])).toBe("loading");
   expect(status([group("selected", "local", "ready"), group("other", "remote", "loading")])).toBe("ready");

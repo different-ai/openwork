@@ -176,3 +176,47 @@ test("a focus command goes to the selected pane even when the previous editor is
     client.clear(); host.remove();
   }
 });
+
+test("a signed-out draft stays editable and sends once a model is available", async () => {
+  const { DenAuthContext } = await import("../src/react-app/kernel/den-auth-context");
+  const { NewTaskComposer } = await import("../src/react-app/domains/session/chat/new-task-composer");
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const client = new QueryClient();
+  const sent: string[] = [];
+  const draft = "Please review the latest draft";
+  const workspaceId = "personal";
+  async function show(modelID: string, modelUnavailable: boolean) {
+    const context = { ...composerProps(""), client: null, workspaceId, destination: { workspaceId },
+      selectedModel: { providerID: modelID ? "studio" : "", modelID }, modelUnavailable };
+    await act(async () => root.render(<QueryClientProvider client={client}>
+      <DenAuthContext.Provider value={{ status: "signed_out", isSignedIn: false, user: null, verifiedIdentity: null, error: null, refresh: async () => {} }}>
+        <NewTaskComposer context={context} busy={false} draft={draft} onDraftChange={noop} onRunTask={prompt => { sent.push(prompt); }} />
+      </DenAuthContext.Provider>
+    </QueryClientProvider>));
+    await settle();
+    const send = host.querySelector<HTMLButtonElement>('[data-public-ui="composer.button.send"]');
+    if (!send) throw new Error("Missing send button");
+    return send;
+  }
+  try {
+    for (const unavailable of [false, true]) {
+      const button = await show("", unavailable);
+      expect(button.disabled).toBe(true);
+      const editor = host.querySelector<HTMLElement>("[data-composer-editor]");
+      expect(editor?.textContent).toContain(draft);
+      expect(editor?.getAttribute("contenteditable")).toBe("true");
+      await act(async () => button.click());
+      expect(sent).toEqual([]);
+    }
+    const ready = await show("alpha", false);
+    expect(ready.disabled).toBe(false);
+    await act(async () => ready.click());
+    expect(sent).toEqual([draft]);
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    host.remove();
+  }
+});

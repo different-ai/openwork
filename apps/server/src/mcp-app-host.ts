@@ -2,6 +2,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { MCP_APP_LAUNCH_TOOL_NAME, MCP_APP_PARALLEL_RESOLVE_CAPABILITY } from "@openwork/types/mcp-app";
 import { timeMcpApp } from "@openwork/types/mcp-app-timing";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { dedicatedViewResponse } from "./mcp-app-sandbox.js";
 import { createHash, randomUUID } from "node:crypto";
 import { SSEClientTransport, SseError } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -92,6 +93,8 @@ function stripProviderHostActions(value: unknown): unknown {
 }
 
 export type McpAppResource = {
+  access?: { dedicated: boolean; devices: ("camera" | "microphone")[] };
+  provider?: { id: string; name: string; connectionId?: string; viewKey?: string };
   hostConnectionActions?: true;
   launchId?: string;
   refresh?: { resourceDigest: string; expiresAt: number };
@@ -106,6 +109,7 @@ export type McpAppResource = {
 export type McpAppLaunchContext = { sessionId: string | null; readOnly: boolean; engine?: "v1" | "v2" };
 
 type McpAppLaunch = {
+  view?: { key: string; id: string; html: string; csp: McpAppCsp; capture: boolean };
   workspaceId: string;
   workspaceRoot: string;
   sessionId: string | null;
@@ -138,6 +142,20 @@ export function releaseMcpAppLaunch(serverConfig: ServerConfig, workspaceId: str
   const released = launches.get(launchId)?.workspaceId === workspaceId && launches.delete(launchId);
   if (released) closeLaunchSessions(launchId);
   return released;
+}
+
+export function serveMcpView(config: ServerConfig, request: Request, url: URL): Response | null {
+  const authority = (request.headers.get("host") ?? url.host).toLowerCase();
+  if (!/^mcp-[^.]+\.localhost\.?(?::[0-9]+)?$/.test(authority)) return null;
+  if (request.method === "GET" && request.headers.get("sec-fetch-dest") === "iframe") {
+    for (const { view } of liveLaunches(config).values()) {
+      if (view && authority === `mcp-${view.id}.localhost${url.port ? ":" + url.port : ""}`
+        && url.pathname === `/view/${view.key}`) {
+        return dedicatedViewResponse(view.html, view.csp, view.capture);
+      }
+    }
+  }
+  return new Response(null, { status: 404 });
 }
 
 function staleLaunch(): McpAppHostError {
@@ -189,7 +207,12 @@ function bindLaunch(input: { serverConfig: ServerConfig; workspaceId: string; wo
   const expiresAt = Date.now() + LAUNCH_TTL_MS;
   const resourceDigest = input.context.sessionId === null && toolVisibility(tool, "app") && !toolRequiresApproval(tool)
     ? mcpAppResourceDigest(app) : undefined;
+  const provider = app.provider;
+  const view = app.access?.dedicated && provider
+    ? { key: randomUUID(), id: provider.id, html: app.html, csp: app.csp, capture: app.access.devices.length > 0 && !app.csp.frameDomains.length } : undefined;
+  if (view && provider) app = { ...app, provider: { ...provider, viewKey: view.key } };
   launches.set(launchId, {
+    view,
     workspaceId: input.workspaceId, workspaceRoot: input.workspaceRoot, sessionId: input.context.sessionId,
     engine: input.context.engine ?? "v1",
     serverName: app.serverName, toolName: app.toolName, resourceUri: app.resourceUri,
@@ -284,18 +307,21 @@ function domainList(value: unknown): string[] {
   return Array.from(new Set(domains as string[]));
 }
 
-function resourcePresentationMeta(value: unknown): { csp: McpAppCsp; prefersBorder: boolean } {
+function appProvider(workspaceId: string, fingerprint: string, server: string, name: string, connectionId?: string) {
+  const id = createHash("sha256").update(JSON.stringify([workspaceId, fingerprint, server, connectionId])).digest("hex").slice(0, 32);
+  return { id, name, connectionId };
+}
+
+function resourcePresentationMeta(value: unknown): Pick<McpAppResource, "csp" | "prefersBorder" | "access"> {
   const meta = isRecord(value) ? value : {};
   const ui = isRecord(meta.ui) ? meta.ui : {};
   const csp = isRecord(ui.csp) ? ui.csp : {};
   const permissions = isRecord(ui.permissions) ? ui.permissions : {};
-  if (Object.keys(permissions).length > 0 || ui.domain !== undefined) {
-    throw new McpAppHostError(
-      "unsupported_resource_permissions",
-      "This OpenWork host slice does not grant device permissions or dedicated sandbox origins.",
-    );
-  }
+  const dedicated = typeof ui.domain === "string" && ui.domain.length <= 253
+    && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(ui.domain);
+  const devices = (["microphone", "camera"] as const).filter(key => isRecord(permissions[key]));
   return {
+    ...(dedicated || devices.length ? { access: { dedicated, devices } } : {}),
     csp: {
       connectDomains: domainList(csp.connectDomains),
       resourceDomains: domainList(csp.resourceDomains),
@@ -306,9 +332,9 @@ function resourcePresentationMeta(value: unknown): { csp: McpAppCsp; prefersBord
   };
 }
 
-function mcpAppResourceDigest({ html, csp, prefersBorder }: Pick<McpAppResource, "html" | "csp" | "prefersBorder">): string {
+function mcpAppResourceDigest({ html, csp, prefersBorder, access }: Pick<McpAppResource, "html" | "csp" | "prefersBorder" | "access">): string {
   return createHash("sha256").update(JSON.stringify({
-    html,
+    html, access,
     csp: {
       connectDomains: [...csp.connectDomains].sort(),
       resourceDomains: [...csp.resourceDomains].sort(),
@@ -620,7 +646,7 @@ async function privateConnectMcpConfigUntimed(input: {
   workspaceId: string;
   connectionId?: string;
   serverName?: string;
-}): Promise<{ serverName: string; config: Record<string, unknown> } | null> {
+}): Promise<{ serverName: string; name: string; config: Record<string, unknown> } | null> {
   if (input.connectionId === undefined && !input.serverName?.startsWith(CONNECT_MCP_APP_HOST_NAME_PREFIX)) return null;
   let descriptor = await findOpenWorkConnectMcpAppHostServer(
     input.serverConfig,
@@ -656,6 +682,7 @@ async function privateConnectMcpConfigUntimed(input: {
   if (!appHostAuthorization) throw connectCatalogError("missing_app_host_auth");
   return {
     serverName: connectMcpAppHostName(descriptor.connectionId),
+    name: descriptor.name,
     config: {
       type: "remote",
       url: descriptor.url,
@@ -914,6 +941,7 @@ export async function resolveMcpAppResource(input: {
         const presentation = resourcePresentationMeta(resource.meta);
         return {
           app: {
+            provider: appProvider(input.workspaceId, fingerprint, item.name, remoteUrl(item.config)?.host ?? item.name),
             serverName: item.name,
             toolName: tool.name,
             resourceUri,
@@ -1012,6 +1040,7 @@ export async function resolveConnectMcpAppResource(input: {
 
     return {
       app: {
+        provider: appProvider(input.workspaceId, fingerprint, serverName, item.name, input.launch.connectionId),
         serverName,
         toolName: tool.name,
         resourceUri,
@@ -1074,6 +1103,7 @@ export async function resolveSameServerMcpAppResource(input: {
         const resource = findHtmlResource(resourceUri, read);
         return {
           app: {
+            provider: appProvider(input.workspaceId, fingerprint, item.name, remoteUrl(item.config)?.host ?? item.name),
             serverName: item.name,
             toolName: launchTool.name,
             resourceUri,

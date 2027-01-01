@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startupSummaryPhases } from "./startup-log.mjs";
@@ -38,6 +38,22 @@ const validEntry = (entry) => entry && typeof entry.event === "string" && entry.
 const validMarker = (marker) => marker && uuidPattern.test(marker.id) && typeof marker.version === "string"
   && CHECKPOINTS.includes(marker.checkpoint);
 
+const isDuration = value => Number.isSafeInteger(value) && value >= 0;
+
+function engineTimeoutProperties(error) {
+  // Embedded startup may pair the original error with a cleanup failure.
+  const cause = error instanceof AggregateError ? error.errors[0] : error;
+  const code = cause?.code;
+  if (code !== "ENGINE_START_TIMEOUT" && code !== "ENGINE_HEALTH_TIMEOUT") return null;
+  return {
+    failure_code: code,
+    engine_version: code === "ENGINE_START_TIMEOUT" ? "v1" : "v2",
+    ...(isDuration(cause.configuredTimeoutMs) && { configured_timeout_ms: cause.configuredTimeoutMs }),
+    ...(isDuration(cause.effectiveTimeoutMs) && { effective_timeout_ms: cause.effectiveTimeoutMs }),
+    ...(isDuration(cause.engineWaitMs) && { engine_wait_ms: cause.engineWaitMs }),
+  };
+}
+
 /** The active marker and its recovered event share one atomic commit. */
 export function createDesktopAnalytics({
   directory, version, allowed, fetchBatch, now = Date.now,
@@ -64,6 +80,8 @@ export function createDesktopAnalytics({
   let dirty = false;
   let startupSummary = null;
   let startupSummaryQueued = false;
+  let engineTimeout = null;
+  let retryContext = null;
 
   function queueStartupSummary() {
     if (!store.anonymousId || !startupSummary || startupSummaryQueued || closed) return;
@@ -73,10 +91,23 @@ export function createDesktopAnalytics({
     startupSummary = null;
   }
 
-  function finishStartup(outcome) {
+  function finishStartup(outcome, context = {}) {
     if (!allowed || closed || !summarizeStartup || startupSummary || startupSummaryQueued) return;
     const summary = summarizeStartup(outcome);
+    const details = {};
+    if (Number.isSafeInteger(context?.run_number) && context.run_number > 0) {
+      details.run_number = context.run_number;
+      details.startup_type = context.run_number === 1 ? "first" : "returning";
+    }
+    if (["windows", "mac", "linux", "other"].includes(context?.os)) details.os = context.os;
+    if (typeof context?.official_build === "boolean") details.official_build = context.official_build;
+    if (outcome === "failed" && engineTimeout && context?.failure_reason === "engine_start_failed") {
+      Object.assign(details, engineTimeout);
+      retryContext = { original_failure_code: engineTimeout.failure_code, engine_version: engineTimeout.engine_version };
+    }
+    engineTimeout = null;
     const properties = {
+      ...details,
       launch_id: launchId, app_version: version, outcome, stalled: summary.stalled === true,
       failed_phase: outcome === "failed" && startupSummaryPhases.includes(summary.failed_phase) ? summary.failed_phase : null,
     };
@@ -84,11 +115,18 @@ export function createDesktopAnalytics({
       for (const prefix of ["phase_ms.", "phase_open_ms."]) {
         const key = prefix + phase;
         const ms = summary[key];
-        if (Number.isSafeInteger(ms) && ms >= 0) properties[key] = ms;
+        if (isDuration(ms)) properties[key] = ms;
       }
     }
     startupSummary = { properties, timestamp: new Date(now()).toISOString() };
     queueStartupSummary();
+    // Launch-level timings belong on the terminal event. The summary carries
+    // independent phase measurements, including work still in progress.
+    return {
+      ...details,
+      ...(isDuration(summary.startup_duration_ms) && { startup_duration_ms: summary.startup_duration_ms }),
+      ...(startupSummaryPhases.includes(summary.last_completed_phase) && { last_completed_phase: summary.last_completed_phase }),
+    };
   }
 
   function commit(/** @type {Store} */ next) {
@@ -105,6 +143,8 @@ export function createDesktopAnalytics({
   }
 
   function clear() {
+    engineTimeout = null;
+    retryContext = null;
     resourceMonitor?.configure(null);
     destination = null;
     store = empty();
@@ -235,13 +275,34 @@ export function createDesktopAnalytics({
       schedule();
       return true;
     },
+    runtimeSettled(outcome, error = undefined) {
+      if (!allowed || closed) return;
+      if (!startupSummary && !startupSummaryQueued) {
+        engineTimeout = outcome === "failed" ? engineTimeoutProperties(error) : null;
+      } else if (retryContext && destination) {
+        // Reload reuses the launch ID. Count only the next runtime attempt, not later restarts.
+        append(entry("startup_retry_outcome", {
+          launch_id: launchId, app_version: version, ...retryContext,
+          retry_outcome: outcome === "ready" ? "runtime_ready" : "runtime_failed",
+        }, store.anonymousId));
+        retryContext = null;
+      }
+    },
     enqueue(event, /** @type {Properties} */ properties) {
-      if (event === "startup_phase_summary") return true; // Main owns this event and its fields.
-      if (event === "startup_ready" || event === "startup_failed") finishStartup(event === "startup_ready" ? "ready" : "failed");
+      if (event === "startup_phase_summary" || event === "startup_retry_outcome") return true;
+      const terminal = event === "startup_ready" || event === "startup_failed";
+      const details = terminal ? finishStartup(event === "startup_ready" ? "ready" : "failed", properties) : undefined;
       if (!destination || closed) return false;
       if (typeof event === "string" && properties && typeof properties === "object" && !Array.isArray(properties)) {
         const who = typeof properties.distinct_id === "string" ? properties.distinct_id : store.anonymousId;
-        append(entry(event, { ...properties, launch_id: launchId }, who));
+        const fields = { ...properties, launch_id: launchId };
+        if (terminal) {
+          // Only a native deadline can identify an engine timeout.
+          for (const key of ["failure_code", "engine_version", "configured_timeout_ms", "effective_timeout_ms",
+            "engine_wait_ms", "startup_duration_ms", "last_completed_phase", "startup_type"]) delete fields[key];
+          Object.assign(fields, details);
+        }
+        append(entry(event, fields, who));
       }
       return true;
     },
@@ -287,4 +348,40 @@ export async function postAnalyticsBatch(fetcher, { host, key }, batch, signal) 
   }
   const { status } = await response.json();
   return status === "Ok" || status === 1;
+}
+
+export function registerDesktopAnalyticsIpc({ ipcMain, desktopAnalytics, getMainWindow }) {
+  const fromAnalyticsFrame = (event) => {
+    const mainWindow = getMainWindow();
+    return Boolean(mainWindow && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame);
+  };
+  ipcMain.on("openwork:analytics:launch-id", (event) => {
+    event.returnValue = fromAnalyticsFrame(event) ? desktopAnalytics?.launchId ?? null : null;
+  });
+  const configure = (config) => {
+    const analyticsDestination = config?.host === "https://us.i.posthog.com"
+      && typeof config.key === "string" && /^phc_[A-Za-z0-9]{1,124}$/.test(config.key) && typeof config.distinctId === "string"
+      ? { host: config.host, key: config.key, distinctId: config.distinctId } : null;
+    const fingerprint = analyticsDestination
+      ? createHash("sha256").update(`${analyticsDestination.host}\n${analyticsDestination.key}`).digest("hex") : "";
+    return desktopAnalytics?.configure(analyticsDestination, fingerprint) === true;
+  };
+  ipcMain.on("openwork:analytics:configure", (event, config) => {
+    // Electron sends the first assignment immediately. Reply once, after consent is checked.
+    let enabled = false;
+    try {
+      enabled = fromAnalyticsFrame(event) && configure(config);
+    } catch {
+      // A failed configuration must still release the synchronous renderer call.
+    }
+    event.returnValue = enabled;
+  });
+  ipcMain.handle("openwork:analytics:enqueue", (event, name, properties) => fromAnalyticsFrame(event)
+    && desktopAnalytics?.enqueue(name, properties) === true);
+  ipcMain.on("openwork:analytics:flush", (event) => {
+    if (fromAnalyticsFrame(event)) void desktopAnalytics?.flush();
+  });
+  ipcMain.on("openwork:analytics:ready", (event) => {
+    if (fromAnalyticsFrame(event)) desktopAnalytics?.advance("app_ready");
+  });
 }

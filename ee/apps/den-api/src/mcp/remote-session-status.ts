@@ -34,6 +34,7 @@ export type RemoteSessionStatusSources = {
   computerLabels: () => Promise<ReadonlyMap<string, string>>
   cloud: () => Promise<RemoteSessionStatusCloud>
   delegatedCloud?: () => Promise<RemoteSessionStatusCloud>
+  copiedCloud?: (id: string) => Promise<boolean>
   watchCloud?: (sessionId: string, wake: () => void) => (() => void) | null
 }
 
@@ -210,8 +211,14 @@ export async function readRemoteSessionStatus(
   const commands = threads.filter((thread) => thread.kind === "command")
   const clouds = threads.filter((thread) => thread.kind === "cloud")
   const cloudAccess = new Map<typeof sources.cloud, Promise<RemoteSessionStatusCloud>>()
-  const cloud = (id: string) => {
-    const resolve = sources.delegatedCloud && isDelegatedChatId(id) ? sources.delegatedCloud : sources.cloud
+  const destinations = new Map<string, boolean>()
+  const cloud = async (id: string) => {
+    if (!destinations.has(id) && sources.copiedCloud && !isDelegatedChatId(id)) {
+      const copied = await sources.copiedCloud(id).catch(() => null)
+      if (copied === null) return null
+      destinations.set(id, copied)
+    }
+    const resolve = sources.delegatedCloud && (isDelegatedChatId(id) || destinations.get(id)) ? sources.delegatedCloud : sources.cloud
     const current = cloudAccess.get(resolve)
     if (current) return current
     const pending = resolve().then(access => {

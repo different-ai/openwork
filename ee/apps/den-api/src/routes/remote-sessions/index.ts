@@ -1,3 +1,4 @@
+import { openWebCodingSessions } from "../../cloud-coding/tasks.js"
 import type { Hono } from "hono"
 import { bodyLimit } from "hono/body-limit"
 import { streamSSE } from "hono/streaming"
@@ -17,6 +18,8 @@ import {
   remoteSessionStreamUpdateEventSchema,
   remoteSessionTailResponseSchema,
 } from "@openwork/types/den/remote-sessions"
+import { callerOf } from "../../drives/connection.js"
+import { cloudWorkspace, queueCloudFiles } from "../../drives/workspaces.js"
 import { requireFeature } from "../../features.js"
 import { jsonValidator, orgMemberRoute, paramValidator, queryValidator, type OrganizationContextVariables } from "../../middleware/index.js"
 import { invalidRequestSchema, jsonResponse, notFoundSchema, textResponse, unauthorizedSchema } from "../../openapi.js"
@@ -152,6 +155,14 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
       const result = await cloudChatOperation({
         organizationId: context.organization.id, userId: context.currentMember.userId, signal: c.req.raw.signal,
       }, { kind: "list", cursor: c.req.valid("query").cursor }, cloudDeps)
+      if (result.status === 200 && "chats" in result.payload && result.payload.chats.length) {
+        const sessions = await openWebCodingSessions({
+          organizationId: context.organization.id, memberId: context.currentMember.id,
+        }, result.payload.chats.map(chat => chat.sessionId)).catch(() => new Set<string>())
+        for (const chat of result.payload.chats) {
+          if (sessions.has(chat.sessionId)) chat.hasOpenWebCodingTask = true
+        }
+      }
       return c.json(result.payload, result.status)
     },
   )
@@ -171,6 +182,9 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
       const result = await cloudChatOperation({
         organizationId: context.organization.id, userId: context.currentMember.userId, signal: c.req.raw.signal,
       }, { kind: "create", chat: c.req.valid("json") }, cloudDeps)
+      if (result.status === 200 && context.features.personalDrives) {
+        await cloudWorkspace(callerOf(context)).catch(() => console.warn("drive_workspace_unavailable"))
+      }
       return c.json(result.payload, result.status)
     },
   )
@@ -185,7 +199,7 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
       return { payload: openWorkWebAccessRequiredPayload(), status: 403 as const }
     }
     const result = await executeRemoteSessionCapability({
-      action, cloudOnly,
+      action, cloudOnly, chatAndProjects: context.features.chatAndProjects,
       organizationId,
       userId,
       hasWriteScope: true,
@@ -301,7 +315,12 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
     bodyLimit({ maxSize: 30 * 1024 * 1024, onError: (c) => c.json({ error: "payload_too_large", message: "The message is too large to send." }, 413) }),
     jsonValidator(z.union([remoteSessionSendBodySchema.and(legacyTarget), cloudChatSendRequestSchema.and(explicitCloudChatTarget)])),
     async (c) => {
-      const result = await run(c.get("organizationContext"), c.req.raw.signal, "send", c.req.valid("json"))
+      const context = c.get("organizationContext")
+      const body = c.req.valid("json")
+      const result = await run(context, c.req.raw.signal, "send", body)
+      if (context?.features.personalDrives && (result.status === 200 || result.status === 202) && body.cloudChat && "files" in body && body.files?.length && body.messageId) {
+        await queueCloudFiles(callerOf(context), { sessionId: body.sessionId, messageId: body.messageId, files: body.files }).catch(() => console.warn("drive_attachment_queue_failed"))
+      }
       c.header("Cache-Control", "no-store")
       return c.json(result.payload, result.status)
     },

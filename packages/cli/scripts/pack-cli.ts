@@ -52,6 +52,7 @@ function addModuleRuntime(cliRoot: string, files: PackedEntry[]) {
   files.push(
     { rel: "src/extension-schema.ts", content: Buffer.from(extensions), mode: 0o644 },
     { rel: "src/channel-api.ts", full: join(types, "src", "channel-api.ts"), mode: 0o644 },
+    { rel: "src/media-api.ts", full: join(types, "src", "media-api.ts"), mode: 0o644 },
     { rel: "src/workspace-api.ts", full: join(types, "src", "workspace-api.ts"), mode: 0o644 },
     { rel: "src/model-behavior-api.ts", full: join(types, "src", "model-behavior-api.ts"), mode: 0o644 },
     { rel: "src/model-behavior-schema.ts", full: join(types, "src", "model-behavior.ts"), mode: 0o644 },
@@ -74,11 +75,12 @@ function addModuleRuntime(cliRoot: string, files: PackedEntry[]) {
   }
 }
 
-export function buildCliTarGz(cliRoot: string, nativeModules: { name: string; root: string }[] = []): Buffer {
+export function buildCliTarGz(cliRoot: string, nativeModules: { name: string; root: string }[] = [], extra: PackedEntry[] = []): Buffer {
   const files: PackedEntry[] = [];
   collectFiles(cliRoot, join(cliRoot, "bin"), files);
   collectFiles(cliRoot, join(cliRoot, "src"), files);
   addModuleRuntime(cliRoot, files);
+  files.push(...extra);
   for (const { name, root } of nativeModules) {
     const entries: PackedEntry[] = [];
     collectFiles(root, root, entries);

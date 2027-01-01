@@ -57,6 +57,7 @@ async function mount(organization: Organization) {
     const payload = path === "/v1/app-version"
       ? { minAppVersion: "1.0.0", latestAppVersion: "2.0.0", publishedDesktopVersions: ["1.0.0", "2.0.0", "3.0.0"] }
       : path === "/v1/org/gateway-ip-notifications" ? { notifyAdmins: true, contacts: [] }
+      : path === "/v1/org/drive" ? { connection: null }
       : { version: "private-version" };
     return { response: new Response(), payload, text: JSON.stringify(payload) };
   });
@@ -281,6 +282,55 @@ test("Gateway IP additions follow the cloud deployment and organization update p
   }
 });
 
+test("Drive additions cannot access credentials or submit storage settings, and revocation clears the draft", async () => {
+  const { OrgSettingsScreen } = await import("../app/(den)/dashboard/_components/org-settings-screen");
+  const fields: object[] = [];
+  const { container, button, initial, draw, close } = await mount({
+    drives: {
+      title: "File storage",
+      editor: { secretKey: { after: [{ id: "help", render: props => {
+        fields.push(props);
+        return <button>Storage help</button>;
+      } }] } },
+    },
+  });
+  const screen = <OrgSettingsScreen />;
+  const secret = () => container.querySelector<HTMLInputElement>("#drive-secret-key");
+  try {
+    await draw(screen);
+    expect(container.querySelector("#personal-drives")).toBeNull();
+    if (!initial.orgContext) throw new Error("Missing organization");
+    initial.orgContext.features.personalDrives = true;
+    await draw(screen);
+    expect(container.querySelector("#personal-drives")?.textContent).toContain("File storage");
+    await act(async () => button("Connect storage").click());
+    const input = secret();
+    if (!input) throw new Error("Missing storage key");
+    await act(async () => edit(input, "example-draft"));
+    expect(input.value).toBe("example-draft");
+    expect(input.form).toBeTruthy();
+    expect(input.form).toBe(button("Test and save").form);
+    expect(button("Storage help").form).toBeNull();
+    expect(fields.length).toBeGreaterThan(0);
+    expect(fields.every(props => Object.keys(props).length === 0)).toBe(true);
+    await draw(screen, initial, false);
+    expect(secret()).toBe(input);
+    expect(input.value).toBe("example-draft");
+    expect(container.textContent).not.toContain("Storage help");
+    const readOnly = org([]);
+    if (!readOnly.orgContext) throw new Error("Missing organization");
+    readOnly.orgContext.features.personalDrives = true;
+    await draw(screen, readOnly);
+    expect(secret()).toBeNull();
+    expect(container.textContent).not.toContain("Connect storage");
+    await draw(screen);
+    await act(async () => button("Connect storage").click());
+    expect(secret()?.value).toBe("");
+  } finally {
+    await close();
+  }
+});
+
 test("computer, version and model presentation never grant policy or destination access", async () => {
   const { OrgSettingsScreen } = await import("../app/(den)/dashboard/_components/org-settings-screen");
   const fields: object[] = [];
@@ -417,6 +467,7 @@ test("brand additions cannot inspect previews, form values or file metadata, and
 test("untyped features cannot replace native identity, policy, branding or save decisions", () => {
   for (const patch of [
     { identity: { name: { render: () => null } } }, { identity: { identifier: { copy: { action: () => {} } } } },
+    { drives: { editor: { save: { action: () => {} } } } }, { drives: { editor: { accessKey: { render: () => null } } } },
     { domains: { restriction: { visible: false } } }, { domains: { editor: { disabled: false } } },
     { desktop: { updates: { wrap: () => null } } }, { desktop: { versions: { option: { visible: false } } } },
     { models: { providers: { action: () => {} } } }, { webOrigins: { visible: false } },

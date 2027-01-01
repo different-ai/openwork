@@ -1,3 +1,4 @@
+import { driveFeatures } from "../drives/connection.js"
 import { resolveCloudCodingCaller } from "../cloud-coding/caller.js"
 import { registerNativeMcpEvents } from "../native-mcp-events/mcp.js"
 import { eventThreadForPrincipal } from "../mcp-events/context.js"
@@ -648,7 +649,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       cloudCodingCaller,
       redirectUriBase,
       generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled,
-      organizationFeatures,
+      organizationFeatures: await driveFeatures(organizationId, organizationFeatures),
       audit: auditPrincipal,
       browserApprovalUserId: thirdPartyMcpUserId(principal),
       usageSource: "agent",
@@ -760,8 +761,8 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       finishIndexTiming()
       return skillBatchResponse(requestInfo.id, contents)
     }
-    const storageStatusOf = (definition: { app: { appId: string }; storage?: McpAppStorage }) => definition.storage && memberIdentity
-      ? bindMcpAppStorage({ organizationId, appId: definition.app.appId, storage: definition.storage, memberId: memberIdentity.orgMembershipId }).status
+    const storageStatusOf = (definition: { app: { appId: string; revisionId: string }; storage?: McpAppStorage }) => definition.storage && memberIdentity
+      ? bindMcpAppStorage({ organizationId, appId: definition.app.appId, revisionId: definition.app.revisionId, storage: definition.storage, memberId: memberIdentity.orgMembershipId }).status
       : undefined
     const resolveArtifact = async (name: string) => {
       const plugin = appServersEnabled && !personalRun ? parseMarketplaceCapabilityName(name) : null
@@ -817,6 +818,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     const listsSkillsNatively = nativeSkills && supportsConnectNativeSkills(c.req.header(CONNECT_MCP_APP_HOST_CAPABILITY_HEADER))
     const harnessFeedback = await harnessFeedbackAvailable(principal)
     const server = createAgentMcpServer({
+      personalDrive: Boolean(memberIdentity && principal.scopes.has(DEN_MCP_WRITE_SCOPE) && capabilityContext.catalog.some(op => op.path === "/v1/drive/access")),
       harnessFeedbackInstructions: harnessFeedback ? HARNESS_FEEDBACK_INSTRUCTIONS : undefined,
       appServers: appServersEnabled,
       cloudCoding: cloudCodingCaller !== null,
@@ -877,7 +879,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
           bind: async (appId) => {
             const definition = await loadMcpAppServerDefinition({ ...appAccess, appId }).catch(() => null)
             if (!definition?.storage) return null
-            return bindMcpAppStorage({ organizationId, appId: definition.app.appId, storage: definition.storage, memberId: storageMember.orgMembershipId })
+            return bindMcpAppStorage({ organizationId, appId: definition.app.appId, revisionId: definition.app.revisionId, storage: definition.storage, memberId: storageMember.orgMembershipId })
           },
         })
       }

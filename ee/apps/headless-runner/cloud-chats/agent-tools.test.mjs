@@ -38,6 +38,7 @@ async function fixture({ mode = "auto", storage = storageFixture(), payload = ma
   const bridge = createAgentTools(env, owner, storage, async (url, init) => {
     assert.equal(new URL(url).origin, env.OPENWORK_CHAT_DEN_URL)
     assert.equal(init.headers.authorization, "Bearer fixture-token")
+    assert.equal(init.headers["x-openwork-chat-drive"], url.includes("/agent/") ? "1" : undefined)
     assert.equal(init.headers["x-openwork-chat-owner"], owner)
     assert.equal(init.redirect, "manual")
     if (url.endsWith("/agent/manifest")) {
@@ -187,6 +188,36 @@ test("write approvals show every declared capability or refuse if the detail can
     "Update an artifact: fixture_app\nIt keeps its current tools.",
   ])
   assert.equal(calls.length, 3)
+})
+
+test("My Drive asks for the exact operation, even in Auto, and never sends denied calls", async () => {
+  const name = "use_personal_drive"
+  const inputSchema = { type: "object", required: ["action", "path"], properties: {
+    action: { type: "string" }, path: { type: "string" }, content: { type: "string" }, expectedVersion: { type: "string" },
+  } }
+  const payload = manifest([entry(name, "write", { title: "My Drive", inputSchema, approval: "always" })])
+  const { registry, calls, approvals } = await fixture({ payload })
+  const path = "Notes/brief.txt"
+  const list = { action: "list", path: "" }
+  const upload = { action: "upload", path, content: "private note" }
+  await registry.run(name, list, context("build", "list"))
+  await registry.run(name, { action: "mkdir", path: "Notes" }, context("build", "mkdir"))
+  await registry.run(name, upload, context("build", "save"))
+  await registry.run(name, { ...upload, expectedVersion: "saved" }, context("build", "replace"))
+  await registry.run(name, { action: "download", path, expectedVersion: "saved" }, context("build", "read"))
+  assert.deepEqual(approvals.map(request => request.metadata.description), [
+    "List files in My Drive", "Create folder in My Drive: Notes", "Save file to My Drive: Notes/brief.txt",
+    "Replace file in My Drive: Notes/brief.txt", "Read file from My Drive: Notes/brief.txt",
+  ])
+  assert.equal(calls.length, 5)
+  assert.ok(calls.every(call => call.approval.requestId === approvalReceipt.requestId))
+  await assert.rejects(registry.run(name, list, context("plan", "plan")), /Plan is read-only/)
+  const denied = await fixture({ payload, approve: () => { throw new Error("Denied") } })
+  await assert.rejects(denied.registry.run(name, list, context("build")), /Denied/)
+  assert.equal(denied.calls.length, 0)
+  const invalid = await fixture({ payload, approve: () => ({ ...approvalReceipt, detail: "List files in My Drive" }) })
+  await assert.rejects(invalid.registry.run(name, upload, context("build")), /no verified one-time approval/)
+  assert.equal(invalid.calls.length, 0)
 })
 
 test("skill writes identify the target and file changes, ask once per save and never run in Plan", async () => {

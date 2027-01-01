@@ -29,14 +29,17 @@ function sessionErrorMessageId(turnKey: string) {
 export function createSessionErrorUIMessage(
   turnKey: string,
   presentation: OpencodeSessionErrorPresentation,
-  options?: { created?: number },
+  options?: { created?: number; parentID?: string },
 ): UIMessage {
   const id = sessionErrorMessageId(turnKey);
-  const created = options?.created;
+  const { created, parentID } = options ?? {};
   return {
     id,
     role: "assistant",
-    ...(typeof created === "number" ? { metadata: { opencode: { created } } } : {}),
+    ...(typeof created === "number" || parentID ? { metadata: { opencode: {
+      ...(typeof created === "number" ? { created } : {}),
+      ...(parentID ? { parentID } : {}),
+    } } } : {}),
     parts: [{
       type: "text",
       text: presentation.title,
@@ -233,7 +236,7 @@ export function snapshotToUIMessages(snapshot: Pick<OpenworkSessionSnapshot, "me
     let result: UIMessage[] = [uiMessage];
     if (error) {
       includesError = true;
-      const errorMessage = createSessionErrorUIMessage(message.info.id, presentOpencodeSessionError(error, undefined, replyModel), { created });
+      const errorMessage = createSessionErrorUIMessage(message.info.id, presentOpencodeSessionError(error, undefined, replyModel), { created, parentID });
       result = uiMessage.parts.length > 0 ? [uiMessage, errorMessage] : [errorMessage];
     }
     snapshotMessageCache.set(message, { messages: result, ...(error ? { scopeGeneration: generation() } : {}) });

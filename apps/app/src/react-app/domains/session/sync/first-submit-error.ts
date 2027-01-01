@@ -13,8 +13,7 @@ const detailByWallState = {
 } as const satisfies Record<AutoAccessWall["state"], FirstSubmitDetail>;
 
 function autoAccessDetail(wall: AutoAccessWall): FirstSubmitDetail {
-  if (wall.code === undefined) return detailByWallState[wall.state];
-  return isFirstSubmitAutoAccessCode(wall.code) ? wall.code : "unknown";
+  return isFirstSubmitAutoAccessCode(wall.code) ? wall.code : detailByWallState[wall.state];
 }
 
 export function firstSubmitErrorDetail(error: unknown): FirstSubmitDetail {
@@ -42,9 +41,12 @@ export function firstSubmitErrorReason(error: unknown, fallback: FirstSubmitBloc
     case "gateway-provider-authentication-failed":
     case "provider-credentials": return "auth";
     case "gateway-provider-permission-denied":
+    case "gateway-usage-limit":
     case "provider-payment-required":
     case "provider-access-denied":
     case "sandbox-trial-ended": return "policy";
+    case "provider-request-rejected":
+    case "provider-request-too-large":
     case "model-unavailable":
     case "gateway-selection-required":
     case "free-model-limit": return "model";

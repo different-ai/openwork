@@ -1,3 +1,4 @@
+import { personalProviderEndpoints, type PersonalProviderTest } from "@openwork/types/personal-provider-test";
 import { disconnectError, ProviderAccessError, refreshDeviceAccounts } from "@/react-app/infra/provider-accounts";
 import { rememberManagedGatewayProviders } from "./managed-gateway-registration";
 import { useSyncExternalStore } from "react";
@@ -238,7 +239,9 @@ function finishGlobalCloudProviderSync(batch: GlobalCloudProviderSyncBatch): voi
   if (trailing) startGlobalCloudProviderSync(trailing);
 }
 
-class ProviderKeyRejectedError extends Error {}
+class ProviderKeyRejectedError extends Error {
+  readonly code = "provider_key_rejected";
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -288,6 +291,8 @@ export type ProviderAuthProvider = {
   id: string;
   name: string;
   env: string[];
+  models?: string[];
+  endpoint?: string;
 };
 
 export type ProviderOAuthStartResult = {
@@ -511,6 +516,8 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
         id,
         name: provider.name?.trim() || id,
         env: Array.isArray(provider.env) ? provider.env : [],
+        models: Object.keys(provider.models ?? {}),
+        endpoint: typeof provider.options?.baseURL === "string" ? provider.options.baseURL : undefined,
       });
     }
 
@@ -2304,7 +2311,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     }
   }
 
-  async function submitProviderApiKey(providerId: string, apiKey: string, answer?: ProviderAnswers, replaceID?: string) {
+  async function submitProviderApiKey(providerId: string, apiKey: string, answer?: ProviderAnswers, replaceID?: string, testedModel?: string, saveRefusedKey = false) {
     if (providerId === CLAUDE_AGENT_PROVIDER_ID) throw new Error("Claude Code uses its own sign-in, not an API key.");
     setStateField("providerAuthError", null);
     const c = options.client();
@@ -2327,7 +2334,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       const workspaceId = options.runtimeWorkspaceId();
       if (replaceID) {
         if (!integration) throw new ProviderAccessError(disconnectError(409));
-        const result = await integration.replaceKey({ integrationID: providerId, credentialID: replaceID, key: trimmed, answer });
+        const result = await integration.replaceKey({ integrationID: providerId, credentialID: replaceID, key: trimmed, answer }, { saveRefusedKey });
         if (result.error !== undefined) {
           assertKeyNotRejected(result);
           await refreshDeviceAccounts();
@@ -2337,16 +2344,17 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
             : "Couldn’t confirm the replacement. Check your saved accounts before trying again.");
         }
       } else if (integration) {
-        const result = await integration.connectKey({ integrationID: providerId, key: trimmed, answer });
+        const result = await integration.connectKey({ integrationID: providerId, key: trimmed, answer }, { saveRefusedKey });
         assertKeyNotRejected(result);
         assertNoClientError(result);
       } else {
-        const result = await c.auth.set({ providerID: providerId, auth: { type: "api", key: trimmed } });
+        const result = await c.auth.set({ providerID: providerId, auth: { type: "api", key: trimmed } },
+          saveRefusedKey ? { headers: { "x-openwork-save-refused-key": "yes" } } : undefined);
         assertKeyNotRejected(result);
         assertNoClientError(result);
       }
       featureAnalytics.providerConnected(providerId, "api_key");
-      if (workspaceId) useProviderCredentialHealth.getState().changed(workspaceId, providerId);
+      if (workspaceId) useProviderCredentialHealth.getState().changed(workspaceId, providerId, saveRefusedKey ? "rejected" : testedModel ? "verified" : undefined);
       await refreshProviders(isOpencodeV2Client(c) ? { force: true } : { dispose: true, configChanged: true });
       await refreshDeviceAccounts();
       return `${t("status.connected")} ${providerId}`;
@@ -2827,6 +2835,34 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     if (!isCurrent()) throw new Error("The active account or organization changed. Retry sign-in.");
     return result;
   }
+
+  function personalTestClient() {
+    const snapshot = options.openworkServer.getSnapshot();
+    const client = snapshot.openworkServerClient;
+    if (!isDesktopRuntime() || getOpenworkGatewayOrigin() || !snapshot.openworkServerAuth?.hostToken ||
+      !client || !isLoopbackOpenworkServerUrl(client.baseUrl) || options.selectedWorkspaceDisplay().workspaceType !== "local") return null;
+    return client;
+  }
+
+  const testPersonalProvider: PersonalProviderTest = async (input, signal) => {
+    assertProviderAllowedByDesktopPolicy(input.provider);
+    const client = personalTestClient();
+    const workspace = options.runtimeWorkspaceId();
+    if (!client || disposed || isCloudManagedProviderKey(input.provider)) return { outcome: "unreachable" };
+    const current = options.client();
+    const started = Date.now();
+    const savedClient = current && isOpencodeV2Client(current) && !input.key && !input.baseUrl && input.provider !== "ollama" ? current : null;
+    const endpoint = getProviderAuthProviders().find(provider => provider.id === input.provider)?.endpoint;
+    if (!savedClient && !input.baseUrl && endpoint && endpoint !== personalProviderEndpoints.get(input.provider)) return { outcome: "address" };
+    const result = savedClient
+      ? await savedClient.testSavedModel(input, signal)
+      : await client.testPersonalProvider(input, signal);
+    if (signal.aborted || disposed || current !== options.client() || workspace !== options.runtimeWorkspaceId() || client !== personalTestClient()) return { outcome: "cancelled" };
+    if (workspace && !input.key && !input.baseUrl && result.outcome === "working") {
+      useProviderCredentialHealth.getState().observe(workspace, input.provider, "verified", started, Date.now(), input.model);
+    }
+    return result;
+  };
 
   async function shareDeviceProvider(providerId: string, verifiedToken?: string): Promise<{ inferenceProviderId: string; name: string }> {
     const orgId = readDenSettings().activeOrgId;
@@ -3528,6 +3564,8 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     runCloudProviderSync,
     refreshLiveGatewaySignIns,
     startGatewayProviderOAuth,
+    personalTestClient,
+    testPersonalProvider,
     shareDeviceProvider,
     syncSharedDeviceProvider,
     isGatewayModelAvailable,

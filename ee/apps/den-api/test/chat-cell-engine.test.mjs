@@ -24,7 +24,7 @@ function mockCell(t, fetch, modelId = "local-test") {
 
 test("engine path and method guards reject malformed requests before contacting the cell", async t => {
   const downstream = mockCell(t, () => assert.fail("unexpected cell request"))
-  for (const path of ["/api", "/computers", "/api//event", "/api/../live", "/api/v1..2", "/api/%2e./live", "/api/./event", "/api/%2Fsession", "/api/%5csession", "/api/\\event", "/api/session?other=1", "/api/session#fragment"]) {
+  for (const path of ["/api", "/computers", "/internal/history", "/api//event", "/api/../live", "/api/v1..2", "/api/%2e./live", "/api/./event", "/api/%2Fsession", "/api/%5csession", "/api/\\event", "/api/session?other=1", "/api/session#fragment"]) {
     const result = await chatCellEngineRequest(scope, { method: "GET", path })
     assert.equal(result.status, 400, path)
   }
@@ -240,4 +240,28 @@ test("managed turns classify catalog failures without fetching; create preserves
     await assert.rejects(deps.createClient(resolved.runtime).createThread({ title: "Test chat" }), actual => actual === error)
   }
   assert.equal(downstream.mock.callCount(), 0)
+})
+
+test("Cloud project reads and writes require the member's Chat and Projects setting", async t => {
+  const downstream = mockCell(t, () => Response.json({}))
+  for (const method of ["GET", "POST"]) {
+    const request = { method, path: "/api/chat-projects", search: method === "GET" ? "?revision=1" : "" }
+    for (const chatAndProjects of [undefined, false]) {
+      const response = await chatCellEngineRequest({ ...scope, chatAndProjects }, request)
+      assert.equal(response.status, 404)
+      assert.equal((await response.json()).feature, "chatAndProjects")
+    }
+    assert.equal((await chatCellEngineRequest({ ...scope, chatAndProjects: true }, request)).status, 200)
+  }
+  assert.equal(downstream.mock.callCount(), 2)
+})
+
+test("only enabled Cloud turns request project instructions", async t => {
+  const downstream = mockCell(t, () => Response.json({}))
+  const deps = chatCellDeps({})
+  for (const chatAndProjects of [undefined, false, true]) {
+    await deps.sendCloudChatTurn({ ...scope, chatAndProjects }, { sessionId: "ses_fixture", messageId: "msg_fixture", prompt: "Hello" })
+    const headers = new Headers(downstream.mock.calls.at(-1).arguments[1].headers)
+    assert.equal(headers.get("x-openwork-chat-projects"), chatAndProjects ? "1" : null)
+  }
 })

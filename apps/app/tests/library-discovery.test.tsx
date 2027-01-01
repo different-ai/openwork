@@ -68,6 +68,30 @@ test("the toolbar opens discovery directly, then restores the original search an
   expect(actions).toEqual(["browse", "back", "browse"]);
 });
 
+test("the add picker lists every new connector, and search distinguishes an existing one", async () => {
+  const { createRoot } = await import("react-dom/client");
+  const { LibraryConnectorCatalogPage } = await import("../src/react-app/domains/settings/pages/library-connector-pages");
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  const picks: string[] = [];
+  const presets = ["Zulu", "Tango", "Bravo", "Echo", "Alpha", "Delta", "Existing"].map(name => ({
+    displayName: name, description: name, presetId: name, url: `https://example.test/${name}`, authType: "oauth" as const,
+  }));
+  const render = (query: string) => act(async () => root.render(<LibraryConnectorCatalogPage
+    embedded guided picker presets={presets} search={{ query, setQuery: () => {} }}
+    loadState={{ kind: "ready" }} addedUrls={new Set(["https://example.test/Existing"])}
+    onPick={preset => picks.push(preset.presetId)} onBack={() => {}} onSomethingElse={() => {}} />));
+  await render("");
+  expect([...host.querySelectorAll("[data-connector]")].map(el => el.getAttribute("data-connector")))
+    .toEqual(["Alpha", "Bravo", "Delta", "Echo", "Tango", "Zulu"]);
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-connector="Zulu"]')?.click());
+  expect(picks).toEqual(["Zulu"]);
+  await render("Existing");
+  expect(host.textContent).toContain("Added");
+  expect(host.querySelector("button")).toBeNull();
+});
+
 test("admin sees both suite setup actions in Library without another header or search", async () => {
   const picks = await renderCatalog(true);
   expect(document.querySelector('input[type="search"]')).toBeNull();

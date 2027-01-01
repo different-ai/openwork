@@ -614,6 +614,7 @@ export class SeedChannel implements Seed {
             signIn: false,
             model: options.model,
             env: options.env,
+            workspace: options.workspace,
             workspacePath: options.workspacePath,
             profileDir: options.profileDir,
             enterpriseActivated: options.enterpriseActivated,

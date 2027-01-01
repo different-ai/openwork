@@ -9,6 +9,8 @@ import {
   boundRemoteSessionsResponseSchema,
   cloudChatBindingSchema,
   cloudChatSharedFileSchema,
+  chatWorkspaceFileResponseSchema,
+  type ChatWorkspaceFileRequest,
   cloudChatComposerSchema,
   cloudChatComputersSchema,
   cloudChatListSchema,
@@ -488,7 +490,13 @@ export type DenExternalMcpConnection = {
   grantedScopes?: string[];
   tenantId?: string | null;
   nativeProviderKey?: string | null;
+  createdByName?: string;
+  createdByYou?: boolean;
+  access?: DenConnectionAccess;
+  requiredByCount?: number;
 };
+
+export type DenConnectionAccess = { orgWide: boolean; memberIds: string[]; teamIds: string[] };
 
 export type DenExternalMcpPreset = {
   registrationStatus?: McpRegistrationStatus;
@@ -2207,6 +2215,12 @@ function parseDenExternalMcpConnection(value: unknown): DenExternalMcpConnection
     ...(Array.isArray(value.grantedScopes) ? { grantedScopes: readStringArray(value.grantedScopes) } : {}),
     ...(typeof value.tenantId === "string" || value.tenantId === null ? { tenantId: value.tenantId } : {}),
     ...(typeof value.nativeProviderKey === "string" || value.nativeProviderKey === null ? { nativeProviderKey: value.nativeProviderKey } : {}),
+    ...(typeof value.createdByName === "string" ? { createdByName: value.createdByName.trim() } : {}),
+    ...(typeof value.createdByYou === "boolean" ? { createdByYou: value.createdByYou } : {}),
+    ...(isRecord(value.access) ? {
+      access: { orgWide: value.access.orgWide === true, memberIds: readStringArray(value.access.memberIds), teamIds: readStringArray(value.access.teamIds) },
+    } : {}),
+    ...(Array.isArray(value.requiredBy) ? { requiredByCount: value.requiredBy.length } : {}),
   };
 }
 
@@ -4480,6 +4494,13 @@ export function createDenClient(options: {
       return cloudChatBindingSchema.parse(payload);
     },
 
+    async cloudWorkspaceFile(orgId: string, sessionId: string, input: ChatWorkspaceFileRequest, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer/workspace`, {
+        method: "POST", token, organizationId: orgId, body: input, signal, redirect: "error", timeoutMs: CLOUD_CHAT_FILE_TRANSFER_TIMEOUT_MS,
+      });
+      return chatWorkspaceFileResponseSchema.parse(payload);
+    },
+
     async readCloudChatFile(orgId: string, sessionId: string, input: { path: string; revision: string }, signal?: AbortSignal) {
       const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer/file`, {
         method: "POST", token, organizationId: orgId, body: input, signal,
@@ -4631,7 +4652,7 @@ export function createDenClient(options: {
       const payload = await readOrganizationPayload(baseUrls, token, { organizationId: orgId, representation: "settings" });
       const features = isRecord(payload) && isRecord(payload.features) ? payload.features : {};
       const flags = Object.fromEntries(Object.entries(features).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"));
-      if (token && (flags.organizationSetting || flags.computerTerminals)) {
+      if (token && (flags.organizationSetting || flags.computerTerminals || flags.personalDrives)) {
         const context = parseOrganizationContext(payload, orgId, "settings");
         if (context) {
           organizationFeatureContexts.set(flags, {
@@ -4731,6 +4752,18 @@ export function createDenClient(options: {
       const id = isRecord(payload) && typeof payload.id === "string" ? payload.id : "";
       if (!id) throw new DenApiError(500, "invalid_mcp_connection_payload", "MCP connection create response was invalid.");
       return id;
+    },
+
+    async setMcpConnectionAccess(orgId: string, connectionId: string, access: DenConnectionAccess): Promise<void> {
+      await requestJson<unknown>(baseUrls, `/v1/mcp-connections/${encodeURIComponent(connectionId)}/access`, {
+        method: "PUT", token, organizationId: orgId, body: { access },
+      });
+    },
+
+    async deleteMcpConnection(orgId: string, connectionId: string): Promise<void> {
+      await requestJson<unknown>(baseUrls, `/v1/mcp-connections/${encodeURIComponent(connectionId)}`, {
+        method: "DELETE", token, organizationId: orgId,
+      });
     },
 
     async checkMcpConnection(orgId: string, connectionId: string): Promise<void> {

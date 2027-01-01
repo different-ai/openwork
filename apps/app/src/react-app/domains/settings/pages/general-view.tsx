@@ -22,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
 
 export type GeneralSettingsViewProps = {
+  connectionImport?: React.ReactNode;
   onNavigateTab: (tab: SettingsTab) => void;
   projects?: boolean;
   onOpenChatSettings?: () => void;
@@ -120,9 +121,12 @@ export function GeneralSettingsView(props: GeneralSettingsViewProps) {
       </PublicPart>
     ),
     global: (
-      <PublicPart path="settings.general.global" value={{ label: props.projects ? t("project_settings.app") : "Global" }}>
-        {({ label }) => cards("global", label, props.projects ? projectAppCards : globalCards)}
-      </PublicPart>
+      <>
+        <PublicPart path="settings.general.global" value={{ label: props.projects ? t("project_settings.app") : "Global" }}>
+          {({ label }) => cards("global", label, props.projects ? projectAppCards : globalCards)}
+        </PublicPart>
+        {props.connectionImport}
+      </>
     ),
     help: (
       <PublicPart path="settings.general.help" value={{ label: "Help" }}>

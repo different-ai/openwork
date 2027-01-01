@@ -750,13 +750,14 @@ async function measuredLiveTurn(viewHeight: number) {
     unobserve() {}
     disconnect() { this.entry.targets = [] }
   })
+  let width = 600
   const bottomOf = (list: Element | null) => {
     let top = 0
     for (const group of list?.querySelectorAll(":scope > [data-thread-group]") ?? []) top += (heights[group.getAttribute("data-thread-group") ?? ""] ?? 0) + 8
     return top
   }
   const measure = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.hasAttribute("data-live-turn-reserve")) return new DOMRect(0, bottomOf(this.parentElement), 600, Number.parseFloat(this.style.height) || 0)
+    if (this.hasAttribute("data-live-turn-reserve")) return new DOMRect(0, bottomOf(this.parentElement), width, Number.parseFloat(this.style.height) || 0)
     const key = this.getAttribute("data-thread-group")
     if (!key) return new DOMRect(0, 0, 600, 0)
     let top = 0
@@ -776,7 +777,7 @@ async function measuredLiveTurn(viewHeight: number) {
     })
   }
   return {
-    heights, container, reserve, resize,
+    heights, container, reserve, resize, setWidth(value: number) { width = value },
     restore() { measure.mockRestore(); Reflect.set(globalThis, "ResizeObserver", previousObserver) },
   }
 }
@@ -814,6 +815,22 @@ test("a turn that shrinks by more than the view holds at most half of it open", 
     await view.resize()
     // 800px of blank space would leave the screen empty; the turn's end stays in view.
     expect(view.reserve()?.style.height).toBe("300px")
+  } finally {
+    view.restore()
+  }
+})
+
+test("widening a running chat does not leave a blank block under the reflowed answer", async () => {
+  const view = await measuredLiveTurn(1200)
+  try {
+    await view.resize()
+    view.setWidth(960)
+    view.heights.msg_turn = 350
+    await view.resize()
+    expect(view.reserve()?.style.height).toBe("")
+    view.heights.msg_turn = 300
+    await view.resize()
+    expect(view.reserve()?.style.height).toBe("50px")
   } finally {
     view.restore()
   }

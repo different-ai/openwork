@@ -94,7 +94,9 @@ export function ProviderSection({ scope, audience = false, className, labelledBy
   children: ReactNode;
 }) {
   return <PublicPart path="settings.providers.section" value={{ scope, audience }}>
-    <section className={className} aria-labelledby={labelledBy}>{children}</section>
+    <PublicPart path="settings.providers.scope" active={audience} value={{ scope }}>
+      <section className={className} aria-labelledby={labelledBy}>{children}</section>
+    </PublicPart>
   </PublicPart>;
 }
 
@@ -106,7 +108,13 @@ export function ProviderHeading({ scope, audience = false, className, id, childr
   children: ReactNode;
 }) {
   return <h2 id={id} className={className}>
-    <PublicPart path="settings.providers.section.heading" value={{ scope, audience }}>{children}</PublicPart>
+    <PublicPart path="settings.providers.section.heading" value={{ scope, audience }}>
+      {audience && typeof children === "string" ? (
+        <PublicPart path="settings.providers.scope.choice" value={{ scope, label: children }}>
+          {({ label }) => label}
+        </PublicPart>
+      ) : children}
+    </PublicPart>
   </h2>;
 }
 
@@ -182,7 +190,7 @@ export function OrganizationMark({ name, size = "md" }: { name: string; size?: "
 
 export function ProviderSectionLabel({ id, count, children }: { id?: string; count?: number; children: ReactNode }) {
   return (
-    <div className="flex items-center justify-between px-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+    <div className="flex items-center justify-between px-2 pb-1 text-xs font-medium text-muted-foreground">
       <span id={id}>{children}</span>
       {count !== undefined ? <span className="tabular-nums">{count}</span> : null}
     </div>

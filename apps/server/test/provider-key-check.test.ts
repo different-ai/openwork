@@ -87,8 +87,8 @@ test("a key is only sent to the provider's own address, and only when that is th
 });
 
 async function engineFixture(run: (input: {
-  v2: (path: string, key: string) => Promise<Response>;
-  v1: (provider: string, key: string) => Promise<Response>;
+  v2: (path: string, key: string, confirmed?: boolean) => Promise<Response>;
+  v1: (provider: string, key: string, confirmed?: boolean) => Promise<Response>;
   writes: string[];
   probes: string[];
   setBaseUrl: (value: string) => void;
@@ -127,24 +127,26 @@ async function engineFixture(run: (input: {
     probes.push(request.url);
     return request.headers.get("authorization") === "Bearer working" ? Response.json({ data: [] }) : Response.json(invalidKey, { status: 401 });
   });
-  const headers = { "content-type": "application/json" };
+  const headers = (confirmed?: boolean) => ({
+    "content-type": "application/json", ...(confirmed ? { "x-openwork-save-refused-key": "yes" } : {}),
+  });
   try {
     await run({
       writes, probes, setBaseUrl: (value) => { baseURL = value; },
-      v2: (path, key) => {
+      v2: (path, key, confirmed) => {
         const url = new URL(`http://openwork.test/workspace/ws_test/opencode2${path}`);
         return proxyOpencodeV2Request({
           actor: { type: "host" }, config, workspace, url, proxyPath: `/opencode2${path}`,
-          request: new Request(url, { method: "POST", headers, body: JSON.stringify({ key }) }),
+          request: new Request(url, { method: "POST", headers: headers(confirmed), body: JSON.stringify({ key }) }),
           connection: { url: engineUrl, username: "opencode", password: "engine-secret" },
         });
       },
-      v1: (provider, key) => {
+      v1: (provider, key, confirmed) => {
         const url = new URL(`http://openwork.test/workspace/ws_test/opencode/auth/${provider}`);
         const body = { type: "api", key };
         return proxyOpencodeRequest({
           config, workspace, url, proxyPath: `/opencode/auth/${provider}`, requestBody: body,
-          request: new Request(url, { method: "PUT", headers, body: JSON.stringify(body) }),
+          request: new Request(url, { method: "PUT", headers: headers(confirmed), body: JSON.stringify(body) }),
         });
       },
     });
@@ -162,6 +164,15 @@ test("connecting or replacing a refused key leaves the engine's saved keys untou
     await assert.rejects(v2("/api/integration/groq/connections/cred_old/replace", "wrong"), { code: "provider_key_rejected" });
     await assert.rejects(v1("groq", "wrong"), { code: "provider_key_rejected" });
     assert.deepEqual(writes, []);
+  });
+});
+
+test("only explicit confirmation saves a refused key and the automatic check still runs", async () => {
+  await engineFixture(async ({ v2, v1, writes, probes }) => {
+    assert.equal((await v2("/api/integration/groq/connect/key", "wrong", true)).status, 204);
+    assert.equal((await v1("groq", "wrong", true)).status, 200);
+    assert.deepEqual(writes, ["POST /api/integration/groq/connect/key", "PUT /auth/groq"]);
+    assert.equal(probes.length, 2);
   });
 });
 

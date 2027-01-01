@@ -1,5 +1,61 @@
 [
   {
+    "file": "ee/apps/den-web/app/(den)/_components/computer-approval.tsx",
+    "owner": "ComputerApproval",
+    "reviewer": "Dashboard platform",
+    "reason": "Only the signed-in host may show the pairing code, select the sources granted shell access and accept or cancel enrollment. An extension must not substitute permissions or approve a different machine."
+  },
+  {
+    "file": "apps/app/src/react-app/shell/artifact-window.tsx",
+    "owner": "OpenWindows",
+    "control": "createPortal",
+    "reviewer": "Desktop platform",
+    "reason": "The sandbox transport requires the actual authorized popup document as the portal target. The visible frame and return action are separate public parts."
+  },
+  {
+    "file": "apps/app/src/react-app/shell/artifact-window.tsx",
+    "owner": "WindowSource",
+    "control": "createPortal",
+    "reviewer": "Desktop platform",
+    "reason": "The source owns the toolbar DOM target. The open control itself is composed at artifacts.window.open."
+  },
+  {
+    "file": "apps/app/src/react-app/shell/artifact-window.tsx",
+    "owner": "WindowActions",
+    "reviewer": "Desktop platform",
+    "reason": "Moves the artifact's own public action parts into the window title bar. It renders no control of its own."
+  },
+  {
+    "file": "apps/app/src/react-app/shell/artifact-window.tsx",
+    "owner": "ArtifactWindowHost",
+    "reviewer": "Desktop platform",
+    "reason": "Only the signed-in workspace can retain and withdraw windows when the account, server, workspace or feature grant changes."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/dashboard/artifacts-page.tsx",
+    "owner": "DetachedGalleryArtifact",
+    "reviewer": "Desktop platform",
+    "reason": "The detached view must revalidate the exact catalog item before rendering a tile and withdraw the popup on access loss. Its tile content keeps the normal gallery parts."
+  },
+  {
+    "file": "apps/app/src/react-app/kernel/modules/media-consent.tsx",
+    "owner": "MediaConsent",
+    "reviewer": "Extensions platform",
+    "reason": "The host must identify the requesting extension and media scope, and own approval, denial and system settings recovery. A requesting extension cannot replace these controls."
+  },
+  {
+    "file": "apps/app/src/react-app/kernel/modules/media-consent.tsx",
+    "owner": "ConsentFrame",
+    "reviewer": "Extensions platform",
+    "reason": "Shared frame for host permission prompts. A requesting extension cannot restyle or replace the surface that asks for its own access."
+  },
+  {
+    "file": "apps/app/src/react-app/kernel/modules/media-consent.tsx",
+    "owner": "PermissionGuide",
+    "reviewer": "Extensions platform",
+    "reason": "The host must name the signed helper and report the verified macOS state. A requesting extension cannot claim or hide that state."
+  },
+  {
     "file": "packages/module-host/runtime/guest-page.mjs",
     "owner": "renderGuestPage",
     "reviewer": "Extensions platform",
@@ -396,6 +452,12 @@
     "reason": "This context sets feature access and selects a file renderer before the application mounts. Extensions customize the rendered document cards."
   },
   {
+    "file": "apps/app/src/react-app/shell/cloud-chat-web.tsx",
+    "owner": "HostedProjectEntry",
+    "reviewer": "Cloud chat routing",
+    "reason": "Only the host may resolve the authenticated Cloud runtime and route a verified member to their own organization and native chat ID. The sidebar owns its public controls."
+  },
+  {
     "file": "apps/app/src/react-app/shell/control/composition-provider.tsx",
     "owner": "CompositionProvider",
     "control": "Navigate",
@@ -408,5 +470,29 @@
     "control": "Navigate",
     "reviewer": "Settings routing",
     "reason": "Only the router may redirect a missing or inaccessible project to an authorized workspace."
+  },
+  {
+    "file": "apps/app/src/react-app/design-system/mcp-app-devices.tsx",
+    "owner": "ConnectionDeviceSettings",
+    "reviewer": "Apps",
+    "reason": "Scopes device access to the verified member and connector before rendering the host permission controls."
+  },
+  {
+    "file": "apps/app/src/react-app/design-system/mcp-app-devices.tsx",
+    "owner": "DeviceSettings",
+    "reviewer": "Apps",
+    "reason": "Changing a device grant revokes live capture. The host owns every consent and reset control."
+  },
+  {
+    "file": "apps/app/src/react-app/design-system/mcp-app-devices.tsx",
+    "owner": "AppDevices",
+    "reviewer": "Apps",
+    "reason": "A connected app cannot replace the trusted consent dialog, active capture indicator or stop button."
+  },
+  {
+    "file": "apps/app/src/react-app/shell/providers.tsx",
+    "owner": "AppPermissionProvider",
+    "reviewer": "Apps",
+    "reason": "Supplies verified device policy and trusted consent controls for the current account. The provider has no user actions of its own."
   }
 ]

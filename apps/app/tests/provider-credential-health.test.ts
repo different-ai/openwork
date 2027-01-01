@@ -158,6 +158,44 @@ for (const native of [false, true]) test(`a live ${native ? "v2" : "v1"} denial 
   } finally { dispose(); }
 });
 
+for (const [statusCode, message, kind] of [
+  [402, "Payment required", "provider-payment-required"],
+  [404, "model foo not found", "model-unavailable"],
+  [410, "model foo has been retired", "model-unavailable"],
+  [404, "Cannot POST /v1/chat", null],
+  [429, "Too many requests", null],
+  [500, "Model unavailable upstream", null],
+] as const) test(`a live ${statusCode} ${message} only warns on a known model or billing rejection`, () => {
+  const sync = { workspaceId: workspace, baseUrl: "http://127.0.0.1:9/w/fixture/opencode2", openworkToken: "synthetic-local-token" };
+  spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ data: [] }));
+  const dispose = __createWorkspaceSessionSyncForTest(sync);
+  const sessionID = "billing-model";
+  try {
+    __applySessionSyncEventForTest(sync, { type: "session.execution.started", properties: { sessionID, timestamp: now, model: { providerID: provider, id: "foo" } } });
+    const error = { name: "APIError", data: { statusCode, message } };
+    __applySessionSyncEventForTest(sync, { type: "session.execution.failed", properties: { sessionID, error } });
+    const rejection = recentProviderRejection(workspace, provider, "foo");
+    if (kind) expect(rejection).toMatchObject({ kind, modelId: "foo" });
+    else expect(rejection).toBeUndefined();
+    expect(recentProviderRejection(workspace, provider, "other")).toBeUndefined();
+    expect(health()).toBe("unverified");
+    expect(stored).not.toContain("foo");
+  } finally { dispose(); }
+});
+
+test("a second failed model does not remove the first warning and success clears only its own warning", () => {
+  const state = useProviderCredentialHealth.getState();
+  state.denyModel(workspace, provider, "a", now, "provider-payment-required");
+  const first = recentProviderRejection(workspace, provider, "a");
+  state.denyModel(workspace, provider, "b", ++now);
+  expect(recentProviderRejection(workspace, provider, "a")).toBe(first);
+  state.observe(workspace, provider, "verified", ++now, now, "b");
+  expect(recentProviderRejection(workspace, provider, "a")).toBe(first);
+  expect(recentProviderRejection(workspace, provider, "b")).toBeUndefined();
+  now += 300_000;
+  expect(recentProviderRejection(workspace, provider, "a")).toBeUndefined();
+});
+
 test("warnings expire and ignore future timestamps, changed keys and previous hosts", () => {
   const state = useProviderCredentialHealth.getState();
   const check = () => recentProviderRejection(workspace, provider, "restricted");
