@@ -89,7 +89,7 @@ function workspaceDetails(release: ExtensionSourcePin | ExtensionRelease) {
   return [
     ...Object.entries(release.systemPermissions ?? {}).map(([source, purpose]) => `May guide Mac permission setup for ${source} (no control grant)  ${purpose}`),
     ...Object.entries(release.media ?? {}).map(([source, purpose]) => `May request ${source} with user consent  ${purpose}`),
-    ...(release.sessions ? ["Start and reopen private Cloud chats  " + release.sessions] : []),
+    ...(release.sessions ? ["Start private Cloud chats (choose a computer when enabled); reopen, follow up on, stop and watch chats created through this extension  " + release.sessions] : []),
     ...(servicePermissions?.map(key => "Uses  " + key) ?? []),
     ...(servicePermissions?.some(key => key.startsWith("channel.") && key.endsWith(".control"))
       ? ["Control allows the extension to send live input as the signed-in member."] : []),

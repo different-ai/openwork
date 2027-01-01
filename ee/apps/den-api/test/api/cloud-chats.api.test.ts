@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { after, mock, test, type TestContext } from "node:test"
+import { setTimeout as delay } from "node:timers/promises"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, startFakeHttpServer, summary, text, type Call } from "./harness.js"
 
@@ -683,6 +684,153 @@ test("installed pages can start and reopen only their own member's assignment ch
   expectStatus(await send("POST", route, open), 403)
   expectStatus(await send("POST", route, first), 403)
   assert.equal(calls.length, previous)
+})
+
+test("installed pages can control their assignment chats and use the member's computers without reading transcripts", async t => {
+  t.after(async () => {
+    expectStatus(await enabled("openworkModules", false))
+  })
+  const { extensionDigest, extensionRelease, sha256 } = await import("@openwork/types/extensions")
+  const root = "/v1/org/extensions"
+  const code = "export default () => ({features:{}})"
+  const release = extensionRelease.parse({ format: 1, id: "assignments", name: "Assignments", version: "1.0.0",
+    permissions: [], requiredPermissions: [], sessions: "Manage assignment chats.", client: { abi: 1, code, sha256: await sha256(code) } })
+  const approvedDigest = await extensionDigest(release)
+  const route = `${root}/${release.id}/1/${approvedDigest}/sessions`
+  const post = (body: object) => send("POST", route, { ...body, memberId: owner.memberId })
+  const listComputers = { op: "computers" }
+  const create = { op: "create", requestId: "bound-1", title: "Compare quotes", prompt: "Review the private supplier quotes.", computerId: "laptop" }
+
+  expectStatus(await enabled("openworkModules"))
+  expectStatus(await send("PUT", root, { id: release.id, expectedRevision: 0, release, approvedDigest,
+    audience: { mode: "everyone" }, organizationId: orgId }))
+  const listed = await post(listComputers)
+  expectStatus(listed)
+  assert.equal(field(listed.body, "op"), "computers")
+  const computers = field(listed.body, "computers")
+  assert.ok(Array.isArray(computers))
+  assert.deepEqual(computers.map(computer => ({ id: field(computer, "id"), label: field(computer, "label"), online: field(computer, "online") })),
+    devices.map(({ id, label, online }) => ({ id, label, online })))
+  const memberComputers = await other("POST", route, { ...listComputers, memberId: member.memberId })
+  expectStatus(memberComputers)
+  assert.deepEqual(memberComputers.body, { op: "computers", computers: [] })
+  expectStatus(await post({ ...create, requestId: "offline", computerId: "studio" }), 409)
+  expectStatus(await post({ ...create, requestId: "unknown", computerId: "unknown" }), 403)
+
+  const missing = await post({ op: "find", requestId: create.requestId })
+  expectStatus(missing)
+  assert.deepEqual(missing.body, { op: "find", ref: null })
+  const created = await post(create)
+  expectStatus(created)
+  const ref = text(field(created.body, "ref"), "opaque reference")
+  assert.deepEqual(created.body, { op: "create", ref })
+  const found = await post({ op: "find", requestId: create.requestId })
+  expectStatus(found)
+  assert.deepEqual(found.body, { op: "find", ref })
+  const empty = await post({ op: "create", requestId: "desk.empty/1", title: "Empty desk 🧑‍💻" })
+  expectStatus(empty)
+  const emptyRef = text(field(empty.body, "ref"), "empty chat reference")
+  const emptyOpen = await post({ op: "open", ref: emptyRef })
+  expectStatus(emptyOpen)
+  assert.equal(sessions.get(ownerKey)?.get(text(field(emptyOpen.body, "sessionId"), "empty chat ID"))?.messages.length, 0)
+  const retry = await post(create)
+  expectStatus(retry)
+  assert.deepEqual(retry.body, created.body)
+  const opened = await post({ op: "open", ref })
+  expectStatus(opened)
+  const sessionId = text(field(opened.body, "sessionId"), "chat ID")
+  const row = sessions.get(ownerKey)?.get(sessionId)
+  assert.ok(row)
+  assert.equal(row.binding.computerId, "laptop")
+  assert.deepEqual(row.messages.map(message => message.text), [create.prompt])
+
+  const get = { op: "get", ref }
+  const follow = { op: "send", ref, requestId: "f1", prompt: "Focus on pricing" }
+  const stop = { op: "stop", ref }
+  const reply = { id: "msg_assignment_reply", type: "assistant", text: "The private quote totals are ready.", time: { created: 82 } }
+  row.messages.unshift(reply)
+  function checkState(result: Call, status: "idle" | "needs_input", waitingFor: "permission" | null) {
+    expectStatus(result)
+    assert.equal(field(result.body, "op"), "get")
+    const state = field(result.body, "state")
+    const version = text(field(state, "version"), "assignment status version")
+    assert.equal(field(state, "ref"), ref)
+    assert.equal(field(state, "title"), create.title)
+    assert.equal(field(state, "computerId"), "laptop")
+    assert.equal(field(state, "status"), status)
+    assert.equal(field(state, "waitingFor"), waitingFor)
+    const latestStep = field(state, "latestStep")
+    assert.ok(latestStep === null || typeof latestStep === "string")
+    const serialized = JSON.stringify(result.body)
+    for (const message of [create.prompt, follow.prompt, reply.text]) assert.ok(!serialized.includes(message), "get exposed chat text")
+    return version
+  }
+  const waiting = checkState(await post(get), "needs_input", "permission")
+  expectStatus(await post({ ...get, ref: "f".repeat(64) }), 409)
+  expectStatus(await other("POST", route, { ...get, memberId: member.memberId }), 409)
+  const forbidden = await other("POST", route, { ...follow, memberId: member.memberId })
+  assert.ok(forbidden.status === 403 || forbidden.status === 409, summary(forbidden))
+
+  // Complete the first fake turn before starting the follow-up.
+  row.running = false
+  row.permissionPending = false
+  const idle = checkState(await post(get), "idle", null)
+  assert.notEqual(idle, waiting)
+
+  async function pollAcross(afterVersion: string, action: object) {
+    const waitMs = 5000
+    const before = calls.length
+    const started = performance.now()
+    let settled = false
+    const pending = post({ ...get, afterVersion, waitMs }).finally(() => { settled = true })
+    const change = async () => {
+      // Give get a chance to observe the old state before changing it.
+      while (!settled && performance.now() - started < 2000) {
+        if (calls.slice(before).some(call => call.method === "GET" && call.url.pathname === `${cellSession}/${sessionId}/message`)) break
+        await delay(10)
+      }
+      assert.ok(calls.slice(before).some(call => call.method === "GET" && call.url.pathname === `${cellSession}/${sessionId}/message`),
+        "long poll did not observe the assignment")
+      await delay(50)
+      assert.equal(settled, false, "long poll returned before the assignment changed")
+      return post(action)
+    }
+    const [polled, result] = await Promise.all([pending, change()])
+    assert.ok(performance.now() - started < waitMs - 500, "long poll waited for its deadline instead of waking on the change")
+    assert.equal(field(polled.body, "state", "changed"), true, summary(polled))
+    return { polled, result }
+  }
+
+  const sent = await pollAcross(idle, follow)
+  expectStatus(sent.result)
+  assert.deepEqual(sent.result.body, { op: "send", ref, alreadyPresent: false })
+  const running = checkState(sent.polled, "needs_input", "permission")
+  assert.notEqual(running, idle)
+  const sentAgain = await post(follow)
+  expectStatus(sentAgain)
+  assert.deepEqual(sentAgain.body, { op: "send", ref, alreadyPresent: true })
+  expectStatus(await post({ ...follow, prompt: "A different follow-up" }), 409)
+  assert.equal(row.messages.filter(message => message.text === follow.prompt).length, 1)
+
+  // Leave a reply after the last user message so interruption is observed as idle, not awaiting a first reply.
+  row.messages.unshift({ ...reply, id: "msg_assignment_follow_up_reply", time: { created: 83 } })
+  const beforeStop = checkState(await post(get), "needs_input", "permission")
+  const stopped = await pollAcross(beforeStop, stop)
+  expectStatus(stopped.result)
+  assert.deepEqual(stopped.result.body, { op: "stop", ref, stopped: true })
+  assert.equal(row.running, false)
+  const stoppedVersion = checkState(stopped.polled, "idle", null)
+  assert.notEqual(stoppedVersion, beforeStop)
+  assert.equal(checkState(await post(get), "idle", null), stoppedVersion)
+  const unchangedPoll = await post({ ...get, afterVersion: stoppedVersion, waitMs: 50 })
+  expectStatus(unchangedPoll)
+  assert.deepEqual(unchangedPoll.body, { op: "get", unchanged: true, version: stoppedVersion })
+
+  expectStatus(await send("PUT", `${root}/${release.id}/audience`, { organizationId: orgId, approvedDigest, expectedRevision: 1,
+    expectedAudienceRevision: 1, audience: { mode: "members", members: [] } }))
+  const beforeRevoked = calls.length
+  for (const operation of [follow, stop, get, listComputers]) expectStatus(await post(operation), 403)
+  assert.equal(calls.length, beforeRevoked)
 })
 
 test("turning off Cloud chats hides the chat and its picker without deleting native state", async () => {
