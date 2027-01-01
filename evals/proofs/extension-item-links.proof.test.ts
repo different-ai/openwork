@@ -42,6 +42,19 @@ test("a member can reopen one note from a link while the owner controls access",
     await user.screenshot();
   });
 
+  await step("another organization or an uninstalled page cannot resolve the item", async () => {
+    await user.navigate(link.replace(/openwork-item=org_[^/]+/, "openwork-item=org_00000000000000000000000000"));
+    await user.see({ text: "This link is unavailable. Check your organization and access." }, ready);
+    await user.notSee({ text: second });
+    await user.click({ role: "button", label: "Open list" });
+    await user.see({ role: "button", label: "Open Design review" }, ready);
+    await user.navigate(link.replace("/shared-meetings/", "/missing-extension/"));
+    await user.see({ text: "This page is unavailable in the current app and workspace." }, ready);
+    await user.notSee({ text: second });
+    await user.navigate(link);
+    await user.see({ text: "Linked note" }, ready);
+  });
+
   await step("limiting the member to the other note also limits the copied link", async () => {
     await world.restrict();
     await user.see({ text: "This item is unavailable. Check your access or ask for a new link." }, ready);
