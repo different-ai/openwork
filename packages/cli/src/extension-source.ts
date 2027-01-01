@@ -40,7 +40,8 @@ export function extensionTypes() {
     '\ndeclare module "openwork:channels" {\n' +
     readFileSync(channels, "utf8").trimEnd().split("\n").map(line => "  " + line).join("\n") +
     "\n  export const openChannel: OpenChannel\n}\n" + '\ndeclare module "openwork:workspace" {\n' +
-    [...declarations, ...hooks.map(name => 'export const ' + name + ': WorkspaceHooks["' + name + '"]')]
+    [...declarations, ...hooks.map(name => 'export const ' + name + ': WorkspaceHooks["' + name + '"]'),
+      'export function WorkspaceSharing(props: SharingProps): import("react").ReactElement | null']
       .map(line => line ? "  " + line : "").join("\n") + "\n}\n"
 }
 

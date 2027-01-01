@@ -1,10 +1,18 @@
 import { useState } from "react"
+import { useCollection, WorkspaceSharing, type Fields } from "openwork:workspace"
 import { type Props, useAction } from "./notebook"
 import { AppAccess } from "./app-access"
 
-export function Access({ space, Button }: Props) {
+const text = (value: Fields): value is { text: string } => typeof value.text === "string"
+
+export function Access({ space, Button, items }: Props) {
+  const notes = useCollection(space, "notes", text)
+  const tasks = useCollection(space, "tasks", text)
+  const choices = [
+    ...notes.rows.map(row => ({ id: row.id, label: "Note · " + row.data.text.slice(0, 80) })),
+    ...tasks.rows.map(row => ({ id: row.id, label: "Action · " + row.data.text.slice(0, 80) })),
+  ]
   const [email, enter] = useState("")
-  const [role, setRole] = useState<"viewer" | "participant" | "editor">("editor")
   const { busy, run, issue } = useAction()
   const [copied, copy] = useState("")
   const [selected, select] = useState("")
@@ -14,28 +22,12 @@ export function Access({ space, Button }: Props) {
     <summary>Share meeting · {space.members.length} {space.members.length === 1 ? "member" : "members"}</summary>
     <div className="stack">
       {!editing && <>
-        {space.members.map(member => <div className="line split" key={member.memberId}>
-          <div className="line">{member.name}<span className="tag">{member.role}</span></div>
-          {member.role !== "admin" && <Button label={"Remove " + member.name} disabled={busy}
-            onClick={() => void run(() => space.revoke(member.memberId))}>Remove</Button>}
-        </div>)}
-        <p className="quiet">Enter a teammate’s email to add them or change their role.</p>
-        <div className="line">
-          <input type="email" maxLength={255} aria-label="Email" placeholder="Email address" disabled={busy}
-            value={email} onChange={event => enter(event.target.value)} />
-          <select aria-label="Access" value={role} disabled={busy} onChange={event => {
-            const value = event.target.value
-            if (value === "editor" || value === "participant" || value === "viewer") setRole(value)
-          }}>
-            <option value="editor">Editor · notes and agent</option>
-            <option value="participant">Participant · ask agent</option>
-            <option value="viewer">Viewer · read only</option>
-          </select>
-          <Button label="Share with member" disabled={busy || !email.trim()}
-            onClick={() => void run(async () => { await space.share(email.trim(), role); enter("") })}>Share with member</Button>
-        </div>
+        <WorkspaceSharing space={space} noun="meeting" items={choices} selected={items?.target?.recordId} />
         {issue}
-        {space.canInvite ? <div className="stack">
+        {space.canInvite ? <div className="stack pad">
+          <h2>Read-only guest link</h2>
+          <input type="email" aria-label="Guest email" placeholder="External email address" maxLength={255} disabled={busy}
+            value={email} onChange={event => enter(event.target.value)} />
           <p className="quiet">Guest links show the meeting title and all current and future notes to one verified external email for seven days. Copy the link to share it.</p>
           <Button label="Create guest link" disabled={busy || !email.trim()} onClick={() => {
             if (window.confirm("Share all notes, including future edits, with " + email.trim() + " for seven days?")) {

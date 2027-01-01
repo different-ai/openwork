@@ -119,6 +119,25 @@ Call `await space.people()` to list up to 500 organization members for a teammat
 
 Call `await space.share(email, "editor")` to add an assigned member or change their role. Use `space.members` to find the stable ID for `await space.revoke(memberId)`. These calls do not invite people to the organization. A view such as **My items** filters records locally. Use a separate workspace or private storage for data other members must never see.
 
+### Check effective access
+
+Use `WorkspaceSharing` inside an installed page. Pass the owner’s workspace handle, a short noun for the workspace and a list of saved IDs with labels. These labels stay in the page. The host looks up the current record path, including nested collections.
+
+```tsx
+import { WorkspaceSharing, type Workspace, type Row } from "openwork:workspace"
+
+function Share({ space, decisions }: { space: Workspace; decisions: readonly Row<{ title: string }>[] }) {
+  return <WorkspaceSharing space={space} noun="project"
+    items={decisions.map(row => ({ id: row.id, label: row.data.title }))} />
+}
+```
+
+Open **Manage access**, choose a teammate and optionally one item, then choose **Check access**. A direct grant overrides teams. Removing someone who currently inherits access blocks that access. A new direct grant can restore it. An item-only grant replaces the current grant and includes the workspace title. Check the scope before confirming.
+
+For a custom interface, call `await space.explain(memberId, recordId?)`. Den returns counts for viewing, editing and deleting the selected saved items, the source of the grant, and what a question from this person could include. It applies the actual record projection, including restrictions on derived items. The report describes the workspace policy at the current revision. Sign-in, an available model and the question size limit still apply. Recheck after an organization or team change.
+
+Both the panel and the report need an owner with `workspace.share`. `await space.teamOptions()` lists up to 500 teams for callers who can view the organization’s teams. Other callers get `null` and the report omits team names. No other member’s session, record values or model responses appear in a report.
+
 ### Grant access to individual resources
 
 Use a path made of separate strings. Den adds the organization, app ID and workspace ID from the authenticated request. `notes.path` identifies a collection. Each returned `row.path` ends with a stable record ID. Avoid paths made from display names or array positions.

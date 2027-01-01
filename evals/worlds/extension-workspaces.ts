@@ -35,6 +35,14 @@ async function build(seed: Seed) {
 }
 
 export async function extensionWorkspaces(seed: Seed) {
+  return signedInMeeting(seed, "editor");
+}
+
+export async function meetingOwner(seed: Seed) {
+  return signedInMeeting(seed, "admin");
+}
+
+async function signedInMeeting(seed: Seed, as: "editor" | "admin") {
   if (process.env.OPENWORK_EVAL_DEN_API_URL?.trim()) throw new Error("This proof requires a disposable Den.");
   const { release, digest } = await build(seed);
   const { den, webPort } = await denForAppWeb(seed, {
@@ -74,7 +82,7 @@ export async function extensionWorkspaces(seed: Seed) {
     { promptMarker: question, latestUserTurn: true, finalReply: "The blue cover.", steps: [] },
   ] });
   const { app, workspace } = await signedInAppWeb(seed, {
-    den, webPort, as: "editor", name: "extension-workspaces", workspacePath: seed.tmpPath("editor"),
+    den, webPort, as, name: "extension-workspaces", workspacePath: seed.tmpPath(as),
     engine: "v2", headless: true, env: { OPENWORK_HOST_TOKEN: hostToken, VITE_OPENWORK_HOST_TOKEN: hostToken },
     mocks: { agent },
   });
@@ -93,6 +101,9 @@ export async function extensionWorkspaces(seed: Seed) {
     [Symbol.asyncDispose]: witness.dispose,
     home: app.webUrl + "/workspace/" + encodeURIComponent(workspace.workspaceId) + "/session",
     share: async () => owner({ op: "share", role: "editor", email: editor.email, revision: (await read()).revision }),
+    hideNotesFromAssistant: async () => owner({
+      op: "agentAccess", resources: [{ path: ["data", "notes"], access: "none" }], revision: (await read()).revision,
+    }),
     restrict: async () => owner({
       op: "grant", email: editor.email, resources: [{ path: ["data", "notes", noteId], access: "viewer" }],
       revision: (await read()).revision,

@@ -12,6 +12,7 @@ import type { DenClient } from "@/app/lib/den";
 import { createExtensionHolds } from "./extension-holds";
 import { servicePeers } from "./extension-services";
 import { workspaceHooks } from "./workspace-hooks";
+import { WorkspaceSharing } from "./workspace-sharing";
 import { mediaAccess } from "./media-access";
 import { beginPermissionPrompt, confirmChat } from "./media-consent";
 import { savedConsent } from "./media-memory";
@@ -191,9 +192,12 @@ export function extensionSession(client: Client, organizationId: string, userId:
           ...peers,
           ...(release.media && { "openwork:media": mediaAccess(pin.name, release.media, current, signal, undefined, savedConsent(organizationId, memberId, pin.id, pin.digest)) }),
           ...(release.systemPermissions && { "openwork:permissions": systemAccess(pin.name, release.systemPermissions, current, signal) }),
-          ...(release.workspacePermissions && { "openwork:workspace": workspaceHooks({
-            memberId, permissions: release.workspacePermissions, current, send, source: { id: pin.id, name: pin.name, signal },
-          }) }),
+          ...(release.workspacePermissions && { "openwork:workspace": {
+            ...workspaceHooks({
+              memberId, permissions: release.workspacePermissions, current, send, source: { id: pin.id, name: pin.name, signal },
+            }),
+            WorkspaceSharing,
+          } }),
           ...(release.servicePermissions && servicePeers({
             memberId, permissions: release.servicePermissions, signal, send,
             frames: async (query, request) => {

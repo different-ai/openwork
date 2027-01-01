@@ -77,6 +77,25 @@ declare module "openwork:workspace" {
   }
   export type Person = { memberId: string; name: string; role: Role; resources?: readonly Rule[] }
   export type Teammate = { memberId: string; name: string; email: string; assigned: boolean }
+  export type TeamOption = { teamId: string; name: string }
+  export type AccessReport = {
+    source: "direct" | "teams" | "blocked" | "none" | "unassigned" | "unavailable"
+    role?: Role
+    teams: readonly string[]
+    total: number
+    read: number
+    update: number
+    remove: number
+    ask: boolean
+    assistant: number
+    assistantPeople: boolean
+  }
+  export type SharingProps = {
+    space: Workspace
+    noun: string
+    items: readonly { id: string; label: string }[]
+    selected?: string
+  }
   export type GuestLink = {
     id: string
     url: string
@@ -125,6 +144,8 @@ declare module "openwork:workspace" {
     refresh(): Promise<void>
     create(name: string): Promise<string>
     people(): Promise<readonly Teammate[]>
+    teamOptions(): Promise<readonly TeamOption[] | null>
+    explain(memberId: string, recordId?: string): Promise<AccessReport>
     share(email: string, access: Exclude<Role, "admin" | "limited"> | Access): Promise<void>
     shareTeam(teamId: string, access: Access): Promise<void>
     revokeTeam(teamId: string): Promise<void>
@@ -168,4 +189,5 @@ declare module "openwork:workspace" {
   export const useCollection: WorkspaceHooks["useCollection"]
   export const usePresence: WorkspaceHooks["usePresence"]
   export const useAgent: WorkspaceHooks["useAgent"]
+  export function WorkspaceSharing(props: SharingProps): import("react").ReactElement | null
 }
