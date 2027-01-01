@@ -1846,6 +1846,8 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
       parseEngineV2PreviewStatus(await requestJson<unknown>(baseUrl, "/experimental/engine-v2-preview/force", {
         token, hostToken, method: "POST", body: policy, timeoutMs: timeouts.config,
       })),
+    requestLocalAutomations: (path: string, options: { method?: "POST" | "PATCH" | "DELETE"; body?: unknown } = {}): Promise<unknown> =>
+      requestJson<unknown>(baseUrl, path, { ...options, token, hostToken, timeoutMs: timeouts.config }),
     getWorkspaceDefaultModel: async (workspaceId: string): Promise<WorkspaceDefaultModelState> =>
       parseWorkspaceDefaultModelState(await requestJson<unknown>(
         baseUrl,

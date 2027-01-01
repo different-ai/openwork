@@ -13,6 +13,7 @@ export function CloudSignInEmptyState(props: {
   disabled?: boolean;
   onSignIn?: () => void;
   testId?: string;
+  children?: ReactNode;
 }) {
   return (
     <div className={props.compact ? "px-4 pt-2 pb-6" : "flex min-h-full w-full items-center justify-center px-6 py-8 sm:px-8"}>
@@ -22,11 +23,12 @@ export function CloudSignInEmptyState(props: {
           <EmptyTitle>{props.title}</EmptyTitle>
           {props.description && <p className="text-pretty text-sm text-muted-foreground">{props.description}</p>}
         </EmptyHeader>
-        {props.onSignIn ? (
+        {props.onSignIn || props.children ? (
           <EmptyContent>
-            <PublicPart path="cloud.signIn.button" value={{ label: t("extensions.sign_up_action"), disabled: Boolean(props.disabled) }}>
+            {props.onSignIn ? <PublicPart path="cloud.signIn.button" value={{ label: t("extensions.sign_up_action"), disabled: Boolean(props.disabled) }}>
               {({ label, disabled }) => <Button disabled={disabled} onClick={props.onSignIn}>{label}</Button>}
-            </PublicPart>
+            </PublicPart> : null}
+            {props.children}
           </EmptyContent>
         ) : null}
       </Empty>

@@ -582,6 +582,11 @@ export type UI = {
       }
     }
     loading?: PartChange<Parts["automations.loading"], false>
+    local?: {
+      when?: PartCondition
+      paused?: PartChange<Parts["automations.local.paused"], true>
+      start?: PartChange<Parts["automations.local.start"], true>
+    }
     organization?: PartChange<Parts["automations.organization"], true>
   }
   catalog?: {
@@ -3580,6 +3585,8 @@ export const partDefinitions = {
   "automations.editor.schedule.interval.end": { fields: ["label"], data: ["label"], preserve: true },
   "automations.editor.schedule.calendar.moment": { fields: ["label"], data: ["label"], preserve: true },
   "automations.editor.schedule.timezone": { fields: ["label"], data: ["label"], preserve: true },
+  "automations.local.start": { fields: ["label"], data: ["label"], preserve: true },
+  "automations.local.paused": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
   "catalog.back": { fields: ["action","icon","label","visible"], data: ["Icon","invoke","label"], preserve: false },
   "catalog.loading": { fields: [], data: [], preserve: true },
   "catalog.signedOut": { fields: ["icon","title"], data: ["Icon","title"], preserve: true },

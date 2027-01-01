@@ -83,4 +83,8 @@ export type Parts = {
   "automations.editor.schedule.calendar.moment": { label: string }
   /** @preserve */
   "automations.editor.schedule.timezone": { label: string }
+  /** @preserve */
+  "automations.local.start": { label: string }
+  /** @preserve */
+  "automations.local.paused": { label: string; Icon: Glyph }
 }
