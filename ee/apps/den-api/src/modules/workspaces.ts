@@ -5,6 +5,8 @@ import { db } from "../db.js"
 import { type Principal, type Reference } from "./extension-registry.js"
 import { authorize, denied, resource, workspaceAccess, type Resource, type Tx } from "./workspace-access.js"
 import { choices, send } from "./workspace-agent.js"
+import { explainAccess } from "./workspace-explain.js"
+import { teamOptions } from "./workspace-teams.js"
 import { change, create, directory, index, presenceMs, sync } from "./workspace-store.js"
 
 export async function workspaceRequestFor(
@@ -49,9 +51,11 @@ export async function workspaceRequestFor(
       waiter.dispose()
     }
   }
-  if (input.op === "people") {
+  if (input.op === "people" || input.op === "teamOptions" || input.op === "explain") {
     return lock(false, async (tx, room) => {
       authorize(room, input)
+      if (input.op === "explain") return workspaceResult.parse(await explainAccess(tx, room, input))
+      if (input.op === "teamOptions") return workspaceResult.parse({ kind: "teamOptions", teams: await teamOptions(tx, room) })
       return workspaceResult.parse(await directory(tx, room))
     })
   }

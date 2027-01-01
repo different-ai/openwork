@@ -8,12 +8,18 @@ function currentTeam(organizationId: Scope["organizationId"]) {
   return and(eq(TeamTable.id, teams.teamId), eq(TeamTable.organizationId, organizationId))
 }
 
-export async function teamRules(tx: Tx, scope: Scope, memberId: string) {
-  const rows = await tx.select({ rules: teams.rules }).from(teams)
+export async function teamGrants(tx: Tx, scope: Scope, memberId: string) {
+  const rows = await tx.select({ rules: teams.rules, name: TeamTable.name }).from(teams)
     .innerJoin(TeamTable, currentTeam(scope.organizationId))
     .innerJoin(TeamMemberTable, and(eq(TeamMemberTable.teamId, TeamTable.id), eq(TeamMemberTable.orgMembershipId, normalizeDenTypeId("member", memberId))))
     .where(scoped(teams, scope)).orderBy(asc(teams.teamId)).limit(16).for("share")
-  return combineTeams(rows.map(item => resourceRules.parse(item.rules)))
+  return { names: rows.map(item => item.name), rules: combineTeams(rows.map(item => resourceRules.parse(item.rules))) }
+}
+
+export async function teamOptions(tx: Tx, room: Resource) {
+  if (!await room.canViewTeams()) return null
+  return tx.select({ teamId: TeamTable.id, name: TeamTable.name }).from(TeamTable)
+    .where(eq(TeamTable.organizationId, room.organizationId)).orderBy(asc(TeamTable.name), asc(TeamTable.id)).limit(500)
 }
 
 export async function teamSpaces(tx: Tx, access: Access) {

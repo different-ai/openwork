@@ -11,7 +11,7 @@ import {
 } from "@openwork/types/extension-workspace"
 import { env } from "../env.js"
 import { changeRecord, forgetUnusedSources, projection } from "./workspace-records.js"
-import { activeTeams, setTeam, teamRules, teamSpaces } from "./workspace-teams.js"
+import { activeTeams, setTeam, teamGrants, teamSpaces } from "./workspace-teams.js"
 import { organizationFeatureEnabled } from "../features.js"
 import { InstallationError } from "./extension-registry.js"
 import { capacity, conflict, denied, scoped, type Access, type Resource, type Tx } from "./workspace-access.js"
@@ -189,7 +189,7 @@ export async function change(tx: Tx, room: Resource, input: WorkspaceOperation):
     case "revoke": {
       if (input.memberId === room.memberId) denied()
       const memberId = normalizeDenTypeId("member", input.memberId)
-      if ((await teamRules(tx, room.scope, memberId)).length) {
+      if ((await teamGrants(tx, room.scope, memberId)).rules.length) {
         await tx.insert(members).values({ ...room.scope, memberId, role: "blocked" })
           .onDuplicateKeyUpdate({ set: { role: "blocked", rules: null, seenAt: null } })
       } else {

@@ -12,6 +12,7 @@ import { workspaceHooks } from "../src/react-app/kernel/modules/workspace-hooks"
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { createRoot } = await import("react-dom/client");
+const { WorkspaceSharing } = await import("../src/react-app/kernel/modules/workspace-sharing");
 const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 const memberId = "om_01j00000000000000000000000";
@@ -44,7 +45,7 @@ const cursor = "b".repeat(64);
 const response = (body: WorkspaceResult) => Response.json(body);
 const sync = (data = snapshot()) => response({ kind: "sync", snapshot: data, revision: data.revision, cursor, online: [memberId] });
 const setup = () => workspaceHooks({
-  memberId, permissions: ["workspace.read", "workspace.write", "workspace.presence", "workspace.agent"], current: () => current,
+  memberId, permissions: ["workspace.read", "workspace.write", "workspace.share", "workspace.presence", "workspace.agent"], current: () => current,
   async send(body, signal) {
     const input = workspaceRequest.parse(JSON.parse(body));
     expect(input.memberId).toBe(memberId);
@@ -108,6 +109,73 @@ test("the installed client scopes its data, skips incompatible rows and sends th
   expect(page().records.rows[0].data.text).toBe("Keep me");
 });
 
+test("changing recipient clears the proposed grant and an item editor cannot delete the record", async () => {
+  const teammate = { memberId: "om_01j00000000000000000000001", name: "Reviewer", email: "reviewer@example.test", assigned: true };
+  const team = { teamId: "tem_01j00000000000000000000000", name: "Editorial" };
+  const admin = { ...snapshot(), role: "admin" as const, rows: [{ ...row, parent: ["projects", "north"] }] };
+  answer = async op => op.op === "people" ? response({ kind: "people", people: [teammate] })
+    : op.op === "teamOptions" ? response({ kind: "teamOptions", teams: [team] })
+    : op.op === "team" ? response({ kind: "saved", id, revision: 4 }) : sync(admin);
+  await show();
+  const { space } = await settled("ready");
+  const el = document.createElement("div");
+  const panel = createRoot(el);
+  const button = (label: string) => Array.from(el.querySelectorAll("button")).find(btn => btn.textContent === label)!;
+  const choose = async (label: string, value: string) => {
+    const field = el.querySelector<HTMLSelectElement>('select[aria-label="' + label + '"]')!;
+    await act(async () => {
+      field.value = value;
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  };
+  const original = window.confirm;
+  try {
+    await act(async () => panel.render(<WorkspaceSharing space={space} noun="project" selected={row.id}
+      items={[{ id: row.id, label: "Decision" }]} />));
+    await act(async () => { button("Manage access").click(); });
+    await choose("Person or team", teammate.memberId);
+    expect(button("Share only this item").disabled).toBe(true);
+    await choose("New access", "editor");
+    expect(button("Share only this item").disabled).toBe(false);
+    await choose("Person or team", team.teamId);
+    expect(button("Share only this item").disabled).toBe(true);
+    await choose("New access", "editor");
+    window.confirm = () => false;
+    await act(async () => { button("Share only this item").click(); });
+    expect(calls.some(op => op.op === "team")).toBe(false);
+    window.confirm = () => true;
+    await act(async () => { button("Share only this item").click(); });
+    expect(calls.filter(op => op.op === "team")).toEqual([{
+      op: "team", workspaceId: id, revision: 3, teamId: team.teamId,
+      resources: [{ path: ["data", "projects", "north", "notes", row.id], access: ["read", "update"] }],
+    }]);
+    expect(button("Share only this item").disabled).toBe(true);
+  } finally {
+    window.confirm = original;
+    await act(async () => panel.unmount());
+  }
+});
+
+test("an access check is scoped to the current member, workspace revision and selected record", async () => {
+  const report = {
+    source: "teams", role: "limited", teams: ["Review"], total: 1, read: 1, update: 0, remove: 0,
+    ask: false, assistant: 0, assistantPeople: false,
+  } as const;
+  answer = async op => op.op === "explain" ? response({ kind: "access", report: { ...report, teams: [...report.teams] } })
+    : op.op === "teamOptions" ? response({ kind: "teamOptions", teams: [] })
+    : sync({ ...snapshot(), role: "admin" });
+  await show();
+  const { space } = await settled("ready");
+  expect(await space.teamOptions()).toEqual([]);
+  expect(await space.explain(memberId, row.id)).toEqual(report);
+  expect(calls.at(-1)).toEqual({ op: "explain", workspaceId: id, target: memberId, recordId: row.id, revision: 3 });
+  const count = calls.length;
+  current = false;
+  await expect(space.explain(memberId)).rejects.toThrow("access");
+  await expect(space.teamOptions()).rejects.toThrow("access");
+  expect(calls).toHaveLength(count);
+});
+
 test("a link resolves a nested record from the current snapshot without encoding its path or version", async () => {
   const nested = { ...row, parent: ["teams", "north"], collection: "decisions" };
   answer = async () => sync({ ...snapshot(), rows: [nested] });
@@ -119,7 +187,10 @@ test("a link resolves a nested record from the current snapshot without encoding
   expect(space.recordPath(crypto.randomUUID())).toBeNull();
   expect(() => space.reference({ id: row.id, revision: 2 })).toThrow();
   answer = async () => sync({ ...snapshot(), revision: 4, rows: [] });
-  await act(async () => space.refresh());
+  await act(async () => {
+    await space.refresh();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
   expect(space.recordPath(row.id)).toBeNull();
   expect(() => space.reference(nested)).toThrow();
   current = false;

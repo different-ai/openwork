@@ -168,6 +168,20 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
         if (result.kind !== "people") throw new AccessEnded();
         return result.people;
       },
+      async teamOptions() {
+        checkAccess();
+        const result = await request({ op: "teamOptions", workspaceId: room(workspace).workspaceId }, AbortSignal.timeout(15_000));
+        if (result.kind !== "teamOptions" || !checkAccess()) throw new AccessEnded();
+        return result.teams;
+      },
+      async explain(target, recordId) {
+        checkAccess();
+        const scope = room(workspace);
+        const result = await request({ op: "explain", ...scope, target, recordId }, AbortSignal.timeout(15_000));
+        if (result.kind !== "access") throw new AccessEnded();
+        if (scope.revision !== checkAccess()?.revision) throw new Error("Access changed. Check again.");
+        return result.report;
+      },
       share: (email, access) => typeof access === "string" ? save({ op: "share", ...room(workspace), email, role: access })
         : save({ op: "grant", ...room(workspace), email, resources: resourceRules.parse(access.resources) }),
       shareTeam: (teamId, access) => save({ op: "team", ...room(workspace), teamId, resources: resourceRules.parse(access.resources) }),

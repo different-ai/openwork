@@ -314,6 +314,20 @@ export type UI = {
         manual?: PartChange<Parts["app.workspace.memberLink.manual"], false>
         open?: PartChange<Parts["app.workspace.memberLink.open"], false>
       }
+      sharing?: {
+        when?: PartCondition
+        apply?: PartChange<Parts["app.workspace.sharing.apply"], true>
+        assistant?: PartChange<Parts["app.workspace.sharing.assistant"], false>
+        check?: PartChange<Parts["app.workspace.sharing.check"], false>
+        item?: PartChange<Parts["app.workspace.sharing.item"], false>
+        limit?: PartChange<Parts["app.workspace.sharing.limit"], true>
+        open?: PartChange<Parts["app.workspace.sharing.open"], false>
+        panel?: PartChange<Parts["app.workspace.sharing.panel"], false>
+        person?: PartChange<Parts["app.workspace.sharing.person"], false>
+        remove?: PartChange<Parts["app.workspace.sharing.remove"], true>
+        report?: PartChange<Parts["app.workspace.sharing.report"], true>
+        role?: PartChange<Parts["app.workspace.sharing.role"], false>
+      }
     }
   }
   artifacts?: {
@@ -4370,6 +4384,17 @@ export const partDefinitions = {
   "app.workspace.memberLink.copy": { fields: ["action","label","title","visible"], data: ["copied","disabled","invoke","label","title"], preserve: false },
   "app.workspace.memberLink.open": { fields: ["label","visible"], data: ["label"], preserve: false },
   "app.workspace.memberLink.manual": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.sharing.panel": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.sharing.open": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
+  "app.workspace.sharing.person": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.sharing.item": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.sharing.check": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
+  "app.workspace.sharing.report": { fields: [], data: [], preserve: true },
+  "app.workspace.sharing.role": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.sharing.apply": { fields: [], data: ["disabled"], preserve: true },
+  "app.workspace.sharing.remove": { fields: [], data: ["disabled"], preserve: true },
+  "app.workspace.sharing.assistant": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.sharing.limit": { fields: [], data: ["disabled"], preserve: true },
   "chat.message.documents": { fields: [], data: ["count"], preserve: true },
   "chat.message.documents.card": { fields: ["icon"], data: ["Icon","hasExcerpt"], preserve: true },
   "chat.message.documents.card.open": { fields: ["label"], data: ["label"], preserve: true },

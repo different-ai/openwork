@@ -28,12 +28,21 @@ const space = { workspaceId: id }
 const edit = { ...space, revision }
 const model = z.string().regex(/^gwm_[a-zA-Z0-9_-]{1,236}$/)
 const teammate = z.strictObject({ memberId, name: label, email, assigned: z.boolean() })
+const count = z.int().nonnegative().max(500)
+const accessReport = z.strictObject({
+  source: z.enum(["direct", "teams", "blocked", "none", "unassigned", "unavailable"]),
+  role: workspaceRole.optional(), teams: z.array(label).max(16),
+  total: count, read: count, update: count, remove: count,
+  ask: z.boolean(), assistant: count, assistantPeople: z.boolean(),
+})
 const modelChoice = z.strictObject({ id: model, name: label })
 const read = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("list") }),
   z.strictObject({ op: z.literal("sync"), ...space, cursor: cursor.optional(), present: z.boolean() }),
   z.strictObject({ op: z.literal("models"), ...space }),
   z.strictObject({ op: z.literal("people"), ...space }),
+  z.strictObject({ op: z.literal("teamOptions"), ...space }),
+  z.strictObject({ op: z.literal("explain"), ...edit, target: memberId, recordId: id.optional() }),
 ])
 const change = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("create"), ...space, name: title }),
@@ -65,7 +74,7 @@ export const workspaceTurn = workspaceRequest.extend({ operation: send })
 
 export function workspaceEndpoint(input: WorkspaceOperation) {
   switch (input.op) {
-    case "list": case "sync": case "models": case "people": return "/workspaces/read"
+    case "list": case "sync": case "models": case "people": case "teamOptions": case "explain": return "/workspaces/read"
     case "send": return "/workspaces/turns"
     default: return "/workspaces"
   }
@@ -144,6 +153,8 @@ export const workspaceResult = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("index"), spaces: z.array(resource).max(200) }),
   z.strictObject({ kind: z.literal("models"), models: z.array(modelChoice).max(512) }),
   z.strictObject({ kind: z.literal("people"), people: z.array(teammate).max(500) }),
+  z.strictObject({ kind: z.literal("teamOptions"), teams: z.array(z.strictObject({ teamId, name: label })).max(500).nullable() }),
+  z.strictObject({ kind: z.literal("access"), report: accessReport }),
   z.strictObject({ kind: z.literal("sync"), revision, cursor, snapshot: workspaceSnapshot.optional(), online: z.array(memberId).max(100) }),
   z.strictObject({ kind: z.literal("saved"), id, revision }),
 ])
@@ -154,3 +165,4 @@ export type WorkspaceSnapshot = z.infer<typeof workspaceSnapshot>
 export type WorkspaceRole = z.infer<typeof workspaceRole>
 export type WorkspaceGuestView = z.infer<typeof workspaceGuestView>
 export type { RecordRef, PreparedQuestion, QuestionOptions } from "./workspace-api"
+export type { AccessReport, SharingProps, TeamOption } from "./workspace-api"

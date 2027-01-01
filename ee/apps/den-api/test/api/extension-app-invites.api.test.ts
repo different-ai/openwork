@@ -68,6 +68,24 @@ test("an invited app and team can change only their own resources, without organ
   const partial = [{ path: ["data", ...parent], access: "editor" }, { path: [...files, privateDoc.id], access: "none" }]
   const limited = { op: "grant", email: editor.email, resources: partial }
   await amend(limited)
+  const inspection = async (target: Member, recordId?: string) => ({
+    op: "explain", workspaceId, revision: (await open(owner)).revision, target: target.memberId, recordId,
+  })
+  async function explain(target: Member, recordId?: string) {
+    const result = await ok(owner, await inspection(target, recordId))
+    assert.ok(result.kind === "access")
+    return result.report
+  }
+  assert.equal((await call(editor, await inspection(viewer))).status, 403)
+  assert.equal((await call(editor, { op: "teamOptions", workspaceId })).status, 403)
+  assert.equal((await call(owner, await inspection(foreign.owner))).status, 400)
+  assert.equal((await call(owner, await inspection(editor, crypto.randomUUID()))).status, 409)
+  assert.equal((await explain(excluded)).source, "unassigned")
+  assert.equal((await explain(viewer)).source, "none")
+  assert.equal((await explain(editor, privateDoc.id)).read, 0)
+  const details = await explain(editor)
+  assert.deepEqual([details.source, details.total, details.read, details.update, details.remove, details.ask, details.assistant],
+    ["direct", 3, 1, 1, 1, false, 0])
   const member = await open(editor)
   assert.equal(member.role, "limited")
   assert.deepEqual(member.rows.map(row => row.id), [doc.id])
@@ -94,6 +112,26 @@ test("an invited app and team can change only their own resources, without organ
   assert.equal((await call(owner, { ...group, teamId: otherTeam, workspaceId, revision: (await open(owner)).revision })).status, 403)
   await amend(group)
   assert.equal((await open(viewer)).rows.length, 1)
+  const options = await ok(owner, { op: "teamOptions", workspaceId })
+  assert.ok(options.kind === "teamOptions")
+  assert.ok(options.teams?.some(team => team.teamId === teamId && team.name === "Design"))
+  assert.ok(!options.teams?.some(team => team.teamId === otherTeam))
+  const inherited = await explain(viewer, doc.id)
+  assert.deepEqual([inherited.source, inherited.teams, inherited.read, inherited.update, inherited.remove],
+    ["teams", ["Design"], 1, 1, 0])
+  const reviewTeam = createDenTypeId("team")
+  await db.insert(TeamTable).values({ id: reviewTeam, organizationId: normalizeDenTypeId("organization", orgId), name: "Review" })
+  await db.insert(TeamMemberTable).values({
+    id: createDenTypeId("teamMember"), teamId: reviewTeam, orgMembershipId: normalizeDenTypeId("member", viewer.memberId),
+  })
+  const old = await inspection(viewer, doc.id)
+  await amend({ op: "team", teamId: reviewTeam, resources: [{ path: [...files, doc.id], access: "viewer" }] })
+  assert.equal((await call(owner, old)).status, 409)
+  const overlap = await explain(viewer, doc.id)
+  assert.deepEqual([...overlap.teams].sort(), ["Design", "Review"])
+  assert.deepEqual([overlap.read, overlap.update, overlap.remove], [1, 0, 0])
+  assert.equal((await call(viewer, { ...doc, expected: (await open(viewer)).rows[0].revision })).status, 403)
+  await amend({ op: "team", teamId: reviewTeam, resources: null })
   const heartbeat = await ok(viewer, { ...sync, present: true })
   assert.ok(heartbeat.kind === "sync" && heartbeat.online.includes(viewer.memberId))
   const listing = await ok(viewer, { op: "list" })
@@ -104,10 +142,19 @@ test("an invited app and team can change only their own resources, without organ
   assert.ok(!(await open(owner)).members.some(row => row.memberId === viewer.memberId))
   await add()
   await amend({ op: "revoke", memberId: viewer.memberId })
+  assert.equal((await explain(viewer)).source, "blocked")
   assert.equal((await call(viewer, sync)).status, 403)
   assert.deepEqual(await ok(viewer, { op: "list" }), { kind: "index", spaces: [] })
   await amend({ op: "share", email: viewer.email, role: "viewer" })
   assert.equal((await open(viewer)).rows.length, 3)
+  const direct = await explain(viewer)
+  assert.deepEqual([direct.source, direct.teams, direct.role, direct.read, direct.update, direct.ask],
+    ["direct", ["Design"], "viewer", 3, 0, false])
+  await amend({ op: "agentAccess", resources: [{ path: [...files, doc.id], access: "viewer" }] })
+  const agent = await explain(owner)
+  assert.deepEqual([agent.read, agent.assistant, agent.ask, agent.assistantPeople], [3, 1, true, false])
+  assert.equal((await explain(owner, privateDoc.id)).assistant, 0)
+  await amend({ op: "agentAccess", resources: null })
   await amend({ ...group, resources: null })
 
   const invite = { op: "inviteApp", email: guest.email, resources: only, expiresIn: "30d" }
