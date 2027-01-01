@@ -4,11 +4,11 @@
 
 ## Getting started on a phone
 
-Type a question or choose an example, sign in, review the draft and tap **Send**. Return starts a new line. Opening an old link still requires the account that owns the conversation. A request brought over from Slack has a separate review step; sending it in chat and sharing a reply to Slack are separate choices.
+From the [welcome screen](./phone-welcome.png), choose **Write a draft first** to type a question or pick an example. Sign in, review the draft and tap **Send**. Return starts a new line. Opening an old link still requires the account that owns the conversation. A request brought over from Slack has a separate review step; sending it in chat and sharing a reply to Slack are separate choices.
 
-Open **Get set up** to connect an app, invite teammates or get the desktop app. You can leave and resume setup. Copying a download link leaves the desktop step open until OpenWork sees the sign-in. A paid invitation shows the monthly increase before you confirm it.
+Open [Get set up](./phone-setup.png) to connect an app, invite teammates or get the desktop app. You can leave and resume setup. Copying a download link leaves the desktop step open until OpenWork sees the sign-in. A paid invitation shows the monthly increase before you confirm it.
 
-Eligible billing managers can review a Cloud computer or OpenWork Models in Stripe. Checkout shows the selected product and the combined monthly cost when the workspace already pays for the other product. Completing payment leaves the draft unsent. Starting a computer or changing models takes a separate action.
+Eligible billing managers can review a Cloud computer or OpenWork Models in Stripe. The [price review](./phone-models-review.png) shows the selected product and the combined monthly cost when the workspace already pays for the other product. If the existing price, payment or quantity is uncertain, the second offer waits. Completing payment leaves the draft unsent. Starting a computer or changing models takes a separate action.
 
 Phone draft recovery uses this tab for up to one hour. For a draft with attachments, the recovery limit is 2 MiB in total. If the tab cannot preserve the draft, return to chat and send it or remove the attachments before checkout. Signing out clears saved drafts and handoffs.
 
@@ -321,6 +321,8 @@ node --conditions=development --import tsx --test --test-concurrency=1 "$C/sync-
 `managed-integration.mjs`, `managed-files-integration.mjs` and `managed-office-integration.mjs` cover the [managed sandbox](#managed-sandbox) and need no host folder. `integration.mjs` uses a deterministic model and verifies restarts, retries, actor isolation, immutable history, different guest files at the same path, denial and revocation while waiting for approval. The registered test Computer uses a disposable runner identity and a real sandbox read through Den. `browser-proof.mjs --help` describes the separate two-profile test. Use `--native-composer --files` to send a file from Desktop, close that profile, send a second file from Web, reload and compare message IDs, run history and downloaded bytes. `attachments-integration.mjs` also checks text, CSV, Markdown and Word content in the model request, file isolation, changed-payload retries, large binary attachments and recovery after a workerd restart. This exercises the Desktop renderer in headless Chrome.
 
 `evals/proofs/phone-web-chat.proof.test.ts` uses an isolated Den, a local workerd chat worker and a deterministic model. It checks that an unpaid member can restore a draft, send one private message, reopen setup and return to the same reply. It requires `WORKERD_BIN` and `NODE_PATH` for the worker dependencies.
+
+![The same unpaid test workspace on a phone: the previous subscription prompt, the new composer and the local model’s reply after Send.](./phone-chat.png)
 
 ### Choose a Computer before the first task
 
