@@ -126,7 +126,7 @@ async function refresh(key: string) {
 
 function server(reply?: (request: Request) => Promise<Response>) {
   const snapshots = new Map<string, unknown>([[pinned, { ...actor, pin, release }]]);
-  const config = { revision: 1, registry: 200, granted: true, catalog: [pin], status: 200, availability: 200, snapshotStatus: 200, calls: 0, reads: 0, imports: 0, snapshots };
+  const config = { revision: 1, registry: 200, granted: true, access: 200, catalog: [pin], status: 200, availability: 200, snapshotStatus: 200, calls: 0, reads: 0, imports: 0, snapshots };
   interceptRequests(async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -160,7 +160,7 @@ function server(reply?: (request: Request) => Promise<Response>) {
       view: "settings", organization: { id: actor.organizationId, name: "Sample", slug: "sample" },
       currentMember: { id: actor.memberId, userId: actor.userId, role: "member", isOwner: false, permissions: [] },
       features: { openworkModules: config.granted, cloudChats: true }, deploymentCapabilities: { deployment: "cloud" }, capabilities: { openworkWeb: true },
-    });
+    }, { status: config.access });
   });
   return config;
 }
@@ -382,20 +382,19 @@ test("a transient UI snapshot retries on a fresh catalog, never replaying activa
   expect(imports).toHaveBeenCalledTimes(1);
 });
 
-test.each([true, false])("new React assignments are staged until restart (initially empty: %s)", async empty => {
+test.each([true, false])("new React assignments appear without a restart (initially empty: %s)", async empty => {
   const state = server();
   if (empty) state.catalog = [];
   await show();
+  const native = host.querySelector("input");
   const check = empty ? undefined : edit("Draft");
   await addNotes(state);
   await refresh("installed-extensions");
-  expect(host.textContent).toContain("restart");
-  expect(host.querySelector('[aria-label="Notes"]')).toBeNull();
-  expect(state.imports).toBe(empty ? 0 : 1);
-  check?.();
-  await show("restart");
   expect(host.querySelector('[aria-label="Notes"]')).toBeTruthy();
-  expect(host.textContent).not.toContain("restart");
+  expect(host.querySelector("input") === native).toBe(true);
+  expect(host.querySelector("[role=alert]")).toBeNull();
+  expect(state.imports).toBe(empty ? 1 : 2);
+  check?.();
 });
 
 test.each([false, true])("withdrawal releases only the removed source's recording (another active: %s)", async both => {
@@ -491,24 +490,28 @@ test("a failed activation never repeats an attempted write on fresh catalog read
   await refresh("installed-extensions");
   expect(state.calls).toBe(1);
   expect(state.imports).toBe(1);
-  expect(host.textContent).toContain("restart");
+  expect(host.textContent).toContain("failed to load");
 });
 
-test("a service grant change stages the new client and never restores the stale callback", async () => {
+test("a service grant change replaces the client in place and never restores the stale callback", async () => {
   const state = server();
   await addNotes(state);
   await show();
   const check = edit("Notes");
   const old = ui?.props(pin.id, "demo");
-  state.catalog[0] = { ...pin, actions: [] };
+  const limited = { ...pin, actions: [] };
+  state.catalog[0] = limited;
+  state.snapshots.set(pinned, { ...actor, pin: limited, release });
   await refresh("installed-extensions");
-  expect(host.textContent).toContain("restart");
-  state.catalog[0] = pin;
-  await refresh("installed-extensions");
-  check();
-  await expect(old?.call(pin.actions[0], {})).rejects.toThrow();
   expect(host.querySelector("button")).toBeNull();
-  expect(state.imports).toBe(2);
+  await expect(old?.call(pin.actions[0], {})).rejects.toThrow();
+  state.catalog[0] = pin;
+  state.snapshots.set(pinned, { ...actor, pin, release });
+  await refresh("installed-extensions");
+  expect(host.querySelector("button")).toBeTruthy();
+  await expect(old?.call(pin.actions[0], {})).rejects.toThrow();
+  check();
+  expect(state.imports).toBe(4);
   expect(state.calls).toBe(0);
 });
 
@@ -571,7 +574,7 @@ test("invalid input and transient service failures preserve edits and the select
   expect(host.querySelector("textarea")).toBe(draft);
 });
 
-test("a provider upgrade stages a restart and never redirects calls from a running viewer", async () => {
+test("a running viewer calls the provider version that is approved now", async () => {
   const js = 'export default host => ({ features: { get: host["openwork:service/lab"].title } })';
   const source: ExtensionRelease = {
     ...release, servicePermissions: ["service.lab.title"], client: { abi: 1, code: js, sha256: await sha256(js) },
@@ -598,34 +601,38 @@ test("a provider upgrade stages a restart and never redirects calls from a runni
     if (!bundle) throw new Error("Viewer did not load");
     return Reflect.get(bundle.features, "get") as (input: object) => Promise<string>;
   }
-  expect((await discover()).staged).toBe(false);
+  await discover();
   const get = await load(session);
   expect(await get({})).toBe("Guide");
-  catalog = [viewer, lab, { ...lab, id: "other", actions: ["rpc-other.title@1"] }];
-  expect((await discover()).staged).toBe(false);
   catalog = [viewer, { ...lab, revision: 2, digest: "f".repeat(64) }];
-  expect((await discover()).staged).toBe(true);
+  await discover();
+  expect(await get({})).toBe("Guide");
+  catalog = [viewer, lab];
+  await discover();
+  expect(await get({})).toBe("Guide");
+  expect(revisions).toEqual([1, 2, 2]);
+  catalog = [viewer];
+  await discover();
   await expect(get({})).rejects.toThrow();
-  const restarted = connection();
-  expect((await restarted.discover(current, signal)).staged).toBe(false);
-  expect(await (await load(restarted))({})).toBe("Guide");
-  expect(revisions).toEqual([1, 2]);
+  expect(revisions).toHaveLength(3);
 });
 
-test("an uncertain write requires user action, while a conflicting installation withdraws the pin", async () => {
+test("an uncertain write requires user action, a changed release asks for a new check and a refusal ends access", async () => {
   let attempts = 0;
   let failure = "request_already_reserved";
+  let status = 409;
   const session = extensionSession({ requestOrganization: async (_organization, url) => {
     if (url === "/v1/org/extensions") return Response.json({ ...actor, installations: [pin] });
     attempts++;
     if (attempts === 1) throw new TypeError("Network unavailable");
-    return Response.json({ error: failure }, { status: 409 });
+    return Response.json({ error: failure }, { status });
   } }, actor.organizationId, actor.userId)(actor.memberId);
   const signal = new AbortController().signal;
   const current = () => true;
   const selected = await session.discover(current, signal);
   const withdraw = mock(() => {});
-  const binding = session.bind(selected.pins[0], current, withdraw);
+  const refresh = mock(() => {});
+  const binding = session.bind(selected.pins[0], current, withdraw, { refresh });
   const invoke = () => binding.call(pin.actions[0], {}, { signal, request: "write:1" });
   await expect(invoke()).rejects.toThrow("check for changes");
   expect(attempts).toBe(1);
@@ -634,11 +641,16 @@ test("an uncertain write requires user action, while a conflicting installation 
   expect(withdraw).not.toHaveBeenCalled();
   expect(await session.discover(current, signal)).toEqual(selected);
   failure = "revision_conflict";
+  await expect(invoke()).rejects.toThrow("has an update");
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(withdraw).not.toHaveBeenCalled();
+  expect(binding.current()).toBe(true);
+  status = 403;
   await expect(invoke()).rejects.toThrow("unavailable");
   expect(withdraw).toHaveBeenCalledTimes(1);
   expect(binding.current()).toBe(false);
-  expect((await session.discover(current, signal)).pins).toEqual([]);
-  expect(attempts).toBe(3);
+  await expect(invoke()).rejects.toThrow();
+  expect(attempts).toBe(4);
 });
 
 test("revoked server access invalidates the selected bundle and does not reuse its callbacks", async () => {
@@ -655,38 +667,216 @@ test("revoked server access invalidates the selected bundle and does not reuse i
   expect(state.imports).toBe(1);
 });
 
-async function standalone() {
-  const code = 'export default async () => ({features:{main:{content:{home:{label:"Home",render:()=>"Version 2"}}}}})';
-  const version = "2.0.0";
+async function publish(state: ReturnType<typeof server>, revision: number, code = `export default async () => (
+  {features:{main:{content:{home:{label:"Home",render:()=>"Version ${revision}"}}}}})`, media?: ExtensionRelease["media"]) {
+  const version = revision + ".0.0";
   const release = {
     format: 1, ...identity, version, permissions: [], requiredPermissions: [],
-    client: { abi: 1, code, sha256: await sha256(code) },
+    client: { abi: 1, code, sha256: await sha256(code) }, ...(media && { media }),
   } satisfies ExtensionRelease;
-  const pin = { ...identity, version, digest: await extensionDigest(release), revision: 2, actions: [], client: true };
-  return { ...actor, pin, release };
+  const target = { ...identity, version, digest: await extensionDigest(release), revision, actions: [], client: true };
+  state.snapshots.set([path, pin.id, revision, target.digest].join("/"), { ...actor, pin: target, release });
+  state.catalog = [target, ...state.catalog.filter(item => item.id !== pin.id)];
+  await refresh("installed-extensions");
 }
 
-test("an update withdraws the old pin and only activates a new UI-only version on the next session", async () => {
+test("an update replaces the running version in place and leaves everything else mounted", async () => {
   const state = server();
+  await addNotes(state);
   await show();
   const first = ui;
-  expect(host.textContent).toBe("Read brief");
-  const next = await standalone();
-  state.snapshots.set(path + "/demo/2/" + next.pin.digest, next);
-  state.catalog = [next.pin];
-  await refresh("installed-extensions");
-  expect(first?.current()).toBe(false);
-  expect(ui).toBeNull();
-  expect(state.imports).toBe(1);
-  await show("restart");
+  const native = host.querySelector("input");
+  const check = edit("Notes");
+  const old = ui?.props(pin.id, "demo");
+  await publish(state, 2);
   expect(host.textContent).toBe("Version 2");
   expect(ui?.app.sources[0].version).toBe("2.0.0");
-  expect(state.imports).toBe(2);
+  expect(ui?.instance).toBe(first?.instance);
+  expect(host.querySelector("input") === native).toBe(true);
+  check();
+  expect(state.imports).toBe(3);
+  await expect(old?.call(pin.actions[0], {})).rejects.toThrow();
   await expect(ui?.props(pin.id, "demo").call(pin.actions[0], {})).rejects.toThrow();
   expect(state.calls).toBe(0);
 });
 
-test("backend-only installations are not imported, and discovery errors withdraw active UI", async () => {
+test.each(["hold", "recording", "call"])("an update waits for a running %s, then installs only the newest version", async kind => {
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  const state = server(async () => { started.resolve(); return response.promise; });
+  const activated = spyOn(URL, "createObjectURL");
+  await show();
+  const page = ui?.props(pin.id, "demo");
+  if (!page?.hold) throw new Error("Missing extension hold");
+  const button = host.querySelector("button");
+  const hold = kind === "hold" ? await act(async () => page.hold?.()) : undefined;
+  if (kind === "recording") await act(async () => page.reportRecording(true));
+  if (kind === "call") await act(async () => { button?.click(); await started.promise; });
+  await publish(state, 2);
+  await publish(state, 3);
+  expect(host.querySelector("button") === button).toBe(true);
+  expect(ui?.updates).toEqual([pin.id]);
+  expect(activated).toHaveBeenCalledTimes(1);
+  await expect(page.call(pin.actions[0], { name: "Demo" })).rejects.toThrow("has an update");
+  await act(async () => {
+    hold?.release();
+    if (kind === "recording") page.reportRecording(false);
+    response.resolve(Response.json({ result: "Welcome!" }));
+  });
+  await settle();
+  expect(host.textContent).toBe("Version 3");
+  expect(ui?.updates).toEqual([]);
+  expect(ui?.locked).toBe(false);
+  expect(activated).toHaveBeenCalledTimes(2);
+  expect(backgroundChecks()).toEqual([false, false]);
+});
+
+test("an update waits while the extension captures sound, even if it reports no recording", async () => {
+  const state = server();
+  const media = { microphone: "Take notes." };
+  const code = await compileClient(() => `
+    import { useState } from "react"
+    import { request } from "openwork:media"
+    function Page() {
+      const [capture, setCapture] = useState(null)
+      return <button onClick={async () => {
+        if (capture) return capture.release()
+        const result = await request("microphone")
+        if (result.ok) setCapture(result)
+      }}>{capture ? "Stop" : "Start"}</button>
+    }
+    export const content = { home: Page }
+  `, { ...manifest, backend: undefined, media }, "client.tsx");
+  const track = Object.assign(new EventTarget(), { kind: "audio", readyState: "live", stop: mock(() => {}) });
+  const previous = (["userActivation", "mediaDevices"] as const).map(key => [key, Object.getOwnPropertyDescriptor(navigator, key)] as const);
+  Object.defineProperty(navigator, "userActivation", { value: { isActive: true }, configurable: true });
+  Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia: async () => ({ getTracks: () => [track] }) }, configurable: true });
+  const press = async () => { await act(async () => host.querySelector("button")?.click()); await settle(); };
+  try {
+    await show();
+    await publish(state, 2, code, media);
+    const digest = state.catalog[0].digest;
+    window.localStorage.setItem("openwork.extension-media-consent", JSON.stringify([
+      JSON.stringify([actor.organizationId, actor.memberId, pin.id, digest, "microphone"]),
+    ]));
+    await press();
+    expect(host.textContent).toBe("Stop");
+    await publish(state, 3);
+    expect(host.textContent).toBe("Stop");
+    expect(ui?.updates).toEqual([pin.id]);
+    expect(track.stop).not.toHaveBeenCalled();
+    await press();
+    expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toBe("Version 3");
+    expect(ui?.updates).toEqual([]);
+  } finally {
+    for (const [key, value] of previous) {
+      if (value) Object.defineProperty(navigator, key, value);
+      else Reflect.deleteProperty(navigator, key);
+    }
+  }
+});
+
+test("an update that cannot start keeps the earlier version until a newer one arrives", async () => {
+  const state = server();
+  await show();
+  const button = host.querySelector("button");
+  await publish(state, 2, 'export default () => { throw new Error("private error") }');
+  expect(host.querySelector("button") === button).toBe(true);
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("earlier version is still shown");
+  expect(host.textContent).not.toContain("private error");
+  await refresh("installed-extensions");
+  expect(state.imports).toBe(2);
+  await publish(state, 3);
+  expect(host.textContent).toBe("Version 3");
+  expect(host.querySelector("[role=alert]")).toBeNull();
+});
+
+test("a replaced version cleans up once, after its page has closed", async () => {
+  const state = server();
+  const events: string[] = [];
+  const record = (event: Event) => { if (event instanceof CustomEvent) events.push(event.detail); };
+  window.addEventListener("demo", record);
+  const code = await compileClient(() => `
+    import { useEffect } from "react"
+    const send = detail => window.dispatchEvent(new CustomEvent("demo", { detail }))
+    function Page() { useEffect(() => { send("open"); return () => send("close") }, []); return "Version 2" }
+    export const content = { home: Page }
+    export const dispose = () => send("dispose")
+  `, { ...manifest, backend: undefined }, "client.tsx");
+  try {
+    await show();
+    await publish(state, 2, code);
+    expect(events).toEqual(["open"]);
+    await publish(state, 3);
+    expect(host.textContent).toBe("Version 3");
+    expect(events).toEqual(["open", "close", "dispose"]);
+  } finally { window.removeEventListener("demo", record); }
+});
+
+test("switching workspace keeps the running extension and its background work", async () => {
+  const state = server();
+  const { CompositionProvider } = await import("../src/react-app/shell/control/composition-provider");
+  const open = async (workspace: string) => {
+    await act(async () => root.render(<QueryClientProvider client={cache}><MemoryRouter><DenAuthContext value={auth}>
+      <ModuleProvider enabled preview={(scope, reviewing, children) =>
+        <CompositionProvider scope={scope} workspace={workspace} reviewing={reviewing}>{children}</CompositionProvider>}><Native /></ModuleProvider>
+    </DenAuthContext></MemoryRouter></QueryClientProvider>));
+    await settle();
+  };
+  await open("first");
+  const previous = ui;
+  const hold = await act(async () => previous?.props(pin.id, "sync").hold?.());
+  await act(async () => previous?.props(pin.id, "recorder").reportRecording(true));
+  await open("second");
+  expect(ui?.resolved.report.state.workspaceId).toBe("second");
+  expect(ui?.resolved.report.state.recording).toBe(false);
+  expect(host.textContent).toBe("Read brief");
+  expect(previous?.current()).toBe(false);
+  expect(hold?.signal.aborted).toBe(false);
+  expect(state.imports).toBe(1);
+  await act(async () => { previous?.props(pin.id, "recorder").reportRecording(true); hold?.release(); });
+  expect(ui?.locked).toBe(false);
+  expect(backgroundChecks()).toEqual([false, false]);
+});
+
+test.each(["installed-extensions", "module-member-access"])("an outage of %s keeps the page, blocks calls once access is unconfirmed and recovers in place", async key => {
+  const state = server();
+  await show();
+  const active = ui;
+  const check = edit("Draft");
+  const fail = (status: number) => {
+    if (key === "installed-extensions") state.availability = status;
+    else state.access = status;
+  };
+  fail(503);
+  await refresh(key);
+  check();
+  expect(active?.current()).toBe(true);
+  const later = Date.now() + 61_000;
+  const clock = spyOn(Date, "now").mockImplementation(() => later);
+  await refresh(key);
+  check();
+  expect(active?.current()).toBe(false);
+  await expect(active?.props(pin.id, "demo").call(pin.actions[0], { name: "Demo" })).rejects.toThrow("confirm your access");
+  expect(state.calls).toBe(0);
+  fail(200);
+  for (const name of ["module-member-access", "installed-extensions"]) await refresh(name);
+  check();
+  expect(active?.current()).toBe(true);
+  expect(state.imports).toBe(1);
+  await act(async () => host.querySelector("button")?.click());
+  await settle();
+  expect(host.textContent).toBe("Welcome!");
+  fail(403);
+  await refresh(key);
+  clock.mockRestore();
+  expect(ui).toBeNull();
+  expect(host.querySelector("textarea")).toBeNull();
+  expect(host.querySelector("input")).toBeTruthy();
+});
+
+test("backend-only installations are not imported, and a client added later opens without a restart", async () => {
   const state = server();
   state.catalog = [{ ...pin, client: false }];
   await show();
@@ -695,15 +885,51 @@ test("backend-only installations are not imported, and discovery errors withdraw
   expect(ui).toBeNull();
   state.catalog = [pin];
   await refresh("installed-extensions");
-  expect(state.imports).toBe(0);
-  await show("restart");
-  const active = ui;
-  expect(active?.current()).toBe(true);
-  state.availability = 503;
-  await refresh("installed-extensions");
-  expect(active?.current()).toBe(false);
-  expect(ui).toBeNull();
-  expect(host.querySelector("input")).toBeTruthy();
+  expect(state.imports).toBe(1);
+  expect(host.textContent).toBe("Read brief");
+});
+
+test.each(["Update", "leave"])("an open page asks before it is replaced, then updates (%s)", async choice => {
+  const state = server();
+  const { useLocation, useNavigate } = await import("react-router");
+  const { SidebarMenu, SidebarProvider } = await import("../src/components/ui/sidebar");
+  const { TooltipProvider } = await import("../src/components/ui/tooltip");
+  const { CompositionSidebar, useCompositionPage } = await import("../src/react-app/shell/composition-surfaces");
+  let leave = () => {};
+  function Surface() {
+    ui = useSourceUI();
+    const navigate = useNavigate();
+    leave = () => navigate("/workspace/workspace/session");
+    const page = useCompositionPage(useLocation().pathname, "workspace");
+    return <><SidebarMenu><CompositionSidebar /></SidebarMenu><main>{page?.content}</main></>;
+  }
+  await act(async () => root.render(<QueryClientProvider client={cache}>
+    <MemoryRouter initialEntries={["/workspace/workspace/modules/organization/1.0.0/demo/main/home"]}>
+      <DenAuthContext value={auth}><TooltipProvider><SidebarProvider>
+        <ModuleProvider enabled preview={preview}><Surface /></ModuleProvider>
+      </SidebarProvider></TooltipProvider></DenAuthContext>
+    </MemoryRouter>
+  </QueryClientProvider>));
+  await settle();
+  const main = host.querySelector("main");
+  const check = edit("Draft");
+  await publish(state, 2);
+  check();
+  expect(host.querySelectorAll("[data-extension-update]")).toHaveLength(1);
+  expect(main?.querySelector("[data-extension-update]")?.textContent).toContain("Demo has an update. Anything unsaved on this page will be lost.");
+  expect(host.querySelector("[data-source-version]")?.getAttribute("data-source-version")).toBe("1.0.0");
+  if (choice === "Update") await act(async () => main?.querySelector<HTMLButtonElement>('[aria-label="Update Demo"]')?.click());
+  else await act(async () => leave());
+  await settle();
+  expect(host.querySelector("[data-extension-update]")).toBeNull();
+  expect(ui?.app.sources[0].version).toBe("2.0.0");
+  expect(main?.textContent).toBe(choice === "Update" ? "Version 2" : "");
+  if (choice !== "Update") return;
+  await publish(state, 3, "export default () => ({features:{main:{newSession:{label:'Start'}}}})");
+  await act(async () => main?.querySelector<HTMLButtonElement>('[aria-label="Update Demo"]')?.click());
+  await settle();
+  expect(ui?.app.sources[0].version).toBe("3.0.0");
+  expect(ui?.resolved.report.state.activePage).toBeUndefined();
 });
 
 test("a broken module keeps the native shell available with a safe diagnostic", async () => {
@@ -770,8 +996,8 @@ test("assignment links are opt-in and a late response cannot navigate after revo
   await started.promise;
   current = false;
   pending.resolve(Response.json({ op: "open", sessionId: `ses_${"a".repeat(32)}`, title: "Brief" }));
-  await expect(open).rejects.toThrow("unavailable");
-  await expect(sessions.open("a".repeat(64))).rejects.toThrow("unavailable");
+  await expect(open).rejects.toThrow("confirm the result");
+  await expect(sessions.open("a".repeat(64))).rejects.toThrow("confirm your access");
   expect(navigate).not.toHaveBeenCalled();
 });
 
@@ -942,6 +1168,66 @@ test("assignment session subscribe handles unchanged polls cleanly and stops on 
     selected.dispose();
     pendingPoll.resolve(Response.error());
     pendingRestart.resolve(Response.error());
+  }
+});
+
+test("watching a chat never delays an update, pauses while access is unconfirmed and says when to update", async () => {
+  const office = { ...release, sessions: "Ask a Personal Agent for a brief." };
+  const target = { ...pin, digest: await extensionDigest(office) };
+  const ref = "a".repeat(64);
+  const catalog = { ...actor, installations: [target] };
+  const turn = { agentId: "agt_1", agentName: "Pip", turnId: "turn_1", status: "succeeded", reply: "Ready.", error: null };
+  const polls = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()];
+  const started = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const answer = Promise.withResolvers<Response>();
+  const unchanged = () => Response.json({ op: "get", unchanged: true, version: "v1" });
+  let polled = 0;
+  const connection = connect(async () => Response.json({ ...actor, pin: target, release: office }), catalog, async request => {
+    const body: unknown = await request.json();
+    if (body && typeof body === "object" && "op" in body && body.op === "ask") return answer.promise;
+    started[polled].resolve();
+    return polls[polled++].promise;
+  });
+  let confirmed = true;
+  const signal = new AbortController().signal;
+  const listed = await connection.discover(() => true, signal);
+  const settled = mock(() => {});
+  const selected = connection.bind(listed.pins[0], () => confirmed, () => {}, { settled });
+  await selected.activate();
+  const sessions = selected.sessions?.(mock(() => {}));
+  if (!sessions) throw new Error("Missing assignment methods");
+  const errors: string[] = [];
+  const reported = Promise.withResolvers<void>();
+  try {
+    sessions.subscribe(ref, () => {}, { onError: error => {
+      errors.push(error.message);
+      if (error.message.includes("has an update")) reported.resolve();
+    } });
+    await started[0].promise;
+    expect(selected.busy()).toBe(false);
+    confirmed = false;
+    polls[0].resolve(unchanged());
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(errors).toHaveLength(1);
+    confirmed = true;
+    await started[1].promise;
+    const asking = sessions.ask("agt_1", { message: "Prep Acme call" });
+    expect(selected.busy()).toBe(true);
+    catalog.installations = [{ ...target, version: "2.0.0", revision: 2, digest: "f".repeat(64) }];
+    await connection.discover(() => true, signal);
+    polls[1].resolve(unchanged());
+    await reported.promise;
+    expect(errors).toHaveLength(2);
+    expect(settled).not.toHaveBeenCalled();
+    answer.resolve(Response.json({ op: "ask", ...turn }));
+    expect(await asking).toEqual(turn);
+    expect(selected.busy()).toBe(false);
+    expect(settled).toHaveBeenCalledTimes(1);
+    await expect(sessions.get(ref)).rejects.toThrow("has an update");
+  } finally {
+    selected.dispose();
+    for (const poll of polls) poll.resolve(Response.error());
+    answer.resolve(Response.error());
   }
 });
 
@@ -1134,7 +1420,8 @@ test.each(["hosted cloud", "organization without workspace"])("%s opens a scoped
       await act(async () => writeActiveWorkspaceId("real"));
       await settle();
       expect(active.current()).toBe(false);
-      expect(host.querySelector("[data-source-page]")).toBeNull();
+      expect(host.querySelector("main")?.getAttribute("data-location")).toBe(destination);
+      expect(host.querySelector("[data-source-page]")?.textContent).toBe("Read brief");
       expect(ui?.resolved.report.state.workspaceId).toBe("real");
       expect(ui?.resolved.sidebar[0].node.props.link).toBe("/workspace/real/modules/organization/1.0.0/demo/main/home");
       return;

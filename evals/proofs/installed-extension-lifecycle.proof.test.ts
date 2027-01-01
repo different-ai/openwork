@@ -42,15 +42,16 @@ const test = spec.world(async (seed, { place }) => {
   });
   return {
     app, home: app.webUrl + "/workspace/" + encodeURIComponent(workspace.workspaceId) + "/session",
-    update: () => install("checklist", "Project checklist", "2.0.0"),
+    updateChecklist: () => install("checklist", "Project checklist", "2.0.0"),
+    updateNotes: () => install("notebook", "Team notes", "2.0.0"),
   };
 }, { timeout: 360_000, resources: { surfaces: ["appWeb"], services: ["den", "mock"] } });
 
-test("a member keeps typing while another extension waits for a refresh", async ({ world, user, probe, step }) => {
+test("extensions update in place while a member keeps typing, and an open page asks first", async ({ world, user, probe, step }) => {
   const button = (label: string) => ({ role: "button" as const, label });
   const field = { role: "textbox", label: "Draft" } as const;
   const draft = "Confirm the workshop date with the design team.";
-  const update = { text: "Extension update available. Save your work, then refresh Web or restart Desktop." };
+  const update = { text: "Meeting notes has an update. Anything unsaved on this page will be lost." };
   await step("before: the member writes a draft in Meeting notes with Checklist installed", async () => {
     await user.resizeViewport({ width: 1280, height: 850, deviceScaleFactor: 1 });
     await user.navigate(world.home);
@@ -60,19 +61,27 @@ test("a member keeps typing while another extension waits for a refresh", async 
     await user.see(field, { value: draft });
     await user.screenshot();
   });
-  await step("after: replacing Checklist keeps the focused draft and leaves the new version pending", async () => {
-    await world.update();
-    await user.see(update, { timeoutMs: 35_000 });
+  await step("after: Project checklist replaces Checklist without a refresh and the focused draft stays", async () => {
+    await world.updateChecklist();
+    await user.see(button("Project checklist"), { timeoutMs: 35_000 });
     await user.notSee(button("Checklist"));
-    await user.notSee(button("Project checklist"));
+    await user.notSee(update);
     expect((await probe.dom('textarea[aria-label="Draft"]:focus')).elements).toHaveLength(1);
     await user.see(field, { value: draft });
     await user.screenshot();
   });
-  await step("the member refreshes to load Project checklist", async () => {
-    await user.reload();
-    await user.see(button("Project checklist"), { timeoutMs: 45_000 });
+  await step("after: an update to the open page waits and keeps the draft", async () => {
+    await world.updateNotes();
+    await user.see(update, { timeoutMs: 35_000 });
+    await user.see(button("Meeting notes"));
+    await user.see(field, { value: draft });
+    await user.screenshot();
+  });
+  await step("the member chooses Update and Team notes opens in the same place", async () => {
+    await user.click(button("Update Meeting notes"));
+    await user.see(button("Team notes"), { timeoutMs: 15_000 });
     await user.notSee(update);
+    await user.see(field, { value: "" });
     await user.screenshot();
   });
 });

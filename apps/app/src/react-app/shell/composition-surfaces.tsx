@@ -1,3 +1,4 @@
+import { useCallback, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { Check, ChevronDown, SlidersHorizontal, PanelTop } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -7,6 +8,22 @@ import { toast } from "@/components/ui/sonner";
 import { glyph, SourceBoundary, useSourceProblem, useSourceUI, type SourceUI } from "@/react-app/kernel/modules/composition";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { organizationModuleRoute, workspaceSessionRoute } from "./workspace-routes";
+
+function ExtensionUpdate({ ui, source, inPage }: { ui: SourceUI; source: string; inPage: boolean }) {
+  const name = ui.app.sources.find(item => item.id === source)?.name ?? "This extension";
+  return <PublicPart path="app.extensionUpdate" value={{ name, inPage, label: "Update", disabled: ui.locked, invoke: () => ui.update(source) }}>
+    {({ label, disabled, invoke }) => {
+      const Row = inPage ? "div" : SidebarMenuItem;
+      return <Row role="status" data-extension-update={source}
+        className={inPage ? "flex items-center gap-3 border-b border-border px-4 py-2 text-sm" : "flex items-center gap-2 px-2 py-1 text-xs text-muted-foreground"}>
+        <p className="min-w-0 flex-1">{name} has an update.{inPage ? " Anything unsaved on this page will be lost." : ""}</p>
+        <Button variant="outline" size="sm" disabled={disabled} aria-label={`${label} ${name}`} onClick={invoke}>{label}</Button>
+      </Row>;
+    }}
+  </PublicPart>;
+}
+
+const versionOf = (ui: SourceUI, source: string) => ui.app.sources.find(item => item.id === source)?.digest ?? "";
 
 export function CompositionSidebar() {
   const ui = useSourceUI();
@@ -21,6 +38,7 @@ function ReviewedItems({ ui }: { ui: SourceUI }) {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { isMobile, setOpenMobile } = useSidebar();
+  const openSource = ui.resolved.pages.find(row => row.node.visible && row.node.props.path === ui.resolved.report.state.activePage)?.source;
   return <>
     <SidebarMenuItem className="my-1 flex min-w-0 items-center gap-1"
       data-extension-pins={ui.app.sources.filter(item => !item.failed).map(item => item.id + "@" + item.version).join(",")}>
@@ -51,13 +69,15 @@ function ReviewedItems({ ui }: { ui: SourceUI }) {
     </SidebarMenuItem>
     {ui.resolved.report.features.some(item => item.error) &&
       <SidebarMenuItem><p role="alert" className="px-2 py-1 text-xs text-muted-foreground">Some features could not load. Open Customize app for details.</p></SidebarMenuItem>}
+    {ui.updates.filter(source => source !== openSource).map(source =>
+      <ExtensionUpdate key={"update/" + source} ui={ui} source={source} inPage={false} />)}
     {ui.resolved.sidebar.filter(row => row.node.visible).map(({ node, item, source }) => {
       const Render = item.render;
       const Icon = glyph(item.icon, PanelTop);
       const path = item.link?.startsWith("/") || item.link?.startsWith("https://") ? item.link : node.props.link;
       const props = ui.props(source, node.id);
       const open = () => {
-        if (!ui.current()) return;
+        if (!(item.action ? ui.current() : ui.mounted(source))) return;
         if (isMobile) setOpenMobile(false);
         if (item.action) {
           try { Promise.resolve(item.action(props)).catch(() => toast.error("The app action could not finish.")); }
@@ -67,7 +87,7 @@ function ReviewedItems({ ui }: { ui: SourceUI }) {
       };
       return <SidebarMenuItem key={ui.instance + node.id} data-source-owner={node.owner}
         data-source-version={ui.app.sources.find(item => item.id === source)?.version} data-public-ui={node.id}>
-        <SourceBoundary>
+        <SourceBoundary key={versionOf(ui, source)}>
           {Render ? <Render {...props} /> : <SidebarMenuButton type="button" isActive={path === (ui.resolved.report.state.activePage ?? pathname)}
             className="text-sidebar-foreground/80" tooltip={item.label} onClick={open}>
             <Icon className="size-4" /><span className="truncate">{item.label}</span>
@@ -84,8 +104,12 @@ export function useCompositionPage(requested: string, workspace: string | null |
   const location = useLocation();
   const pathname = workspace ? organizationModuleRoute(location, workspace) ?? requested : requested;
   const organizationPage = !workspace && ui?.resolved.report.state.workspaceId === "" ? organizationModuleRoute(location) : undefined;
-  if (!organizationPage && !/^\/workspace\/[^/]+\/modules(?:\/|$)/.test(pathname)) return null;
   const row = ui?.resolved.pages.find(item => item.node.visible && item.node.props.path === (organizationPage ?? pathname));
+  const source = row?.source;
+  const open = ui?.open;
+  const subscribe = useCallback((notify: () => void) => source && open ? open(source, notify) : () => {}, [source, open]);
+  const updating = useSyncExternalStore(subscribe, () => !!source && !!ui?.waiting(source));
+  if (!organizationPage && !/^\/workspace\/[^/]+\/modules(?:\/|$)/.test(pathname)) return null;
   if (!ui || !row || ui.resolved.report.state.workspaceId !== (workspace ?? "")) return {
     title: "App page",
     content: <div className="flex flex-col items-start gap-3 p-6">
@@ -105,10 +129,13 @@ export function useCompositionPage(requested: string, workspace: string | null |
   const Page = row.item.render;
   return {
     title: row.item.label,
-    content: <div className="min-h-0 flex-1 overflow-y-auto" data-source-page={row.node.id} data-public-ui={row.node.id}>
-      <SourceBoundary key={ui.instance + row.node.id}>
-        <Page {...ui.props(row.source, row.node.id)} />
-      </SourceBoundary>
-    </div>,
+    content: <>
+      {updating && <ExtensionUpdate ui={ui} source={row.source} inPage />}
+      <div className="min-h-0 flex-1 overflow-y-auto" data-source-page={row.node.id} data-public-ui={row.node.id}>
+        <SourceBoundary key={ui.instance + row.node.id + versionOf(ui, row.source)}>
+          <Page {...ui.props(row.source, row.node.id)} />
+        </SourceBoundary>
+      </div>
+    </>,
   };
 }

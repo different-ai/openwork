@@ -830,7 +830,7 @@ openwork extensions why field-notes --org "$ORG" --json
 
 Use `--members` to replace a selection and `--none` to withdraw access without removing the release. Use `--add` or `--remove` for a named audience. If everyone is assigned, replace the audience before making individual changes. The CLI checks both the audience and release revisions. If another admin changes either during an edit, review the new audience before trying again.
 
-Members can run `extensions why` to check their own access. Restart Desktop or refresh Web to load a newly assigned release. To update or roll back, review the chosen release and repeat `extensions install` with its approved digest, omitting the audience flags. Assignments stay in place. Installing the same digest leaves the release revision intact. To uninstall, run `openwork extensions remove field-notes --org "$ORG" --approve "$INSTALLED_DIGEST"`. You can preview these changes with `--dry-run` and get structured output with `--json`.
+Members can run `extensions why` to check their own access. Open clients load a newly assigned release within a minute; older versions need a restart or refresh. To update or roll back, review the chosen release and repeat `extensions install` with its approved digest, omitting the audience flags. Assignments stay in place. Installing the same digest leaves the release revision intact. To uninstall, run `openwork extensions remove field-notes --org "$ORG" --approve "$INSTALLED_DIGEST"`. You can preview these changes with `--dry-run` and get structured output with `--json`.
 
 ### Author a model behavior
 

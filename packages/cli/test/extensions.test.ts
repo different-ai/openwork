@@ -115,6 +115,27 @@ test("the browser viewer typechecks against generated declarations from a separa
   }))
 })
 
+test("a client can export dispose, and only then includes the cleanup step", async t => {
+  const { dir, root } = fixture()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const build = async (code: string) => {
+    writeFileSync(join(dir, "ui", "client.tsx"), code)
+    return (await loadExtension(dir)).release.client?.code ?? ""
+  }
+  await assert.rejects(build("export const dispose = () => {}"))
+  assert.doesNotMatch(await build("export const content = {}"), /openwork:lifetime/)
+  const code = await build("export const content = {}; export const dispose = () => { globalThis.fieldNotesClosed = true }")
+  t.after(() => Reflect.deleteProperty(globalThis, "fieldNotesClosed"))
+  const { default: activate } = await import("data:text/javascript," + encodeURIComponent(code))
+  const lifetime = new AbortController()
+  for (const peers of [{}, { "openwork:lifetime": lifetime.signal }]) {
+    assert.deepEqual(await activate(peers), { features: {}, exports: { content: {} } })
+  }
+  assert.equal(Reflect.get(globalThis, "fieldNotesClosed"), undefined)
+  lifetime.abort()
+  assert.equal(Reflect.get(globalThis, "fieldNotesClosed"), true)
+})
+
 test("system setup is an explicit reviewed declaration, separate from streams and control", async t => {
   const { dir, root } = fixture()
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -626,7 +647,7 @@ test("why checks the current account only, validates the identity and never requ
     assert.equal(await cli.run(...check, "--json"), 0, cli.err.join(""))
     assert.equal(JSON.parse(cli.out.join("")).status, status)
     assert.deepEqual(cli.calls.map(call => call.path), ["/v1/me/orgs", statusPath])
-    if (status === "available") assert.match(cli.out.join(""), /Restart Desktop or refresh Web/)
+    if (status === "available") assert.match(cli.out.join(""), /within a minute/)
   }
   for (const status of [{ status: 404 }, { status: 403 }, { status: 503 }, { body: { id: "other", status: "available" } }]) {
     const cli = pilots({ status })

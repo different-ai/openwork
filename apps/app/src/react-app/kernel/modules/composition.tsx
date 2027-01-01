@@ -14,6 +14,11 @@ export type SourceUI = {
   select(id: string): void;
   locked: boolean;
   current(): boolean;
+  mounted(source: string): boolean;
+  updates: readonly string[];
+  waiting(source: string): boolean;
+  open(source: string, notify: () => void): () => void;
+  update(source: string): void;
   report(id: string, active: boolean): void;
   props(source: string, id: string): PageProps;
   speech?: { key: string; name: string; transcribe(signal: AbortSignal, audio?: Blob): Promise<{ text: string }> };
