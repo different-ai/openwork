@@ -15,6 +15,24 @@ export type Services = {
 }
 export type ExtensionHold = Readonly<{ signal: AbortSignal; release(): void }>
 export type WorkspaceItem = { workspaceId: string; recordId?: string }
+export type ExtensionSessionStatus = "idle" | "working" | "needs_input" | "error"
+export type ExtensionSessionWaitingFor = "permission" | "question" | null
+export type ExtensionSessionState = {
+  ref: string
+  title: string
+  status: ExtensionSessionStatus
+  waitingFor: ExtensionSessionWaitingFor
+  latestStep: string | null
+  computerId: string | null
+  version: string
+  changed?: boolean
+}
+export type ExtensionSessionComputer = {
+  id: string
+  label: string
+  online: boolean
+  kind?: "member_machine" | "local_sandbox" | "cloud_sandbox"
+}
 export type PageProps = Services & ViewState & {
   items?: {
     readonly target: WorkspaceItem | null
@@ -24,8 +42,17 @@ export type PageProps = Services & ViewState & {
   hold?: () => ExtensionHold
   sessions?: {
     readonly storageKey: string
-    create(input: { requestId: string; title: string; prompt: string }): Promise<{ ref: string }>
+    create(input: { requestId: string; title: string; prompt: string; computerId?: string }): Promise<{ ref: string }>
     open(ref: string): Promise<void>
+    send(ref: string, input: { requestId: string; prompt: string }): Promise<{ alreadyPresent: boolean }>
+    stop(ref: string): Promise<{ stopped: boolean }>
+    get(ref: string, options?: { signal?: AbortSignal }): Promise<ExtensionSessionState>
+    subscribe(
+      ref: string,
+      onState: (state: ExtensionSessionState) => void,
+      options?: { onError?: (error: Error) => void },
+    ): () => void
+    computers(options?: { signal?: AbortSignal }): Promise<ExtensionSessionComputer[]>
   }
   discover(signal?: AbortSignal): Promise<string[]>
   close(): void

@@ -185,13 +185,14 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
     respond(c, (principal, signal) => readInstallation(principal, reference(c, c.req.valid("param")), signal)))
 
   app.post("/v1/org/extensions/:id/:revision/:digest/sessions", describeRoute({
-    "x-mcp": false, tags, security, summary: "Start or reopen a private assignment chat",
-    description: "A current member can start a Cloud chat for an assignment or resolve its reference without returning a transcript.",
-    responses: { ...failures, ...bodyErrors, ...pinErrors, 200: jsonResponse("Assignment chat reference or navigation target.", extensionSessionResult) },
+    "x-mcp": false, tags, security, summary: "Manage a private assignment chat or list eligible Computers",
+    description: "A current member can start, reopen, send a follow-up to, stop, or read a status summary for a private Cloud chat for an assignment, or list eligible Computers. No operation returns a transcript.",
+    responses: { ...failures, ...bodyErrors, ...pinErrors, 200: jsonResponse("Assignment chat reference, navigation target, status summary, or eligible Computers, depending on the operation. No transcript is returned.", extensionSessionResult) },
   }), orgMemberRoute(), directSession, enabled, requireFeature("cloudChats"), paramValidator(pinParams),
   limitJson(128 * 1024), moduleJson(extensionSessionRequest), c => {
     const body = c.req.valid("json")
     const pin = reference(c, c.req.valid("param"))
+    addAuditRequestResource(c, { type: "extension_session_operation", id: body.op })
     c.header("Cache-Control", "no-store")
     return respond(c, (principal, signal) => assignmentSession(principal, pin, body, signal))
   })

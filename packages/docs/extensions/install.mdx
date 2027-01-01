@@ -79,9 +79,15 @@ localStorage.setItem(`office:${sessions.storageKey}:interviews`, ref)
 await sessions.open(ref)
 ```
 
-OpenWork shows the title and exact first message for approval. After reload call `sessions.open(savedRef)` without resending. Store only the opaque reference in per-member assignment state. It grants no access. For a lost receipt retry the same request ID and prompt, not a new ID. IDs are scoped to the organization, member and extension, across release updates. Use a different ID for a different brief. A failed open is not permission to start another chat.
+`sessions.create({ requestId, title, prompt, computerId? })` starts a private Cloud chat. OpenWork shows the title and exact first message for approval. When computer selection is enabled, `sessions.computers()` lists the member’s eligible Cloud chat computers; pass the selected `computerId` to `create`, or omit it to use the default. The workspace provides navigation, not a computer or folder for the chat.
 
-The workspace provides navigation, not a computer or folder for the chat. Follow-ups, tool permissions and Stop stay in native chat. No transcript, Personal Agent identity, agent-callable tool or local service is supplied. Removing access blocks the extension, not the member’s existing conversation. As with all installed React clients, approval is a user interaction, not a sandbox for untrusted code.
+`sessions.open(ref)` reopens the native conversation. After reload, open the saved reference without resending. Store only the opaque chat reference in per-member assignment state; it grants no access. For a lost receipt, retry with the same request ID and prompt, not a new ID. IDs are scoped to the organization, member and extension, across release updates. Use a different ID for a different brief. A failed open is not permission to start another chat.
+
+From a user’s button click, call `sessions.send(ref, { requestId, prompt })` to send an idempotent follow-up, or `sessions.stop(ref)` to stop an active run. Use a new request ID for each distinct follow-up and reuse it when retrying that follow-up.
+
+Use `sessions.get(ref)` to read a structured summary and `sessions.subscribe(ref, onState)` to watch for updates. The summary reports `status` (`idle`, `working`, `needs_input` or `error`), `waitingFor`, `latestStep` and `computerId`, never a transcript. Call the function returned by `subscribe` when the view no longer needs updates.
+
+Keep Goals, Missions or Kanban cards in extension state and let native Cloud chats own durable execution and conversation history. Tool permissions stay in native chat; no Personal Agent identity, agent-callable tool or local service is supplied. Removing access blocks the extension, not the member’s existing conversation. As with all installed React clients, approval is a user interaction, not a sandbox for untrusted code.
 
 ### Guide Mac permission setup
 

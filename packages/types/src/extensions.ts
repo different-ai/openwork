@@ -229,14 +229,49 @@ export const assignmentChat = z.strictObject({
   requestId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9_:-]*$/),
   title: z.string().trim().min(1).max(120).regex(/^[^\p{Cc}\p{Cf}]+$/u),
   prompt: z.string().trim().min(1).max(16_384).regex(/^[^\ud800-\udfff\u0000]+$/u),
+  computerId: z.string().trim().min(1).max(160).optional(),
+})
+export const assignmentFollowUp = z.strictObject({
+  requestId: assignmentChat.shape.requestId,
+  prompt: assignmentChat.shape.prompt,
+})
+export const extensionSessionStatus = z.enum(["idle", "working", "needs_input", "error"])
+export const extensionSessionWaitingFor = z.enum(["permission", "question"]).nullable()
+export const extensionSessionState = z.strictObject({
+  ref: digest,
+  title: z.string(),
+  status: extensionSessionStatus,
+  waitingFor: extensionSessionWaitingFor,
+  latestStep: z.string().nullable(),
+  computerId: z.string().nullable(),
+  version: z.string().min(1).max(64),
+  changed: z.boolean().optional(),
+})
+export const extensionSessionComputer = z.strictObject({
+  id: z.string().min(1).max(160),
+  label: z.string(),
+  online: z.boolean(),
+  kind: z.enum(["member_machine", "local_sandbox", "cloud_sandbox"]).optional(),
 })
 export const extensionSessionRequest = z.discriminatedUnion("op", [
   assignmentChat.extend({ op: z.literal("create"), memberId: identifier }),
   z.strictObject({ op: z.literal("open"), memberId: identifier, ref: digest }),
+  assignmentFollowUp.extend({ op: z.literal("send"), memberId: identifier, ref: digest }),
+  z.strictObject({ op: z.literal("stop"), memberId: identifier, ref: digest }),
+  z.strictObject({
+    op: z.literal("get"), memberId: identifier, ref: digest,
+    afterVersion: z.string().min(1).max(64).optional(),
+    waitMs: z.number().int().min(0).max(25_000).optional(),
+  }),
+  z.strictObject({ op: z.literal("computers"), memberId: identifier }),
 ])
 export const extensionSessionResult = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("create"), ref: digest }),
   z.strictObject({ op: z.literal("open"), sessionId: z.string().regex(/^ses_[a-f0-9]{32}$/), title: z.string() }),
+  z.strictObject({ op: z.literal("send"), ref: digest, alreadyPresent: z.boolean() }),
+  z.strictObject({ op: z.literal("stop"), ref: digest, stopped: z.boolean() }),
+  z.strictObject({ op: z.literal("get"), state: extensionSessionState }),
+  z.strictObject({ op: z.literal("computers"), computers: z.array(extensionSessionComputer) }),
 ])
 export const extensionInvocation = z.strictObject({
   action, input: jsonObject, request: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,95}$/),
@@ -278,6 +313,12 @@ export type ExtensionRelease = z.infer<typeof extensionRelease>
 export type ExtensionPin = z.infer<typeof extensionPin>
 export type ExtensionCatalog = z.infer<typeof extensionCatalog>
 export type ExtensionSnapshot = z.infer<typeof extensionSnapshot>
+export type ExtensionSessionStatus = z.infer<typeof extensionSessionStatus>
+export type ExtensionSessionWaitingFor = z.infer<typeof extensionSessionWaitingFor>
+export type ExtensionSessionState = z.infer<typeof extensionSessionState>
+export type ExtensionSessionComputer = z.infer<typeof extensionSessionComputer>
+export type ExtensionSessionRequest = z.infer<typeof extensionSessionRequest>
+export type ExtensionSessionResult = z.infer<typeof extensionSessionResult>
 export type ExtensionInvocation = z.infer<typeof extensionInvocation>
 export type ExtensionChange = z.infer<typeof extensionChange>
 

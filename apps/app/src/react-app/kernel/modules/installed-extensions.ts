@@ -3,7 +3,7 @@ import * as JSX from "react/jsx-runtime";
 import * as ReactDOM from "react-dom";
 import * as modules from "@openwork/ui/modules";
 import {
-  assignmentChat, CHANNEL_FRAME_TYPE, extensionCatalog, extensionInvocation, extensionSessionRequest, extensionSessionResult, extensionSnapshot, sha256, verifyExtensionRelease,
+  assignmentChat, assignmentFollowUp, CHANNEL_FRAME_TYPE, extensionCatalog, extensionInvocation, extensionSessionRequest, extensionSessionResult, extensionSnapshot, sha256, verifyExtensionRelease,
   type ExtensionCatalog, type ExtensionPin,
 } from "@openwork/types/extensions";
 import { z } from "zod";
@@ -158,13 +158,14 @@ export function extensionSession(client: Client, organizationId: string, userId:
         if (purpose) {
           const storageKey = await sha256(JSON.stringify([organizationId, memberId, pin.id]));
           check(current, signal);
-          const requestChat = async (input: unknown) => {
+          const requestChat = async (input: unknown, requestSignal?: AbortSignal) => {
+            const effectiveSignal = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
             const body = JSON.stringify(extensionSessionRequest.parse(input));
-            const response = await send(body, signal, "/sessions");
+            const response = await send(body, effectiveSignal, "/sessions");
             if ([401, 403, 404].includes(response.status)) throw new Error("Check your extension and Cloud chat access.");
             if (!response.ok) throw new Error("Couldn’t confirm this chat. Check Cloud chats before retrying the same assignment.");
             const result = extensionSessionResult.parse(await response.json());
-            check(current, signal);
+            check(current, effectiveSignal);
             return result;
           };
           sessions = navigate => ({
@@ -186,6 +187,84 @@ export function extensionSession(client: Client, organizationId: string, userId:
               const result = await requestChat({ op: "open", memberId, ref });
               if (result.op !== "open") throw unavailable();
               navigate(result.sessionId, result.title);
+            },
+            async send(ref, input) {
+              check(current, signal);
+              const followUp = assignmentFollowUp.parse(input);
+              if (document.hidden || !navigator.userActivation?.isActive) throw new Error("Send a follow-up from a button in OpenWork.");
+              const result = await requestChat({ op: "send", memberId, ref, ...followUp });
+              if (result.op !== "send") throw unavailable();
+              return { alreadyPresent: result.alreadyPresent };
+            },
+            async stop(ref) {
+              check(current, signal);
+              if (document.hidden || !navigator.userActivation?.isActive) throw new Error("Stop a chat from a button in OpenWork.");
+              const result = await requestChat({ op: "stop", memberId, ref });
+              if (result.op !== "stop") throw unavailable();
+              return { stopped: result.stopped };
+            },
+            async get(ref, options) {
+              const effective = options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
+              check(current, effective);
+              const result = await requestChat({ op: "get", memberId, ref }, options?.signal);
+              if (result.op !== "get") throw unavailable();
+              return result.state;
+            },
+            async computers(options) {
+              const effective = options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
+              check(current, effective);
+              const result = await requestChat({ op: "computers", memberId }, options?.signal);
+              if (result.op !== "computers") throw unavailable();
+              return result.computers;
+            },
+            subscribe(ref, onState, options) {
+              const sub = new AbortController();
+              const combined = AbortSignal.any([signal, sub.signal]);
+              const reportError = async (err: unknown) => {
+                if (combined.aborted || !current()) return;
+                try {
+                  await options?.onError?.(err instanceof Error ? err : new Error("Couldn’t watch this chat."));
+                } catch {}
+              };
+              void (async () => {
+                let lastVersion: string | undefined;
+                let failures = 0;
+                while (!combined.aborted && current()) {
+                  try {
+                    const result = await requestChat({
+                      op: "get", memberId, ref,
+                      ...(lastVersion ? { afterVersion: lastVersion, waitMs: 20_000 } : {}),
+                    }, sub.signal);
+                    if (combined.aborted || !current()) break;
+                    if (result.op !== "get") throw unavailable();
+                    failures = 0;
+                    if (lastVersion === undefined || result.state.version !== lastVersion || result.state.changed) {
+                      lastVersion = result.state.version;
+                      try {
+                        void Promise.resolve(onState(result.state)).catch(reportError);
+                      } catch (err) {
+                        void reportError(err);
+                      }
+                    }
+                  } catch (err) {
+                    if (combined.aborted || !current()) break;
+                    void reportError(err);
+                    if (err instanceof Error && (err.message.includes("Check your extension") || err.message.includes("unavailable"))) break;
+                    if (combined.aborted || !current()) break;
+                    const delay = Math.min(10_000, 1000 * 2 ** Math.min(failures++, 4));
+                    await new Promise<void>(resolve => {
+                      const finish = () => {
+                        clearTimeout(timer);
+                        combined.removeEventListener("abort", finish);
+                        resolve();
+                      };
+                      const timer = setTimeout(finish, delay);
+                      combined.addEventListener("abort", finish, { once: true });
+                    });
+                  }
+                }
+              })();
+              return () => sub.abort();
             },
           });
         }

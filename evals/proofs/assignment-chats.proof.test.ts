@@ -64,6 +64,48 @@ test("a member can start two assignments and reopen the original private chats",
     expect(count).toBe(2);
     await user.screenshot();
   });
+  await step("after: a member sends and stops follow-ups from Swarm Office", async () => {
+    const launch = "Launch checklist";
+    const followUp = { role: "textbox" as const, label: `Follow-up: ${launch}` };
+    const send = button(`Send follow-up: ${launch}`);
+    const open = button(`Open chat: ${launch}`);
+    const seeStatus = (title: string, status: RegExp, within = wait.timeoutMs) =>
+      probe.eventually(async () => {
+        const card = `section:has([aria-label="Open chat: ${title}"])`;
+        const { elements } = await probe.dom(`${card} *`);
+        return elements.find(({ text, rect }) => status.test(text) && rect.right > rect.left && rect.bottom > rect.top)?.text;
+      }, { within, label: `${title} shows ${status}`, until: value => value !== undefined });
+
+    await office();
+    await user.see({ text: /Goal/ }, wait);
+    await user.see({ text: /Draft five questions for a first conversation with a video editor/ }, wait);
+    const interviewStatus = await seeStatus("Interview guide", /^Idle$/);
+    await user.type(followUp, "Add a thumbnail check.");
+    await user.click(send);
+    await user.click(open);
+    await user.see({ text: /^Echo: Add a thumbnail check\.$/ }, wait);
+    expect(await probe.hash()).toBe(b);
+    await user.screenshot();
+
+    await office();
+    const idle = await seeStatus(launch, /^Idle$/);
+    await user.type(followUp, "slow 12: Draft release notes");
+    await user.click(send);
+    const working = await seeStatus(launch, /^Working$/);
+    await user.screenshot();
+    await user.click(button(`Stop: ${launch}`));
+    const stopped = await seeStatus(launch, /^(Idle|Stopped)$/, 5_000);
+    await user.screenshot();
+    await user.click(open);
+    await user.see({ text: "slow 12: Draft release notes" }, wait);
+    await user.notSee({ text: /Working:\s*Draft release notes — done\./ });
+    expect(await probe.hash()).toBe(b);
+    evidence.recordAssertionEvidence(
+      "Swarm Office shows the assignment goal, sends to the original chat, and stops a running reply",
+      `Interview guide: Goal · ${interviewStatus}. Launch checklist replied “Echo: Add a thumbnail check.”; the slow reply went ${idle} → ${working} → ${stopped} without finishing.`,
+      true,
+    );
+  });
   await step("after Cloud access is withdrawn, the open page cannot reopen a saved chat", async () => {
     await office();
     await world.seat(false);
