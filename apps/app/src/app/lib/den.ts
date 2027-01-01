@@ -176,7 +176,7 @@ import {
 } from "./desktop";
 import { enterpriseActivationRequired } from "./enterprise-activation";
 import { observeDenRequest } from "./den-request-diagnostics";
-import { clearWebHandoffs, getOpenworkGatewayOrigin, isOpenworkGatewayRuntime, readOpenworkGatewayDenBaseUrl, webReadSignal } from "./gateway-runtime";
+import { clearWebHandoffs, getOpenworkGatewayOrigin, isHostedPhone, isOpenworkGatewayRuntime, readOpenworkGatewayDenBaseUrl, webReadSignal } from "./gateway-runtime";
 import { clearDesktopSignInIntent, clearOrgSelectionPending, readOrgSelectionPending } from "./den-sign-in-intent";
 import { rememberDenOrganization } from "./den-org-memory";
 import { clearDashboardTileCacheStorage } from "./dashboard-cache-storage";
@@ -1429,6 +1429,7 @@ export function buildDenAuthUrl(baseUrl: string, mode: "sign-in" | "sign-up"): s
   } else if (webReturnOrigin !== null) {
     target.searchParams.set("webAuth", "1");
     target.searchParams.set("webAuthReturn", webReturnOrigin);
+    if (isHostedPhone()) target.searchParams.set("prompt", "select_account");
   }
   return target.toString();
 }

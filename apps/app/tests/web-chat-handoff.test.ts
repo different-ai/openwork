@@ -1,5 +1,7 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { buildDenAuthUrl } from "../src/app/lib/den";
+import * as deployment from "../src/app/lib/openwork-deployment";
 import { clearWebHandoffs, isHostedPhone, WEB_HANDOFF_PREFIX } from "../src/app/lib/gateway-runtime";
 import { publishVerifiedDenIdentity } from "../src/react-app/kernel/den-auth-context";
 import {
@@ -66,6 +68,28 @@ test("only a hosted phone gets the phone composer", () => {
   Reflect.deleteProperty(window, "__OPENWORK_GATEWAY__");
   userAgent("iPhone");
   expect(isHostedPhone()).toBe(false);
+});
+
+test("a hosted phone asks which account to use on every Web return, including direct chat links", () => {
+  const web = spyOn(deployment, "isWebDeployment").mockReturnValue(true);
+  const desktop = spyOn(deployment, "isDesktopDeployment").mockReturnValue(false);
+  const link = (mode: "sign-in" | "sign-up") => new URL(buildDenAuthUrl("https://den.example.test", mode)).searchParams;
+  try {
+    for (const mode of ["sign-in", "sign-up"] as const) {
+      expect(link(mode).get("webAuthReturn")).toBe(window.location.origin);
+      expect(link(mode).get("prompt")).toBe("select_account");
+    }
+    userAgent("Macintosh");
+    expect(link("sign-in").has("prompt")).toBe(false);
+    userAgent("Android Mobile");
+    web.mockReturnValue(false);
+    desktop.mockReturnValue(true);
+    expect(link("sign-in").has("desktopAuth")).toBe(true);
+    expect(link("sign-in").has("prompt")).toBe(false);
+  } finally {
+    web.mockRestore();
+    desktop.mockRestore();
+  }
 });
 
 test("a visitor must choose sign-in before one verified workspace can restore a draft", () => {

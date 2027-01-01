@@ -1,9 +1,10 @@
-import { useState, type Ref } from "react";
+import { useState, type ReactNode, type Ref } from "react";
 import { ArrowLeft, FileText, ListChecks, Mail, Presentation } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DescriptiveButton, DescriptiveButtonTitle } from "@/components/descriptive-button";
 import { saveVisitorDraft, slackReview, visitorDraft } from "@/react-app/kernel/web-chat-handoff";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
+import { useDeploymentFeatures } from "@/react-app/kernel/use-deployment-feature";
 import { TextComposer } from "../surface/composer/text-composer";
 import { cn } from "@/lib/utils";
 
@@ -47,14 +48,16 @@ export function WebChatGreeting() {
   </PublicPart>;
 }
 
-export function WebChatWelcome({ name, logo, onContinue, error, busy, ref }: {
+export function WebChatWelcome({ name, logo, onContinue, error, busy, ref, fallback }: {
   name: string; logo?: string | null; onContinue: (mode: "sign-in" | "sign-up") => void;
-  error?: string | null; busy: boolean; ref?: Ref<HTMLDivElement>;
+  error?: string | null; busy: boolean; ref?: Ref<HTMLDivElement>; fallback: ReactNode;
 }) {
+  const phone = useDeploymentFeatures(features => features.cloudChats === true);
   const [draft, setDraft] = useState(() => visitorDraft());
   const [editing, setEditing] = useState(false);
   const [focus, setFocus] = useState(0);
   const [storageError, setStorageError] = useState(false);
+  if (phone.isError || phone.data !== true) return fallback;
   const change = (value: string) => {
     setDraft(value);
     setStorageError(!saveVisitorDraft(value));
