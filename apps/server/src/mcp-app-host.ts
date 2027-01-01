@@ -2,7 +2,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { MCP_APP_LAUNCH_TOOL_NAME, MCP_APP_PARALLEL_RESOLVE_CAPABILITY } from "@openwork/types/mcp-app";
 import { timeMcpApp } from "@openwork/types/mcp-app-timing";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { dedicatedViewResponse } from "./mcp-app-sandbox.js";
+import { dedicatedViewResponse, mcpAppCspOrigin } from "./mcp-app-sandbox.js";
 import { createHash, randomUUID } from "node:crypto";
 import { SSEClientTransport, SseError } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -282,29 +282,20 @@ export function toolUiResourceUri(tool: Partial<Tool>): string | null {
   return uri;
 }
 
-function safeDomain(value: unknown): string | null {
-  if (typeof value !== "string" || value.length > 2048) return null;
-  try {
-    const url = new URL(value);
-    if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) return null;
-    if (url.protocol === "https:") return url.origin;
-    if (url.protocol === "http:" && isLoopbackHostname(url.hostname)) return url.origin;
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function domainList(value: unknown): string[] {
+function domainList(value: unknown, key: keyof McpAppCsp): string[] {
   if (!Array.isArray(value) || value.length > 16) {
     if (value === undefined) return [];
     throw new McpAppHostError("invalid_resource_csp", "MCP App CSP domain lists must contain at most 16 origins.");
   }
-  const domains = value.map(safeDomain);
-  if (domains.some((domain) => domain === null)) {
-    throw new McpAppHostError("invalid_resource_csp", "MCP App CSP domains must be HTTPS origins (or loopback HTTP origins).");
-  }
-  return Array.from(new Set(domains as string[]));
+  const domains = value.map((entry) => {
+    const origin = mcpAppCspOrigin(entry, key);
+    if (!origin) {
+      const allowed = key === "connectDomains" ? "HTTPS or WSS origins (HTTP or WS on loopback)" : "HTTPS origins (HTTP on loopback)";
+      throw new McpAppHostError("invalid_resource_csp", `MCP App CSP ${key} must contain only exact ${allowed}.`);
+    }
+    return origin;
+  });
+  return Array.from(new Set(domains));
 }
 
 function appProvider(workspaceId: string, fingerprint: string, server: string, name: string, connectionId?: string) {
@@ -323,10 +314,10 @@ function resourcePresentationMeta(value: unknown): Pick<McpAppResource, "csp" | 
   return {
     ...(dedicated || devices.length ? { access: { dedicated, devices } } : {}),
     csp: {
-      connectDomains: domainList(csp.connectDomains),
-      resourceDomains: domainList(csp.resourceDomains),
-      frameDomains: domainList(csp.frameDomains),
-      baseUriDomains: domainList(csp.baseUriDomains),
+      connectDomains: domainList(csp.connectDomains, "connectDomains"),
+      resourceDomains: domainList(csp.resourceDomains, "resourceDomains"),
+      frameDomains: domainList(csp.frameDomains, "frameDomains"),
+      baseUriDomains: domainList(csp.baseUriDomains, "baseUriDomains"),
     },
     prefersBorder: ui.prefersBorder !== false,
   };

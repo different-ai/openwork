@@ -70,6 +70,34 @@ describe("MCP App launch sessions", () => {
     expect(count("initialize")).toBe(1);
   });
 
+  test("only connection origins can request WebSockets, and only loopback can use plaintext", async () => {
+    const { resolveMcpAppResource } = await import("../src/mcp-app-host.js");
+    const { dedicatedViewResponse, mcpAppSandboxPageHeaders } = await import("../src/mcp-app-sandbox.js");
+    const open = (csp: Record<string, string[]>) => {
+      intercept = ({ method, id }) => method === "resources/read" ? Response.json({ jsonrpc: "2.0", id, result: {
+        contents: [{ uri: RESOURCE_URI, mimeType: "text/html;profile=mcp-app", text: "<p>Board</p>", _meta: { ui: { csp } } }],
+      } }) : undefined;
+      return resolveMcpAppResource({ serverConfig: config, workspaceId: "ws_launch_session", workspaceRoot, projectedToolName: "board_open_app" });
+    };
+    try {
+      const view = await open({ connectDomains: ["wss://CHAT.example:443/", "wss://chat.example", "ws://localhost:3000"] });
+      if (!view) throw new Error("Missing view");
+      expect(view.csp.connectDomains).toEqual(["wss://chat.example", "ws://localhost:3000"]);
+      const query = new URLSearchParams({ csp: JSON.stringify(view.csp) });
+      for (const header of [mcpAppSandboxPageHeaders(query)["Content-Security-Policy"],
+        dedicatedViewResponse(view.html, view.csp).headers.get("Content-Security-Policy")]) {
+        expect(header?.split("; ").filter(rule => rule.includes("ws"))).toEqual(["connect-src wss://chat.example ws://localhost:3000"]);
+      }
+      for (const key of ["resourceDomains", "frameDomains", "baseUriDomains"]) {
+        await expect(open({ [key]: ["wss://chat.example"] })).rejects.toMatchObject({ code: "invalid_resource_csp" });
+      }
+      for (const origin of ["ws://localhost.example", "ws://192.168.1.1", "wss://*.example", "wss://user@chat.example",
+        "wss://chat.example/path", "wss://chat.example?query", "wss://chat.example#fragment", "wss://chat.example%3B"]) {
+        await expect(open({ connectDomains: [origin] })).rejects.toMatchObject({ code: "invalid_resource_csp" });
+      }
+    } finally { intercept = undefined; }
+  });
+
   test("releasing a launch during tool discovery refuses the call without closing the busy client", async () => {
     const { callMcpAppTool, releaseMcpAppLaunch, resolveMcpAppResource } = await import("../src/mcp-app-host.js");
     const base = { serverConfig: config, workspaceId: "ws_launch_session", workspaceRoot };
