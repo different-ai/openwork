@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { rememberGatewayEffort, useGatewayEffort } from "../gateway-effort";
 import { currentPersistentTurn, persistentUnavailable } from "@/app/lib/model-behavior";
 import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -408,7 +409,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const effortScope = JSON.stringify([scope, props.modelVariant]);
   const [effort, setEffort] = useState<{ scope: string; turn: PersistentTurn }>();
   if (effort && effort.scope !== effortScope) setEffort(undefined);
-  const persistent = effort?.scope === effortScope ? effort.turn : undefined;
+  const remembered = useGatewayEffort(props.sessionId);
+  const sticky = remembered && currentPersistentTurn(remembered, props.selectedModel) && !props.busy &&
+    !props.answeringQuestion && !props.editing && !props.registeredSession && !props.childConversation ? remembered : undefined;
+  const persistent = effort?.scope === effortScope ? effort.turn : sticky;
   const canChoosePersistent = !!props.onPersistentSend && !props.registeredSession && !props.childConversation && !props.busy && !props.stopping
     && !props.submissionPreparing && !props.answeringQuestion && !props.editing && !props.modelSelectionPending && !props.modelUnavailable;
   const speechDictation = useDesktopSpeechDictation();
@@ -2211,6 +2215,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                         onOpenChange={props.onModelPickerOpenChange}
                         onChange={(model, variant) => {
                           if (!props.steering && !props.modelSelectionPending) {
+                            rememberGatewayEffort(props.sessionId);
                             setEffort(undefined);
                             props.onModelChange(model, variant);
                             if (props.modelRecoveryScope) useModelRecoveryStore.getState().clear(modelRecoveryChatKey(props.modelRecoveryScope, props.sessionId));
@@ -2222,7 +2227,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                         openWorkModelsSyncing={props.openWorkModelsSyncing}
                         fallbackOptions={catalog?.cloudCatalogState === "loading" ? undefined : props.modelOptions}
                         persistent={persistent}
-                        onPersistentChange={canChoosePersistent || persistent ? turn => setEffort(turn && { scope: effortScope, turn }) : undefined}
+                        onPersistentChange={canChoosePersistent || persistent ? turn => {
+                          rememberGatewayEffort(props.sessionId, turn);
+                          setEffort(turn && { scope: effortScope, turn });
+                        } : undefined}
                         behaviorValue={props.modelVariant}
                         behaviorLabel={props.modelVariantLabel}
                         behaviorOptions={props.modelBehaviorOptions}

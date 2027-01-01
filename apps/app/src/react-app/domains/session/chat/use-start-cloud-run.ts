@@ -1,3 +1,5 @@
+import { rememberGatewayEffort } from "../surface/gateway-effort"
+import type { PersistentTurn } from "@/app/types"
 import type { CloudChatTurn } from "@openwork/types/den/remote-sessions"
 import { useQueryClient } from "@tanstack/react-query"
 
@@ -13,7 +15,7 @@ import { cloudSessionDraftScope } from "../sync/draft-store"
 import { bindFirstTurn } from "./cloud-draft-computer"
 import { rememberCloudComputer, resolveNewChatComputer } from "./cloud-computer-preference"
 
-type CloudRunInput = CloudChatTurn & { computerId: string | null; noComputer?: boolean; registered?: boolean }
+type CloudRunInput = CloudChatTurn & { persistent?: PersistentTurn; computerId: string | null; noComputer?: boolean; registered?: boolean }
 type CloudRunClient = Pick<DenClient, "createCloudChat" | "getCloudChatBinding" | "setCloudChatBinding" | "remoteSessionAction">
 type CloudRunScope = { organizationId: string; scope: string; server?: string; draftKey?: string | null }
 type RunIntent = {
@@ -195,6 +197,7 @@ export function useStartCloudRun({ onOpen, draftKey }: { onOpen?: (threadKey: st
         const { sessionId, title } = await startCloudRun({ ...context, defaultComputer: computersEnabled
           ? () => resolveNewChatComputer(queryClient, client, organizationId, scope) : undefined }, input)
         if (!isCurrent()) throw accountChanged()
+        if (input.persistent) rememberGatewayEffort(sessionId, input.persistent)
         const key = `cloud:${sessionId}`
         rememberRemoteHelperOrigin({
           start: { cloudChat: true, key, target: "cloud", sessionId, title, ref: { sessionId },

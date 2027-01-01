@@ -333,6 +333,21 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
     } finally { setSaving(false); }
   }
 
+  async function changePersistentReasoning(value: "enabled" | "disabled") {
+    if (!provider || saving || provider.providerId !== "openai") return;
+    setSaveError(null);
+    setSaving(true);
+    try {
+      await runReauthableAction("save-inference-provider", async () => {
+        await saveInferenceProvider({ inferenceProviderId: provider.id, body: { settings: { persistentReasoning: value } },
+          auditContext: createAuditOperationContext() });
+        await reload();
+      });
+    } catch (cause) {
+      setSaveError(cause instanceof Error ? cause.message : "Could not update Persistent reasoning.");
+    } finally { setSaving(false); }
+  }
+
   async function remove() {
     if (!provider || saving) return;
     setSaving(true);
@@ -441,6 +456,19 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
               onChange={(event) => setSettings((current) => ({ ...current, [key]: key === "resourceName" ? normalizeAzureResourceNameInput(event.target.value) : event.target.value }))} />
           </label>
         ))}
+        {provider?.providerId === "openai" ? <PublicPart path="dashboard.gateway.editor.credentials.persistent" value={{}}>
+          <div className="mt-4">
+            <p className="text-[12px] font-medium text-gray-700">Persistent reasoning</p>
+            <p className="mt-1.5 text-xs text-[var(--dls-text-secondary)]">
+              Members with GPT-6.3 Astra access can choose Persistent for up to 24 hours per message. This can increase costs.
+              Requires an organization key with OpenAI Persistent reasoning access. Changes apply immediately and leave extension assignments intact.
+            </p>
+            <DenButton className="mt-2" size="sm" variant="secondary" disabled={saving || busy} data-testid="gateway-persistent"
+              onClick={() => void changePersistentReasoning(provider.settings.persistentReasoning === "enabled" ? "disabled" : "enabled")}>
+              {provider.settings.persistentReasoning === "enabled" ? "Disable Persistent" : "Allow Persistent"}
+            </DenButton>
+          </div>
+        </PublicPart> : null}
         {vertex ? <div className="mt-4" data-testid="gateway-google-scope">
           <p className="text-[12px] font-medium text-gray-700">Google access</p>
           <DenSegmented<"vertex-ai" | "cloud-platform"> className="mt-1.5" aria-label="Google access scope" value={googleScope} options={[

@@ -237,3 +237,49 @@ test("runtime rejects replacement of protected controls, hidden summaries and re
     expect(plan.report.features[0]?.error).toBeTruthy();
   }
 });
+
+test("allowing Persistent on an existing OpenAI provider changes only the provider setting", async () => {
+  const dashboard = await import("../app/(den)/dashboard/_providers/org-dashboard-provider");
+  const providers = await import("../app/(den)/dashboard/_components/inference-provider-data");
+  const catalog = await import("../app/(den)/dashboard/_components/llm-provider-data");
+  const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
+  const { InferenceProviderEditorScreen } = await import("../app/(den)/dashboard/_components/inference-provider-editor-screen");
+  const { container, draw, close } = await mount({});
+  const noop = () => {};
+  const provider = { id: "existing", name: "OpenAI", providerId: "openai", credentialMode: "org", settings: {},
+    modelIds: [], catalogModels: [], providerConfig: {}, credentialSets: [], modelGroups: [], accessGrants: [], models: [] };
+  const context = spyOn(dashboard, "useOrgDashboard").mockReturnValue({
+    orgId: pin.organization, orgSlug: "team", orgContext: { features: {} },
+    runReauthableAction: (_key: string, run: () => Promise<void>) => run(),
+  } as unknown as ReturnType<typeof dashboard.useOrgDashboard>);
+  const list = spyOn(providers, "useOrgInferenceProviders").mockReturnValue({
+    inferenceProviders: [], busy: false, error: null, reloadProviders: async () => {},
+  });
+  const detail = spyOn(catalog, "requestLlmProviderCatalogDetail").mockResolvedValue({
+    id: "openai", name: "OpenAI", npm: "@ai-sdk/openai", env: [], api: null, doc: null, modelCount: 0,
+    config: { npm: "@ai-sdk/openai" }, models: [],
+  });
+  const current = { provider, busy: false, error: null, reload: async () => {} } as unknown as ReturnType<typeof providers.useInferenceProvider>;
+  const read = spyOn(providers, "useInferenceProvider").mockReturnValue(current);
+  const save = spyOn(providers, "saveInferenceProvider").mockResolvedValue(current.provider!);
+  try {
+    const editor = () => <AppRouterContext.Provider value={{ bfcacheId: "test", back: noop, forward: noop, refresh: noop, push: noop, replace: noop, prefetch: noop }}>
+      <InferenceProviderEditorScreen inferenceProviderId="existing" />
+    </AppRouterContext.Provider>;
+    for (const value of ["enabled", "disabled"]) {
+      await draw(editor(), false);
+      const button = container.querySelector<HTMLButtonElement>('[data-testid="gateway-persistent"]')!;
+      expect(button.textContent).toBe(value === "enabled" ? "Allow Persistent" : "Disable Persistent");
+      await act(async () => button.click());
+      expect(save.mock.calls.at(-1)?.[0].body).toEqual({ settings: { persistentReasoning: value } });
+      provider.settings = { persistentReasoning: value };
+    }
+  } finally {
+    save.mockRestore();
+    read.mockRestore();
+    detail.mockRestore();
+    list.mockRestore();
+    context.mockRestore();
+    await close();
+  }
+});

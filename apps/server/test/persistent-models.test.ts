@@ -120,3 +120,15 @@ test("the broker rechecks current Den grants, rejects redirects and clears stale
   assert.equal(await (await request()).json(), null);
   assert.equal(active(), undefined);
 });
+
+test("a native Gateway route works without an extension and never grants a direct connection", async () => {
+  const host = { version: () => "2.7.0", providers: () => [provider] };
+  const list = (memberId: string) => desktopRoutes(host, session, origin, async () =>
+    Response.json({ ...actor, memberId, nativeGateways: [gateway] }), new AbortController().signal);
+  const [route] = await list(actor.memberId);
+  assert.equal(route?.gateway, true);
+  assert.equal(route.modelID, gateway.modelID);
+  assert.match(route.pin, /^gateway-native:1:[a-f0-9]{64}$/);
+  assert.equal(route.variant, "ow_persist_" + (await sha256([actor.organizationId, actor.memberId, route.pin].join(":"))).slice(0, 24));
+  assert.notEqual((await list("another-member"))[0].pin, route.pin);
+});
