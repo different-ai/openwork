@@ -29,6 +29,8 @@ import { Badge } from "@/components/ui/badge";
 import { sandboxSendDisposition } from "@/react-app/kernel/sandbox-transition";
 import { useSandboxSettings, useSandboxStatus } from "@/react-app/infra/use-sandbox";
 import { SandboxModePill } from "@/react-app/domains/session/surface/composer/sandbox-mode-pill";
+import { ContextMeter } from "@/react-app/domains/session/surface/composer/context-meter";
+import { chatContextTokens } from "@/react-app/domains/session/sync/context-use";
 import { sandboxCurrentStepText, sandboxEffectiveMode, sandboxPillView } from "@/react-app/kernel/sandbox-chat";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -1212,6 +1214,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     ? baseRenderedMessages.find((message) => message.role === "user")?.id : undefined;
   const automationPrompt = useMemo(() => automationPromptId
     ? { messageId: automationPromptId, sessionTitle: automationTitle } : undefined, [automationPromptId, automationTitle]);
+  const contextTokens = useMemo(() => chatContextTokens(baseRenderedMessages), [baseRenderedMessages]);
   const pendingMessages = useComposerStateStore((state) => state.pendingMessages[sessionOwner]);
   const queuedItems = useMemo(() => {
     if (!inboxClient) return localQueuedItems;
@@ -1558,6 +1561,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     [portableReplyCopyEnabled],
   );
   const taskOutcomeFeedbackEnabled = useDesktopFeature("taskOutcomeFeedback");
+  const contextMeterEnabled = useDesktopFeature("contextMeter");
   const renderTaskOutcome = useCallback((assistantId: string) => (
     <TaskOutcomeFeedback
       key={assistantId}
@@ -3653,6 +3657,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           cloudModelCatalog={!props.client}
           cloudConnectorFilter={props.client ? undefined : cloudComposerConnectorAvailable}
           sandboxModeControl={props.client ? <><NativeApprovalControl key={props.sessionId} target={computerTarget} /><SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} /><PrivateValueKeysPill sessionId={props.sessionId} /></> : null}
+          contextMeter={contextMeterEnabled ? <ContextMeter key={props.sessionId} tokens={contextTokens} client={opencodeClient} baseUrl={props.opencodeBaseUrl}
+            directory={props.workspaceRoot} server={props.client} workspaceId={props.workspaceId} sessionId={props.sessionId}
+            model={sessionModel.selectedModel} busy={composerBusy} /> : null}
           runModeControl={props.client ? <WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={runModeBusy} /> : props.cloudRunModeControl ?? null}
           computerMentions={computerTarget.visible && !computerTarget.lockedReason && !computerTarget.pending ? {
             computers: computerTarget.computers,

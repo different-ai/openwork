@@ -17,6 +17,7 @@ export { default as compactChatActivity } from "@openwork/features/flags/compact
 export { default as composerPasteLinks } from "@openwork/features/flags/composer-paste-links"
 export { default as computerTerminals } from "@openwork/features/flags/computer-terminals"
 export { default as computers } from "@openwork/features/flags/computers"
+export { default as contextMeter } from "@openwork/features/flags/context-meter"
 export { default as conversationMentions } from "@openwork/features/flags/conversation-mentions"
 export { default as deploymentCapabilitiesView } from "@openwork/features/flags/deployment-capabilities-view"
 export { default as dictationPushToTalk } from "@openwork/features/flags/dictation-push-to-talk"

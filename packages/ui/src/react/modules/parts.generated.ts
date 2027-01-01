@@ -813,6 +813,9 @@ export type UI = {
       group?: PartChange<Parts["composer.attachments.group"], false>
       search?: PartChange<Parts["composer.attachments.search"], true>
     }
+    context?: PartChange<Parts["composer.context"], true> & {
+      summarize?: PartChange<Parts["composer.context.summarize"], true>
+    }
     remoteAccess?: PartChange<Parts["composer.remoteAccess"], true> & {
       allow?: PartChange<Parts["composer.remoteAccess.allow"], true>
       decline?: PartChange<Parts["composer.remoteAccess.decline"], true>
@@ -3724,6 +3727,8 @@ export const partDefinitions = {
   "composer.attachments.folder": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
   "composer.attachments.group": { fields: ["label","visible"], data: ["group","label"], preserve: false },
   "composer.attachments.empty": { fields: ["label","visible"], data: ["label","loading"], preserve: false },
+  "composer.context": { fields: [], data: ["compacting","percent"], preserve: true },
+  "composer.context.summarize": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "computers.history": { fields: [], data: ["expanded","running"], preserve: true },
   "computers.history.disclosure": { fields: ["icon"], data: ["Icon","expanded","running"], preserve: true },
   "computers.history.preview": { fields: [], data: [], preserve: true },

@@ -8,6 +8,7 @@ import { readGatewayUsageScope } from "@/app/lib/gateway-usage-scope";
 import { refreshGatewayUsageAfterCompletion } from "../../cloud/gateway-usage-refresh";
 import { gatewayUsageQueryPrefix } from "../../cloud/gateway-usage-state";
 import { mergeReplyMetadata, replyModelFromInfo, replyStoppedFromInfo } from "./reply-model";
+import { contextMetadata, withCompactedContext } from "./context-use";
 import { providerCredentialScope, recentProviderRejection, useProviderCredentialHealth } from "../../connections/provider-auth/credential-health";
 import { isProviderCredentialRejection } from "./session-error";
 import { closeSessionBrowserTabs } from "@/app/lib/desktop";
@@ -1503,10 +1504,12 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
   if (event.type === "session.next.compaction.ended" || event.type === "session.compacted"
     || event.type === "session.compaction.ended" || event.type === "session.compaction.failed") {
     const sessionId = sessionIdFromProperties(event.properties);
-    if (sessionId) {
-      const outcome = event.type === "session.compaction.failed" ? "failed" : "completed";
-      useSessionActivityStore.getState().setCompacting(workspaceId, sessionId, false, outcome);
-      void queryClient.invalidateQueries({ queryKey: sessionContextKey(workspaceId, sessionId) });
+    if (!sessionId) return;
+    const outcome = event.type === "session.compaction.failed" ? "failed" : "completed";
+    useSessionActivityStore.getState().setCompacting(workspaceId, sessionId, false, outcome);
+    void queryClient.invalidateQueries({ queryKey: sessionContextKey(workspaceId, sessionId) });
+    if (outcome === "completed" && isTrackedSession(entry, sessionId)) {
+      queryClient.setQueryData<UIMessage[]>(transcriptKey(workspaceId, sessionId), (current = []) => withCompactedContext(current));
     }
     return;
   }
@@ -1653,6 +1656,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
         ...(typeof completed === "number" ? { completed } : {}),
         ...(typeof info.parentID === "string" ? { parentID: info.parentID } : {}),
         ...(replyModelFromInfo(info) ? { replyModel: replyModelFromInfo(info) } : {}),
+        ...contextMetadata(info),
         ...(replyStoppedFromInfo(info) ? { stopped: true } : {}),
       } },
       parts: [],

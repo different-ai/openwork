@@ -31,4 +31,8 @@ export type Parts = {
   "composer.attachments.folder": { label: string; Icon: Glyph; disabled: boolean }
   "composer.attachments.group": { label: string; group: string }
   "composer.attachments.empty": { label: string; loading: boolean }
+  /** @preserve */
+  "composer.context": { percent: number; compacting: boolean }
+  /** @preserve */
+  "composer.context.summarize": { label: string; disabled: boolean }
 }
