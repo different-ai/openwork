@@ -150,22 +150,46 @@ export const t = (
   return out;
 };
 
+export const savedLanguage = (): Language | null => {
+  if (typeof window === "undefined") return null;
+  try {
+    const stored = window.localStorage.getItem(LANGUAGE_PREF_KEY);
+    return isLanguage(stored) ? stored : null;
+  } catch (e) {
+    console.warn("Failed to read language preference:", e);
+    return null;
+  }
+};
+
+export const systemLanguage = (preferred: readonly string[]): Language => {
+  for (const tag of preferred) {
+    let wanted: Intl.Locale;
+    try {
+      wanted = new Intl.Locale(tag).maximize();
+    } catch {
+      continue;
+    }
+    const match = LANGUAGES.find((language) => {
+      const available = new Intl.Locale(language).maximize();
+      return available.language === wanted.language && available.script === wanted.script;
+    });
+    if (match) return match;
+  }
+  return "en";
+};
+
 export const initLocale = (): Language => {
   if (typeof window === "undefined") {
     return "en";
   }
 
-  try {
-    const stored = window.localStorage.getItem(LANGUAGE_PREF_KEY);
-    if (isLanguage(stored)) {
-      localeValue = stored;
-      if (typeof document !== "undefined") {
-        document.documentElement.setAttribute("lang", stored);
-      }
-      return stored;
+  const stored = savedLanguage();
+  if (stored) {
+    localeValue = stored;
+    if (typeof document !== "undefined") {
+      document.documentElement.setAttribute("lang", stored);
     }
-  } catch (e) {
-    console.warn("Failed to read language preference:", e);
+    return stored;
   }
 
   if (typeof document !== "undefined") {
