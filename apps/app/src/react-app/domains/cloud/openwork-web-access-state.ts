@@ -5,9 +5,10 @@ export type OpenWorkWebAccessCheck = {
   state: "granted" | "denied" | "not_assigned" | "error";
   accessSource: DenOpenWorkWebAccessSource;
   memberCanChat?: boolean;
+  chatReady?: boolean;
 };
 
-export type OpenWorkWebAccessGateState = "inactive" | "checking" | "granted" | "denied" | "not_assigned" | "error";
+export type OpenWorkWebAccessGateState = "inactive" | "checking" | "granted" | "denied" | "not_assigned" | "chat_unavailable" | "error";
 
 export function resolveOpenWorkWebAccessGateState(input: {
   gatewayMode: boolean;
@@ -31,7 +32,8 @@ export function resolveOpenWorkWebAccessGateState(input: {
   }
   if (!input.check || input.check.scope !== input.expectedScope) return "checking";
   if (input.chatRuntime && input.check.memberCanChat !== undefined) {
-    return input.check.memberCanChat ? "granted" : "not_assigned";
+    if (!input.check.memberCanChat) return "not_assigned";
+    return input.check.chatReady === false ? "chat_unavailable" : "granted";
   }
   return input.check.state;
 }

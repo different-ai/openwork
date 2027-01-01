@@ -68,7 +68,7 @@ export function WebFileTask({ account, sessionId, messageId, resume }: {
     if (target !== "skip") reload();
   };
   const run = async (target: Computer, expected: CloudChatBinding) => {
-    if (locked.current || !current()) return;
+    if (locked.current || !current() || !info?.canResumeFiles) return;
     locked.current = true;
     setBusy(true);
     setNotice("");
@@ -103,7 +103,7 @@ export function WebFileTask({ account, sessionId, messageId, resume }: {
       void cache.invalidateQueries({ queryKey: key, exact: true });
     }
   };
-  if (choice === "skip") return null;
+  if (choice === "skip" || !info?.canResumeFiles) return null;
   const use = (computer: Computer) => <PublicPart key={computer.id} path="session.webSetup.continueOn" value={{ label: computer.label }}>
     {({ label }) => <Button type="button" className="h-11 max-w-full" size="sm" variant="outline" disabled={busy || !computer.online}
       onClick={() => binding.data && void run(computer, binding.data)}>

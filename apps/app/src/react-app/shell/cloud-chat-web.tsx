@@ -205,9 +205,10 @@ function CloudChatWebAccess({ org, scope, client, signOut }: { org: string; scop
     </CloudChatNotice>
   )
   if (access.isPending) return <CloudChatNotice><ChatLoading /></CloudChatNotice>
-  if (access.isError || !(access.data?.memberCanChat ?? access.data?.memberHasAccess)) return (
+  if (access.isError || access.data?.chatReady === false || !(access.data?.memberCanChat ?? access.data?.memberHasAccess)) return (
     <OpenWorkWebAccessGateScreen
-      state={access.isError ? "error" : access.data?.hasAccess || access.data?.memberCanChat === false ? "not_assigned" : "denied"}
+      state={access.isError ? "error" : access.data?.chatReady === false ? "chat_unavailable"
+        : access.data?.hasAccess || access.data?.memberCanChat === false ? "not_assigned" : "denied"}
       organizationName={settings.activeOrgName?.trim() ?? ""}
       onManageAccess={() => platform.openLink(denWebBillingUrl(settings.baseUrl))}
       onRetry={() => void access.refetch()}

@@ -43,6 +43,24 @@ async function memberSource(initial: Member) {
 
 const settle = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); };
 
+test("chat readiness follows the verified account and cannot change the computer entitlement", async () => {
+  const { parseDenOpenWorkWebAccess } = await import("../src/app/lib/den");
+  const { resolveOpenWorkWebAccessGateState: resolve } = await import("../src/react-app/domains/cloud/openwork-web-access-state");
+  const input = {
+    gatewayMode: true, authStatus: "signed_in" as const, authToken: "fixture", organizationId: "team",
+    verifiedIdentity: { principalId: "member", organizationId: "team" }, expectedScope: "current", chatRuntime: true,
+  };
+  const web = { hasAccess: false, accessSource: null, memberHasAccess: false, memberCanChat: true, chatReady: false };
+  const access = parseDenOpenWorkWebAccess({ billing: { stripe: { web } } });
+  expect(access).toEqual(web);
+  const check = { ...web, scope: "current", state: "denied" as const };
+  expect(resolve({ ...input, check })).toBe("chat_unavailable");
+  expect(resolve({ ...input, check: { ...check, scope: "other" } })).toBe("checking");
+  expect(resolve({ ...input, check: { ...check, memberCanChat: false } })).toBe("not_assigned");
+  expect(resolve({ ...input, check: { ...check, chatReady: true } })).toBe("granted");
+  expect(resolve({ ...input, check: { ...check, chatReady: true }, chatRuntime: false })).toBe("denied");
+});
+
 test("a signed-out visitor stays on the workspace runtime without reading the flag", async () => {
   const { source } = await memberSource({ state: "signed-out" });
   const stop = source.subscribe(() => undefined);

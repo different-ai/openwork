@@ -108,6 +108,18 @@ function ok({ status, body }) {
   return body
 }
 
+test("the service can check capabilities without opening a chat or requesting a model", options, async t => {
+  const { boot, requests } = await fixture(t, () => [503, {}])
+  for (const enabled of [true, false]) {
+    const request = await boot(enabled ? "1" : "0")
+    assert.deepEqual(ok(await request("/internal/capabilities")), { fileContinuation: true, refreshModels: enabled })
+    assert.equal((await request("/internal/capabilities", undefined, true)).status, 404)
+    assert.equal((await request("/internal/capabilities?debug=1")).status, 404)
+    assert.equal((await request("/internal/capabilities", {})).status, 404)
+    assert.deepEqual(requests, [])
+  }
+})
+
 test("migrated side chat keeps its link in the live session list and a fresh verified export", options, async t => {
   const { webHistoryDigest } = await import("@openwork/types/den/web-history")
   const { boot } = await fixture(t, () => [200, { modelId: model.id, models: [model] }])

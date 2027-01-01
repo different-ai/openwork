@@ -72,7 +72,7 @@ function ownerKey({ organizationId, userId }: Scope): string | null {
 }
 
 function cellPathKind(path: string): string {
-  if (["/computers", "/api/event", "/api/model", "/api/session", "/api/session/active"].includes(path)) return path
+  if (["/internal/capabilities", "/computers", "/api/event", "/api/model", "/api/session", "/api/session/active"].includes(path)) return path
   if (/^\/files\/[^/]+\/[^/]+\/\d+$/.test(path)) return "/files/:id/:messageId/:index"
   if (/^\/live\/[^/]+$/.test(path)) return "/live/:id"
   const binding = /^\/binding\/[^/]+(\/file(?:\/target)?)?$/.exec(path)
@@ -136,6 +136,29 @@ async function requestCell(
   await response.body?.cancel().catch(() => { init?.signal?.throwIfAborted() })
   logFailure("cell_status", response.status)
   return Response.json(RUNTIME_FAILED, { status: 503 })
+}
+
+const capabilities = z.object({ fileContinuation: z.boolean(), refreshModels: z.boolean() })
+const previousWorkerRouteMissing = z.object({ error: z.literal("not_found") })
+export type ChatCellCapabilities = z.infer<typeof capabilities>
+
+export async function chatCellCapabilities(scope: Scope): Promise<ChatCellCapabilities | null> {
+  const config = cellConfig()
+  const owner = ownerKey(scope)
+  if (!config || !owner) return null
+  try {
+    const response = await requestCell(config, owner, "/internal/capabilities", {}, { lifetimeMs: 2500 })
+    if (!response.body) return null
+    const bytes = await readBoundedBody(response.body, 1024)
+    if (!bytes) return null
+    const body: unknown = JSON.parse(new TextDecoder().decode(bytes))
+    if (response.status === 404 && previousWorkerRouteMissing.safeParse(body).success) {
+      return { fileContinuation: false, refreshModels: false }
+    }
+    return response.status === 200 ? capabilities.safeParse(body).data ?? null : null
+  } catch {
+    return null
+  }
 }
 
 export async function chatCellHistoryRequest(scope: Scope, payload: WebHistoryRequest, signal?: AbortSignal): Promise<Response> {

@@ -51,6 +51,7 @@ import { getRequiredUserEmail } from "../../user.js"
 import { env } from "../../env.js"
 import { isOpenWorkWebAvailableForOrganization } from "../../openwork-web-availability.js"
 import { getCloudChatAccess } from "../../openwork-web-runtime-access.js"
+import { chatCellCapabilities } from "../../remote-sessions/chat-cell.js"
 import { organizationAllowsComputerWork } from "../../computers/policy.js"
 import { memberCloudComputersAvailable } from "../cloud/index.js"
 import { getOrganizationPlanState } from "../../organization-plan-state.js"
@@ -263,8 +264,12 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
       ])
       const memberHasAccess = web.hasAccess && payload.currentMember.openworkWeb
       const memberCanChat = Boolean(chat && chat.hasAccess)
+      const showOffers = c.req.query("offers") === "true"
+      const cell = memberCanChat && (showOffers || c.req.query("chat") === "true")
+        ? await chatCellCapabilities({ organizationId: payload.organization.id, userId: payload.currentMember.userId })
+        : undefined
       let setup: ChatSetup | undefined
-      if (memberCanChat && c.req.query("offers") === "true") {
+      if (memberCanChat && showOffers) {
         const org = payload.organization.id
         const [canInvite, canView, canBuy, canManageConnections, canStartComputer, canViewModels] = await Promise.all([
           hasPermission(c, "invitations.manage"), hasPermission(c, "billing.view"), hasPermission(c, "billing.manage"),
@@ -274,12 +279,13 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
         ])
         const canManageBilling = canView && canBuy
         const [offers, plan, additionalMonthly] = await withPrimaryReads(() => Promise.all([
-          canManageBilling ? chatBillingOffers(org, payload.currentMember.id) : [],
+          canManageBilling && cell ? chatBillingOffers(org, payload.currentMember.id, cell) : [],
           canInvite ? getOrganizationPlanState(org) : null,
           canInvite ? chatInvitationCost(org) : null,
         ]))
         setup = {
-          canManageBilling, canManageConnections, canStartComputer: Boolean(canStartComputer),
+          canManageBilling, canManageConnections, canStartComputer: Boolean(canStartComputer && cell?.fileContinuation),
+          canResumeFiles: Boolean(payload.features.computers && cell?.fileContinuation),
           offers: offers.filter(offer => offer.product === "web" ? canStartComputer : canViewModels),
           invitations: plan && additionalMonthly !== null && (additionalMonthly === 0 || canManageBilling) ? {
             people: plan.users, userLimit: plan.userLimit,
@@ -289,7 +295,7 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
         }
       }
       c.header("Cache-Control", "no-store")
-      return c.json({ billing: { stripe: { web: { ...web, memberHasAccess, memberCanChat, setup } } } })
+      return c.json({ billing: { stripe: { web: { ...web, memberHasAccess, memberCanChat, chatReady: cell === undefined ? undefined : !!cell, setup } } } })
     },
   )
 

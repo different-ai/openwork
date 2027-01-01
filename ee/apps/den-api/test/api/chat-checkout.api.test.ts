@@ -7,7 +7,7 @@ import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { chatSetupSchema, type ChatOffer } from "@openwork/types/den/billing-plans"
 import { hasOpenWorkModelsAllowanceHttpMarker, INFERENCE_MODEL_ALIASES, openWorkModelsAllowanceErrorBody } from "@openwork/types/den/inference"
 import { redirectStripeSdk, startFakeStripe, type FakeStripeSession } from "../../../../../evals/packages/labs/src/fake-stripe.mjs"
-import { bootDen, field, summary, text, type Call } from "./harness.js"
+import { bootDen, field, startFakeHttpServer, summary, text, type Call } from "./harness.js"
 
 const web = "https://chat.example.test"
 const checkout = "/v1/billing/stripe/checkout"
@@ -26,6 +26,24 @@ const prices = [
 const stripe = await startFakeStripe({ secretKey, prices })
 after(() => stripe.close())
 await redirectStripeSdk({ sdkRoot: new URL("../../node_modules/stripe/", import.meta.url), port: stripe.port, secretKey })
+const cellToken = randomUUID()
+const probes: string[] = []
+const cellState = new Map<string, "unavailable" | "legacy" | "fixed" | "invalid">()
+const cell = await startFakeHttpServer((req, _body, res) => {
+  const scope = String(req.headers["x-openwork-chat-owner"])
+  if (req.url !== "/internal/capabilities" || req.method !== "GET" || req.headers.authorization !== `Bearer ${cellToken}`) {
+    res.writeHead(401).end()
+    return
+  }
+  probes.push(scope)
+  const state = cellState.get(scope)
+  res.setHeader("content-type", "application/json")
+  if (state === "unavailable") res.writeHead(401).end()
+  else if (state === "legacy") res.writeHead(404).end(JSON.stringify({ error: "not_found" }))
+  else if (state === "invalid") res.end(JSON.stringify({ ok: true }))
+  else res.end(JSON.stringify({ fileContinuation: true, refreshModels: state !== "fixed" }))
+})
+after(() => cell.close())
 const den = await bootDen({ env: {
   DEN_OPENWORK_WEB_ENABLED: "true", DEN_DEPLOYMENT: "cloud", DEN_GATEWAY_ORIGIN: web, DEN_GATEWAY_KEY: gatewayKey,
   DEN_FEATURE_CLOUD_CHATS: "true", DEN_FEATURE_COMPUTERS: "true", DEN_PLAN_GATING_ENABLED: "true",
@@ -34,7 +52,7 @@ const den = await bootDen({ env: {
   STRIPE_INFERENCE_PRICE_ID: prices[1].id, STRIPE_SEAT_PRICE_ID: prices[2].id,
   OPENROUTER_MANAGEMENT_API_KEY: "local-only", GATEWAY_ENABLED: "true",
   INFERENCE_FREE_ENABLED: "true", INFERENCE_FREE_OPENAI_API_KEY: "local-only",
-  OPENWORK_CHAT_CELL_URL: "http://127.0.0.1:9", OPENWORK_CHAT_CELL_TOKEN: randomUUID(),
+  OPENWORK_CHAT_CELL_URL: cell.url, OPENWORK_CHAT_CELL_TOKEN: cellToken,
   OPENWORK_CHAT_MODEL_ID: modelId, OPENWORK_CHAT_DEN_TOKEN: service,
   GATEWAY_PUBLIC_BASE_URL: "http://127.0.0.1:9", GATEWAY_PROXY_BASE_URL: "http://127.0.0.1:9",
 } })
@@ -72,6 +90,39 @@ const workspace = async (name: string) => {
   const org = await den.createOrg(await den.signUp(name), name)
   return { ...org, as: den.as(org.owner, org.orgId) }
 }
+
+test("a worker update, an unavailable account or a fixed model cannot leave an unusable offer in chat", async () => {
+  const { owner, orgId, as } = await workspace("Worker readiness")
+  const scope = `${orgId}:${owner.userId}`
+  const other = await den.newMember(owner, orgId, "Another member", "admin")
+  const access = async () => field(expectStatus(await as("GET", "/v1/billing/web?chat=true")), "billing", "stripe", "web")
+  const orders = [await quote(as, "web"), await quote(as, "inference")]
+  cellState.set(scope, "legacy")
+  assert.deepEqual((await setup(as)).offers, [])
+  assert.equal((await setup(as)).canResumeFiles, false)
+  assert.equal(field(await access(), "chatReady"), true)
+  for (const order of orders) expectStatus(await as("POST", checkout, order), 409)
+  cellState.set(scope, "fixed")
+  assert.deepEqual((await setup(as)).offers.map(item => item.product), ["web"])
+  expectStatus(await as("POST", checkout, orders[1]), 409)
+  for (const state of ["invalid", "unavailable"] as const) {
+    cellState.set(scope, state)
+    assert.equal(field(await access(), "chatReady"), false)
+    assert.deepEqual((await setup(as)).offers, [])
+    expectStatus(await as("POST", checkout, orders[0]), 409)
+  }
+  assert.equal(stripe.state().sessions.some(item => item.client_reference_id === orgId), false)
+  assert.equal((await setup(den.as(other, orgId))).offers.length, 2)
+  assert.ok(probes.includes(`${orgId}:${other.userId}`))
+  cellState.delete(scope)
+  assert.equal(field(await access(), "chatReady"), true)
+  const item = session(await as("POST", checkout, orders[0]))
+  stripe.complete(item.id)
+  cellState.set(scope, "legacy")
+  assert.deepEqual(expectStatus(await sync(as, item, "claim")), { synced: false, state: "pending" })
+  cellState.delete(scope)
+  assert.deepEqual(expectStatus(await sync(as, item, "claim")), { synced: true, state: "confirmed", claimed: true })
+})
 
 test("the server quotes eligible people, refuses edited totals and ties cancellation to the original buyer and workspace", async () => {
   const { owner, orgId, as } = await workspace("Shared review")

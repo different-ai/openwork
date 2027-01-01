@@ -534,6 +534,7 @@ export type DenOpenWorkWebAccess = {
   accessSource: DenOpenWorkWebAccessSource;
   memberHasAccess: boolean;
   memberCanChat?: boolean;
+  chatReady?: boolean;
 };
 
 type DenAuthResult = {
@@ -2829,6 +2830,7 @@ export function parseDenOpenWorkWebAccess(payload: unknown): DenOpenWorkWebAcces
     accessSource,
     memberHasAccess: web.hasAccess && web.memberHasAccess !== false,
     ...(typeof web.memberCanChat === "boolean" && { memberCanChat: web.memberCanChat }),
+    ...(typeof web.chatReady === "boolean" && { chatReady: web.chatReady }),
   };
 }
 
@@ -3763,7 +3765,7 @@ export function createDenClient(options: {
         return { hasAccess: false, accessSource: null, memberHasAccess: false };
       }
 
-      const payload = await requestJson<unknown>(baseUrls, "/v1/billing/web", {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/billing/web?chat=true", {
         method: "GET",
         token,
         organizationId: orgId,

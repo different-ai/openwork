@@ -9,7 +9,7 @@ import { prepareNativeFiles, readNativeAttachment, writeOriginals } from "./atta
 import { callbackHeaders } from "./den-callback.mjs"
 import { DurableChat, isChatOwner } from "./durable-chat.mjs"
 import { delegatedRoute, delegationPermissions, interruptDelegation, permissionPath, rootPermissionResponse } from "./delegation-routes.mjs"
-import { nativeModel } from "./model.mjs"
+import { nativeModel, usesCatalog } from "./model.mjs"
 import { persistentVariant, publicVariants, supportedVariant } from "./persistent.mjs"
 import { sideChatRequest } from "./side-chats.mjs"
 import { nativeRouteFor } from "./native-routes.mjs"
@@ -1062,6 +1062,9 @@ export default {
     if (request.method === "GET" && pathname === "/health" && !search) return Response.json({ ok: true })
     const owner = await authorizedOwner(request, env)
     if (!owner) return unauthorized()
+    if (pathname === "/internal/capabilities" && request.method === "GET" && !search && !request.headers.has("x-openwork-chat-surface")) {
+      return Response.json({ fileContinuation: true, refreshModels: usesCatalog(env) }, { headers: { "cache-control": "no-store" } })
+    }
     if (!requestRoute(request, pathname, request.method)) return notFound()
     try {
       return await env.CHATS.get(env.CHATS.idFromName(owner)).fetch(request)

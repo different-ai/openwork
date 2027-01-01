@@ -13,9 +13,9 @@ import { preparePlanCheckout } from "./stripe-plan-checkout.js"
 import { CheckoutPendingError, currentCheckouts, withProductBilling, type BillingProduct, type ProductBilling } from "./product-billing.js"
 import { expireCheckout, prepareProductCheckout } from "./stripe-product-checkout.js"
 import { resolvePermissionsForMember } from "./permissions/resolve.js"
-import { and, eq, isNotNull, sql } from "@openwork-ee/den-db/drizzle"
+import { and, eq, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { reconcileEnterpriseSeats } from "./enterprise-seats.js"
-import { organizationFeatureEnabled } from "./features.js"
+import { getOrganizationFeatures, organizationFeatureEnabled } from "./features.js"
 import {
   MemberTable,
   OrgSubscriptionStatus,
@@ -31,6 +31,7 @@ import { withDeadlockRetry } from "./utils/deadlock-retry.js"
 import { env } from "./env.js"
 import { hasActiveInferenceUpstream, memberHasOpenWorkInferenceAccess, readInferenceMetadata, repairMemberInferenceAccessIfNeeded, setInferenceEnabled } from "./inference.js"
 import { canOfferChatModels, cloudPaidMember } from "./remote-sessions/cloud-paid.js"
+import { chatCellCapabilities, type ChatCellCapabilities } from "./remote-sessions/chat-cell.js"
 import { assertOrganizationManagedModelsAllowed, updateOrganizationMetadata } from "./organization-metadata.js"
 import { appLogger } from "./observability/logger.js"
 import { captureProductEvent } from "./product-analytics.js"
@@ -920,7 +921,18 @@ export async function chatInvitationCost(organizationId: OrgId, tx?: PermissionD
   return increase
 }
 
-export async function chatBillingOffers(organizationId: OrgId, memberId: MemberId): Promise<ChatOffer[]> {
+async function chatBuyerCapabilities(organizationId: OrgId, memberId: MemberId) {
+  const [member] = await db.$primary.select({ userId: MemberTable.userId }).from(MemberTable)
+    .where(and(eq(MemberTable.organizationId, organizationId), eq(MemberTable.id, memberId), eq(MemberTable.openworkWeb, true),
+      isNull(MemberTable.removedAt), isNotNull(MemberTable.joinedAt), eq(MemberTable.isSetupAgent, false))).limit(1)
+  if (!member?.userId) return null
+  const features = await getOrganizationFeatures(organizationId, { database: db.$primary, userId: member.userId })
+  if (!features.cloudChats) return null
+  const cell = await chatCellCapabilities({ organizationId, userId: member.userId })
+  return cell && { ...cell, fileContinuation: cell.fileContinuation && features.computers }
+}
+
+export async function chatBillingOffers(organizationId: OrgId, memberId: MemberId, cell: ChatCellCapabilities): Promise<ChatOffer[]> {
   if (!env.gatewayOrigin || !isOpenWorkWebAvailable()) return []
   const [quantities, web, models, [org]] = await Promise.all([
     getOrganizationBillingQuantities(organizationId),
@@ -933,12 +945,12 @@ export async function chatBillingOffers(organizationId: OrgId, memberId: MemberI
   const terms = { currency: "usd", interval: "month" } as const
   const modelsTotal = existingChatTotal(models, quantities.models.quantity)
   const webTotal = existingChatTotal(web, quantities.web.quantity)
-  if (modelsTotal !== null && isBillingProductConfigured("web") && quantities.web.quantity > 0
+  if (cell.fileContinuation && modelsTotal !== null && isBillingProductConfigured("web") && quantities.web.quantity > 0
     && !hasOpenWorkWebComplimentaryAccess(org.metadata) && (!web || !ONGOING_STATUSES.has(web.status))) {
     offers.push({ product: "web", ...terms, quantity: quantities.web.quantity, unitAmount: OPENWORK_WEB_UNIT_AMOUNT,
       otherMonthlyTotal: modelsTotal })
   }
-  if (webTotal !== null && isBillingProductConfigured("inference") && (!models || !ONGOING_STATUSES.has(models.status))
+  if (cell.refreshModels && webTotal !== null && isBillingProductConfigured("inference") && (!models || !ONGOING_STATUSES.has(models.status))
     && await canOfferChatModels({ organizationId, memberId }).catch(() => false)) {
     offers.push({ product: "inference", ...terms, quantity: quantities.models.quantity, unitAmount: MODELS_UNIT_AMOUNT,
       otherMonthlyTotal: webTotal })
@@ -1011,7 +1023,9 @@ export async function createOrgSubscriptionCheckoutSession(input: {
           || (product === "inference" && !permissions.has("inference.view"))))) throw new CheckoutPendingError()
         if (product === "web" && await organizationOpenWorkWebComplimentaryAccess(input.organizationId)) throw new CheckoutPendingError()
         if (input.chatCheckout) {
-          const offer = (await chatBillingOffers(input.organizationId, input.orgMemberId)).find(entry => entry.product === product)
+          const cell = await chatBuyerCapabilities(input.organizationId, input.orgMemberId)
+          if (!cell) throw new CheckoutPendingError()
+          const offer = (await chatBillingOffers(input.organizationId, input.orgMemberId, cell)).find(entry => entry.product === product)
           if (!offer || offer.unitAmount !== input.chatCheckout.unitAmount || offer.otherMonthlyTotal !== input.chatCheckout.otherMonthlyTotal
             || offer.quantity !== input.chatCheckout.quantity || offer.quantity !== quantity) throw new CheckoutPendingError()
         } else {
@@ -1836,6 +1850,10 @@ export async function syncStripeCheckoutSession(input: CheckoutReceipt) {
         if (!await memberHasOpenWorkInferenceAccess(buyer) || (fresh.metadata?.chat_return && !await cloudPaidMember(buyer))) {
           return { synced: false, state: "pending" as const }
         }
+      }
+      if (fresh.metadata?.chat_return) {
+        const cell = await chatBuyerCapabilities(input.organizationId, input.memberId)
+        if (!(type === "web" ? cell?.fileContinuation : cell?.refreshModels)) return { synced: false, state: "pending" as const }
       }
       const claimed = input.intent === "claim" && !current.claimedAt
       if (claimed) await billing.save({ claimedAt: new Date() })

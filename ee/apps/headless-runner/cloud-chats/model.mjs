@@ -74,7 +74,7 @@ function nativeVariant(protocol, { id, effort }) {
   }
 }
 
-function usesCatalog(env) {
+export function usesCatalog(env) {
   return env.OPENWORK_CHAT_CATALOG === "1" && env.OPENWORK_CHAT_MODEL_URL === undefined
 }
 

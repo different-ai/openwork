@@ -192,6 +192,7 @@ export const chatSetupSchema = z.object({
   canManageBilling: z.boolean(),
   canManageConnections: z.boolean(),
   canStartComputer: z.boolean(),
+  canResumeFiles: z.boolean(),
   invitations: z.object({
     people: z.number().int().nonnegative(),
     userLimit: z.number().int().positive().nullable(),
