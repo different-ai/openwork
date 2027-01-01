@@ -266,7 +266,6 @@ export const extensionSessionAgent = z.strictObject({
   name: z.string(),
   summary: z.string(),
   paused: z.boolean(),
-  slackChannels: z.array(z.string()),
 })
 export const extensionSessionAsk = z.strictObject({
   requestId: sessionRequestId,

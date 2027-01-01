@@ -47,7 +47,6 @@ export type ExtensionSessionAgent = {
   name: string
   summary: string
   paused: boolean
-  slackChannels: string[]
 }
 export type ExtensionSessionAskResult = {
   agentId: string
