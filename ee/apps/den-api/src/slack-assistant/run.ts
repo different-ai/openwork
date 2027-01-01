@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { isSilentAgentReply } from "../personal-agents/slack-channel-router.js"
 import { composeSlackMessages, markdownToSlackParts, postSlackMessage, type SlackComposeOptions, type SlackOutgoingMessage } from "./rich-message.js"
 import { excerpt, markdownToPlainText, slackSafeText, splitSlackText, withoutSlackBroadcasts } from "./slack-text.js"
 import type { RunnerFailure, SlackRunner, SlackRunSnapshot, SlackRunStep, SlackSessionSettings } from "./headless.js"
@@ -54,6 +55,13 @@ export const checkpointSchema = z.object({
     organizationRules: z.string(),
     computer: z.boolean(),
     mcpScopes: z.array(z.string()),
+    teammates: z.array(z.object({
+      agentId: z.string(),
+      agentName: z.string(),
+      displayName: z.string(),
+      summary: z.string(),
+    })).optional(),
+    routeMode: z.enum(["single", "explicit", "everyone", "thread", "relevant", "fallback"]).optional(),
   }).optional(),
 })
 export type Checkpoint = z.infer<typeof checkpointSchema>
@@ -298,11 +306,16 @@ export async function advanceSlackRun(input: RunInput): Promise<Step> {
         cp.finalStatus = "suspended"
         cp.phase = "finish"
       } else if (finishedTurn(cp, snapshot)) {
-        await appendText(input.slack, cp, snapshot.lastAssistantText || snapshot.finalAssistantText, now, async (part) => {
-          cp.sentText += part
-          cp.firstTextAt ??= now()
-          await input.persist?.(cp)
-        })
+        const text = snapshot.lastAssistantText || snapshot.finalAssistantText
+        if (cp.agentChannel && isSilentAgentReply(text)) {
+          cp.answerText = text
+        } else {
+          await appendText(input.slack, cp, text, now, async (part) => {
+            cp.sentText += part
+            cp.firstTextAt ??= now()
+            await input.persist?.(cp)
+          })
+        }
         cp.phase = "finish"
       }
       return { checkpoint: cp, delayMs: cp.phase === "finish" ? 0 : NOT_LIVE_POLL_MS }
@@ -350,6 +363,10 @@ export async function advanceSlackRun(input: RunInput): Promise<Step> {
   if (cp.phase === "watch") return { checkpoint: cp, delayMs: 0, done: true, watch: true }
   cp.completedAt ??= now()
   cp.prompt = undefined
+  if (cp.agentChannel && cp.runnerError === undefined && isSilentAgentReply(cp.answerText)) {
+    await stopSlackStream(input.slack, cp)
+    return { checkpoint: cp, delayMs: 0, done: true }
+  }
   const feedback = feedbackBlock(input.messageId)
   if (cp.answerReply && cp.answerText) {
     await postAnswer(input, cp, feedback)
@@ -558,7 +575,13 @@ async function applyReply(input: RunInput, cp: Checkpoint, snapshot: SlackRunSna
     return "quiet"
   }
   const split = cp.answerReply ? notesAndAnswer(snapshot, finished) : null
-  if (split && finished) cp.answerText = split.answer
+  if (split && finished) {
+    cp.answerText = split.answer
+    if (cp.agentChannel && isSilentAgentReply(cp.answerText)) {
+      cp.phase = "finish"
+      return "finish"
+    }
+  }
   const delta = split
     ? currentReplyDelta(cp.sentText, split.notes)
     : cp.workbot && (finished || snapshot.terminalError)

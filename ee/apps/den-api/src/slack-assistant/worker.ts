@@ -13,6 +13,7 @@ import { organizationFeatureEnabled } from "../features.js"
 import { getCloudCodingApproval, getCloudCodingPullRequest } from "../cloud-coding/gateway/approvals.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { appLogger } from "../observability/logger.js"
+import { isSilentAgentReply, SLACK_AGENT_SILENT_TOKEN } from "../personal-agents/slack-channel-router.js"
 import { claimAgentSlackMention, settleAgentSlackTurn } from "../personal-agents/slack-channels.js"
 import { openworkYourConnectionsUrl } from "../mcp/connection-navigation.js"
 import { settleSlackChoice } from "./choice.js"
@@ -100,6 +101,12 @@ function agentChannelSessionSettings(agentChannel: NonNullable<Checkpoint["agent
     "",
     "Agent brief:",
     agentChannel.brief,
+    "",
+    ...(agentChannel.teammates?.length ? [
+      "Teammates in this channel:",
+      ...agentChannel.teammates.map((t) => `- ${t.displayName} (${t.agentId}): ${t.summary}`),
+      `Use list_teammate_agents or ask_agent when a teammate should handle or verify part of the work. If this message is not relevant to you and you have nothing useful to add, reply with exactly ${SLACK_AGENT_SILENT_TOKEN}.`,
+    ] : ["You can use list_teammate_agents and ask_agent to collaborate with other agents you share access to."]),
   ].join("\n")
   return {
     instructions,
@@ -303,6 +310,8 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
         organizationRules: mention.organizationRules,
         computer: mention.computer,
         mcpScopes: mention.mcpScopes,
+        teammates: mention.teammates,
+        routeMode: mention.routeMode,
       }
       await persistSlackCheckpoint(event, cp)
     }
@@ -507,12 +516,12 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
     renew: () => renewSlackLease(event),
     log: (message, fields) => appLogger.warn(message, { event_id: event.id, ...fields }),
   })
-  const { runnerError } = result.checkpoint
+  const { runnerError, answerText, sentText } = result.checkpoint
   if (result.done) {
     if (cp.agentChannel) {
       await settleAgentSlackTurn(cp.agentChannel.turnId, runnerError !== undefined
         ? { ok: false, error: runnerError }
-        : { ok: true, reply: result.checkpoint.answerText ?? result.checkpoint.sentText })
+        : { ok: true, reply: isSilentAgentReply(answerText) ? null : (answerText ?? sentText) })
     }
     await releaseSlackThread(event)
   }

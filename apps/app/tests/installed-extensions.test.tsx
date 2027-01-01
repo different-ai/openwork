@@ -827,6 +827,50 @@ test("assignment session controls work without transient user activation, suppor
   }
 });
 
+test("assignment session controls list Personal Agents, ask them and explain conflicts", async () => {
+  const office = { ...release, sessions: "Ask a Personal Agent for a brief." };
+  const target = { ...pin, digest: await extensionDigest(office) };
+  const { memberId } = actor;
+  const agents = [{ id: "agt_1", name: "Pip", summary: "Sales lead", paused: false, slackChannels: ["#sales"] }];
+  const turn = { agentId: "agt_1", agentName: "Pip", turnId: "turn_1", status: "succeeded", reply: "Ready.", error: null };
+  const bodies: Record<string, unknown>[] = [];
+  const assignment = async (request: Request) => {
+    expect(request.method).toBe("POST");
+    expect(new URL(request.url).pathname).toBe(`/v1/org/extensions/${target.id}/${target.revision}/${target.digest}/sessions`);
+    const body = await request.json() as Record<string, unknown>;
+    bodies.push(body);
+    switch (body.op) {
+      case "agents": return Response.json({ op: "agents", agents });
+      case "ask":
+        if (body.requestId === "paused") return Response.json({ error: "agent_paused" }, { status: 409 });
+        if (body.requestId === "busy") return Response.json({ error: "agent_busy" }, { status: 409 });
+        return Response.json({ op: "ask", ...turn });
+      default: throw new Error("Unexpected assignment operation");
+    }
+  };
+  const connection = connect(async () => Response.json({ ...actor, pin: target, release: office }), { ...actor, installations: [target] }, assignment);
+  const listed = await connection.discover(() => true, new AbortController().signal);
+  const selected = connection.bind(listed.pins[0], () => true, () => {});
+  try {
+    await selected.activate();
+    const sessions = selected.sessions?.(mock(() => {}));
+    if (!sessions) throw new Error("Missing assignment methods");
+    const message = "Prep Acme call";
+    expect(await sessions.agents()).toEqual(agents);
+    expect(await sessions.ask("agt_1", { message })).toEqual(turn);
+    await expect(sessions.ask("agt_1", { message, requestId: "paused" })).rejects.toThrow(/^That agent is currently paused\.$/);
+    await expect(sessions.ask("agt_1", { message, requestId: "busy" })).rejects.toThrow(/^That agent is finishing another reply\. Try again in a moment\.$/);
+    expect(bodies).toEqual([
+      { op: "agents", memberId },
+      { op: "ask", memberId, agentId: "agt_1", message, requestId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i) },
+      { op: "ask", memberId, agentId: "agt_1", message, requestId: "paused" },
+      { op: "ask", memberId, agentId: "agt_1", message, requestId: "busy" },
+    ]);
+  } finally {
+    selected.dispose();
+  }
+});
+
 test("assignment session subscribe handles unchanged polls cleanly and stops on unsubscribe or revocation", async () => {
   const office = { ...release, sessions: "Start a chat for a brief." };
   const target = { ...pin, digest: await extensionDigest(office) };

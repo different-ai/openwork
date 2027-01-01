@@ -1,0 +1,1 @@
+ALTER TABLE `personal_agent_slack_channel` DROP INDEX `personal_agent_slack_channel_channel`, ADD CONSTRAINT `personal_agent_slack_channel_agent_channel` UNIQUE(`slack_team_id`,`slack_channel_id`,`agent_id`), ADD INDEX `personal_agent_slack_channel_channel` (`slack_team_id`,`slack_channel_id`);

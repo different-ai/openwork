@@ -325,8 +325,23 @@ test("only someone who manages the agent, holds Manage connections and signed in
 
   const second = await asDana("POST", agents, { name: "Travel desk", brief: "Answer questions about travel bookings." })
   assert.equal(second.status, 201, summary(second))
-  const taken = await asDana("POST", `${agents}/${text(field(second.body, "agent", "id"), "agent id")}/slack-channels`, { channelId: general })
-  assert.deepEqual([taken.status, field(taken.body, "error")], [409, "slack_channel_taken"], summary(taken))
+  const secondId = text(field(second.body, "agent", "id"), "agent id")
+  const shared = await asDana("POST", `${agents}/${secondId}/slack-channels`, { channelId: general })
+  assert.equal(shared.status, 200, summary(shared))
+  assert.equal((await share(lee, "collaborator")).status, 200)
+  assert.equal((await asDana("PUT", `${agents}/${secondId}/shares/${lee.memberId}`, { role: "collaborator" })).status, 200)
+  try {
+    const { ts: travelTs } = await deliver({ user: "ULEE", channel: general, event: { text: `<@${botUser}> @Travel desk book a flight` } })
+    const travelSeen = await work()
+    assert.ok(travelSeen)
+    assert.ok(travelSeen.calls.some((call) => call.method === "chat.postMessage" && call.body.channel === general && call.body.thread_ts === travelTs && call.body.username === "Travel desk"))
+    const silent = await mention("ULEE", general, { reply: "[NO_REPLY]" })
+    assert.equal(silent.status, "done")
+    assert.equal(silent.calls.some((call) => call.method === "chat.postMessage"), false)
+  } finally {
+    assert.equal((await share(lee, null)).status, 200)
+    assert.equal((await asDana("DELETE", `${agents}/${secondId}/slack-channels/${general}`)).status, 200)
+  }
 })
 
 test("an agent of another organization cannot be put in a channel, and each organization binds in its own Slack workspace", async () => {

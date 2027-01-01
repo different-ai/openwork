@@ -18,6 +18,7 @@ import { readOrganizationWrittenToolRules } from "../tool-permissions/rules.js"
 import { activePersonalAgentMember, personalAgentAccess, type PersonalAgentAccess, type PersonalAgentCaller, type PersonalAgentTransaction } from "./access.js"
 import { personalAgentComputerOn } from "./connector-access.js"
 import { recordPersonalAgentEvent } from "./events.js"
+import { extractAgentSummary, MAX_AGENTS_PER_SLACK_CHANNEL, routeSlackChannelAgents } from "./slack-channel-router.js"
 import { personalAgentSpend } from "./spend.js"
 
 const Binding = PersonalAgentSlackChannelTable
@@ -164,20 +165,20 @@ export async function addPersonalAgentSlackChannel(
   const channel = and(eq(Binding.slack_team_id, teamId), eq(Binding.slack_channel_id, channelId))
   try {
     return await db.transaction(async (tx) => {
-      const [existing] = await tx.select().from(Binding).where(channel).limit(1).for("update")
+      const bindings = await tx.select().from(Binding).where(channel).for("update")
+      if (bindings.some((binding) => binding.organization_id !== organizationId)) return { status: "channel_taken" } as const
+      const existing = bindings.find((binding) => binding.organization_id === organizationId && binding.agent_id === agentId)
       if (existing) {
-        if (existing.organization_id === organizationId && existing.agent_id === agentId) {
-          const nextName = channelName ?? existing.channel_name
-          const nextDisplay = displayName === undefined ? existing.display_name : displayName
-          if (nextName !== existing.channel_name || nextDisplay !== existing.display_name) {
-            await tx.update(Binding).set({ channel_name: nextName, display_name: nextDisplay, updated_at: new Date() }).where(eq(Binding.id, existing.id))
-            const [updated] = await tx.select().from(Binding).where(eq(Binding.id, existing.id)).limit(1)
-            return { status: "added", channel: view(updated ?? existing) } as const
-          }
-          return { status: "unchanged", channel: view(existing) } as const
+        const nextName = channelName ?? existing.channel_name
+        const nextDisplay = displayName === undefined ? existing.display_name : displayName
+        if (nextName !== existing.channel_name || nextDisplay !== existing.display_name) {
+          await tx.update(Binding).set({ channel_name: nextName, display_name: nextDisplay, updated_at: new Date() }).where(eq(Binding.id, existing.id))
+          const [updated] = await tx.select().from(Binding).where(eq(Binding.id, existing.id)).limit(1)
+          return { status: "added", channel: view(updated ?? existing) } as const
         }
-        return { status: "channel_taken" } as const
+        return { status: "unchanged", channel: view(existing) } as const
       }
+      if (bindings.length >= MAX_AGENTS_PER_SLACK_CHANNEL) return { status: "channel_taken" } as const
       const id = createDenTypeId("personalAgentSlackChannel")
       await tx.insert(Binding).values({
         id,
@@ -233,6 +234,8 @@ export async function removeArchivedAgentSlackChannels(tx: PersonalAgentTransact
   ))
 }
 
+export type SlackChannelTeammate = { agentId: string; agentName: string; displayName: string; summary: string }
+
 export type AcceptedAgentSlackMention = {
   claimed: true
   outcome: "accepted"
@@ -245,6 +248,8 @@ export type AcceptedAgentSlackMention = {
   turnId: DenTypeId<"personalAgentChatTurn">
   mcpScopes: string[]
   memberId: DenTypeId<"member">
+  teammates: SlackChannelTeammate[]
+  routeMode: "single" | "explicit" | "everyone" | "thread" | "relevant" | "fallback"
 }
 
 export type AgentSlackMention =
@@ -260,8 +265,9 @@ export async function claimAgentSlackMention(input: {
   slackUserId: string
   eventId?: string
   messageText?: string
+  lastAgentId?: string | null
 }, requireCurrentEvent: (tx: PersonalAgentTransaction) => Promise<void>): Promise<AgentSlackMention> {
-  const [binding] = await db.$primary
+  const bindings = await db.$primary
     .select({ agentId: Binding.agent_id, displayName: Binding.display_name })
     .from(Binding)
     .where(and(
@@ -269,8 +275,8 @@ export async function claimAgentSlackMention(input: {
       eq(Binding.slack_team_id, input.teamId),
       eq(Binding.slack_channel_id, input.channelId),
     ))
-    .limit(1)
-  if (!binding || !isDenTypeId("personalAgent", binding.agentId)) return { claimed: false }
+    .orderBy(asc(Binding.created_at), asc(Binding.id))
+  if (bindings.length === 0) return { claimed: false }
   const [speaker] = await db.$primary.select({ memberId: MemberTable.id }).from(Identity)
     .innerJoin(MemberTable, eq(MemberTable.id, Identity.memberId))
     .where(and(
@@ -281,36 +287,56 @@ export async function claimAgentSlackMention(input: {
       activePersonalAgentMember(),
     )).limit(1)
   if (!speaker) return { claimed: true, outcome: "unknown_speaker", text: AGENT_SLACK_NO_ACCESS }
-  const access = await personalAgentAccess({ organizationId: input.organizationId, memberId: speaker.memberId }, binding.agentId, true)
-  if (!access) return { claimed: true, outcome: "no_access", text: AGENT_SLACK_NO_ACCESS }
-  if (access.state !== "active" || access.pausedAt !== null) return { claimed: true, outcome: "not_answering", text: AGENT_SLACK_NOT_ANSWERING }
+  const caller = { organizationId: input.organizationId, memberId: speaker.memberId }
+  const checked = await Promise.all(bindings.map(async ({ agentId, displayName }) => {
+    if (!isDenTypeId("personalAgent", agentId)) return { status: "no_access" } as const
+    const access = await personalAgentAccess(caller, agentId, true)
+    if (!access) return { status: "no_access" } as const
+    if (access.state !== "active" || access.pausedAt !== null) return { status: "not_answering" } as const
 
-  const [definition] = await db.$primary
-    .select({
-      name: PersonalAgentTable.name,
-      brief: PersonalAgentRevisionTable.brief,
-      ownerBudget: PersonalAgentRevisionTable.monthly_budget_micros,
-      adminBudget: PersonalAgentTable.admin_monthly_budget_micros,
-    })
-    .from(PersonalAgentTable)
-    .innerJoin(PersonalAgentRevisionTable, eq(PersonalAgentRevisionTable.id, PersonalAgentTable.current_revision_id))
-    .where(and(
-      eq(PersonalAgentTable.id, binding.agentId),
-      eq(PersonalAgentTable.organization_id, input.organizationId),
-      eq(PersonalAgentTable.state, "active"),
-      isNull(PersonalAgentTable.paused_at),
-    ))
-    .limit(1)
-  if (!definition) return { claimed: true, outcome: "not_answering", text: AGENT_SLACK_NOT_ANSWERING }
-
-  const spend = await personalAgentSpend(input.organizationId, [{
-    agentId: binding.agentId,
-    ownerBudgetMicros: definition.ownerBudget,
-    adminBudgetMicros: definition.adminBudget,
-  }])
-  if (spend.get(binding.agentId)?.overBudget) {
-    return { claimed: true, outcome: "over_budget", text: AGENT_SLACK_OVER_BUDGET }
+    const [definition] = await db.$primary
+      .select({
+        name: PersonalAgentTable.name,
+        brief: PersonalAgentRevisionTable.brief,
+        ownerBudgetMicros: PersonalAgentRevisionTable.monthly_budget_micros,
+        adminBudgetMicros: PersonalAgentTable.admin_monthly_budget_micros,
+      })
+      .from(PersonalAgentTable)
+      .innerJoin(PersonalAgentRevisionTable, eq(PersonalAgentRevisionTable.id, PersonalAgentTable.current_revision_id))
+      .where(and(
+        eq(PersonalAgentTable.id, agentId),
+        eq(PersonalAgentTable.organization_id, input.organizationId),
+        eq(PersonalAgentTable.state, "active"),
+        isNull(PersonalAgentTable.paused_at),
+      ))
+      .limit(1)
+    if (!definition) return { status: "not_answering" } as const
+    return { status: "active", agentId, displayName: displayName ?? definition.name, definition } as const
+  }))
+  const active = checked.filter((agent) => agent.status === "active")
+  const spend = await personalAgentSpend(input.organizationId, active.map(({ agentId, definition }) => ({
+    agentId,
+    ownerBudgetMicros: definition.ownerBudgetMicros,
+    adminBudgetMicros: definition.adminBudgetMicros,
+  })))
+  const eligible = active.filter(({ agentId }) => !spend.get(agentId)?.overBudget)
+  const candidates = eligible.map(({ agentId, displayName, definition }) => ({
+    agentId,
+    agentName: definition.name,
+    displayName,
+    summary: extractAgentSummary(definition.brief),
+  }))
+  const route = routeSlackChannelAgents(candidates, input.messageText ?? "", { lastAgentId: input.lastAgentId })
+  if (!route) {
+    if (active.length > 0) return { claimed: true, outcome: "over_budget", text: AGENT_SLACK_OVER_BUDGET }
+    if (checked.some((agent) => agent.status === "not_answering")) {
+      return { claimed: true, outcome: "not_answering", text: AGENT_SLACK_NOT_ANSWERING }
+    }
+    return { claimed: true, outcome: "no_access", text: AGENT_SLACK_NO_ACCESS }
   }
+  const primary = eligible.find(({ agentId }) => agentId === route.primary.agentId)
+  if (!primary) throw new Error("personal_agent_slack_route_missing")
+  const { agentId, definition } = primary
 
   const clientMessageId = `slack_${input.eventId ?? createDenTypeId("personalAgentChatTurn")}`.slice(0, 120)
   const storedMessage = (input.messageText ?? "Slack channel mention").slice(0, 8_000)
@@ -318,7 +344,7 @@ export async function claimAgentSlackMention(input: {
     await requireCurrentEvent(tx)
     const scope = and(
       eq(Conversations.organization_id, input.organizationId),
-      eq(Conversations.agent_id, binding.agentId),
+      eq(Conversations.agent_id, agentId),
       eq(Conversations.member_id, speaker.memberId),
     )
     let [conversation] = await tx.select().from(Conversations).where(scope).limit(1).for("update")
@@ -327,7 +353,7 @@ export async function claimAgentSlackMention(input: {
       conversation = {
         id: createDenTypeId("personalAgentChat"),
         organization_id: input.organizationId,
-        agent_id: binding.agentId,
+        agent_id: agentId,
         member_id: speaker.memberId,
         created_at: now,
         updated_at: now,
@@ -361,8 +387,8 @@ export async function claimAgentSlackMention(input: {
     personalAgentComputerOn({ scopes: new Set(mcpScopes), organizationId: input.organizationId, memberId: speaker.memberId }),
   ])
   await recordPersonalAgentEvent({
-    organizationId: access.organizationId,
-    agentId: access.agentId,
+    organizationId: input.organizationId,
+    agentId,
     actorMemberId: speaker.memberId,
     action: "slack_channel.mention",
     detail: { channel: input.channelId, answered: true },
@@ -370,15 +396,17 @@ export async function claimAgentSlackMention(input: {
   return {
     claimed: true,
     outcome: "accepted",
-    agentId: binding.agentId,
-    agentName: definition.name,
-    displayName: binding.displayName ?? definition.name,
+    agentId,
+    agentName: route.primary.agentName,
+    displayName: route.primary.displayName,
     brief: definition.brief,
     organizationRules: organizationRules.trim(),
     computer,
     turnId,
     mcpScopes,
     memberId: speaker.memberId,
+    teammates: route.teammates,
+    routeMode: route.mode,
   }
 }
 

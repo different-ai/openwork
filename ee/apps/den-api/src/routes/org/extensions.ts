@@ -185,14 +185,15 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
     respond(c, (principal, signal) => readInstallation(principal, reference(c, c.req.valid("param")), signal)))
 
   app.post("/v1/org/extensions/:id/:revision/:digest/sessions", describeRoute({
-    "x-mcp": false, tags, security, summary: "Manage a private Cloud chat or list eligible Computers",
-    description: "A current member can start, find, reopen, send a follow-up to, stop, or read a status summary for a private Cloud chat, or list eligible Computers. No operation returns a transcript.",
-    responses: { ...failures, ...bodyErrors, ...pinErrors, 200: jsonResponse("Cloud chat reference, navigation target, status summary, or eligible Computers, depending on the operation. No transcript is returned.", extensionSessionResult) },
+    "x-mcp": false, tags, security, summary: "Manage a private Cloud chat, list Computers, or ask an accessible agent",
+    description: "A current member can start, find, reopen, send a follow-up to, stop, or read a status summary for a private Cloud chat, list eligible Computers, or list and ask accessible Personal Agents. Cloud chat operations never return transcripts.",
+    responses: { ...failures, ...bodyErrors, ...pinErrors, 200: jsonResponse("Cloud chat reference, navigation target, status summary, eligible Computers, accessible Personal Agents, or an agent turn reply, depending on the operation.", extensionSessionResult) },
   }), orgMemberRoute(), directSession, enabled, requireFeature("cloudChats"), paramValidator(pinParams),
   limitJson(640 * 1024), moduleJson(extensionSessionRequest), c => {
     const body = c.req.valid("json")
     const pin = reference(c, c.req.valid("param"))
     addAuditRequestResource(c, { type: "extension_session_operation", id: body.op })
+    if (body.op === "ask") addAuditRequestResource(c, { type: "personal_agent", id: body.agentId })
     c.header("Cache-Control", "no-store")
     return respond(c, (principal, signal) => extensionSession(principal, pin, body, signal))
   })
