@@ -102,6 +102,8 @@ test("a running script with no visible calls shows text without a spinner or bul
     undefined,
     "responding",
   )
+  expect(container.textContent).not.toContain("Running a script")
+  await act(async () => { await Bun.sleep(1_050) })
   // The empty-group row's label is the script summary ("Running a script").
   expect(container.textContent).toContain("Running a script")
   expect(container.querySelector('[data-code-mode-call]')).not.toBeNull()

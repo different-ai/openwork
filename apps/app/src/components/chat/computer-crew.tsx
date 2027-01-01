@@ -50,7 +50,7 @@ export function ComputerCrew({ members, onOpen }: { members: readonly ComputerCr
                   <span data-computer-crew-state="">{STATES[member.state]}</span>{member.intent && member.state !== "done" ? <> · {member.intent}</> : null}
                 </span>
               </span>
-              {member.frame ? <img src={`data:${member.frame.mimeType};base64,${member.frame.data}`} alt="" className="h-10 w-16 shrink-0 rounded object-contain" decoding="async" /> : null}
+              {member.frame ? <img src={`data:${member.frame.mimeType};base64,${member.frame.data}`} alt="" className="h-10 w-16 shrink-0 rounded object-contain" decoding="sync" /> : null}
             </Button>
           </PublicPart>
         </li>)}

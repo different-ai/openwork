@@ -40,6 +40,11 @@ const BROWSER_DEFAULT_URL = "about:blank";
 const BROWSER_NEW_TAB_URL = "https://www.google.com";
 const MAX_CLOSED_BROWSER_TABS = 20;
 const BROWSER_TARGET_RESOLVE_TIMEOUT_MS = 2500;
+// Three frames: the page has drawn its latest size and content by then.
+const DRAWN_FRAMES = "new Promise(resolve => { let left = 3; const next = () => left-- ? requestAnimationFrame(next) : resolve(true); next(); })";
+const DRAWN_PAGE_WAIT_MS = 250;
+// Drawn pixels per page pixel; small text stays readable down to here.
+const READABLE_SCALE = 0.7;
 const BROWSER_SECURITY_PREFERENCES = Object.freeze({
   sandbox: true,
   contextIsolation: true,
@@ -1869,14 +1874,50 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     tab.view.setBounds(agentViewportPlacement(tab)?.bounds ?? lastBrowserBounds);
   }
 
-  /** The agent's screenshot at the full emulated resolution, not the scaled pixels on screen. */
+  /**
+   * A copy of the page as the panel draws it. Null when the page is not drawing,
+   * as in a window that is out of sight, or was resized meanwhile.
+   */
+  async function captureDrawnPage(tab) {
+    const placement = () => JSON.stringify([tab.background, tab.viewportScale, tab.view.getBounds()]);
+    const started = placement();
+    const contents = tab.view.webContents;
+    let timer;
+    try {
+      const image = await Promise.race([
+        contents.executeJavaScriptInIsolatedWorld(1001, [{ code: DRAWN_FRAMES }]).then(() => contents.capturePage()),
+        new Promise((resolve) => { timer = setTimeout(resolve, DRAWN_PAGE_WAIT_MS); }),
+      ]);
+      return image && placement() === started ? image : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * The agent's screenshot in page coordinates, whatever scale the panel draws
+   * the page at. Chromium's own screenshot shows a scaled page at full size for
+   * a moment, so the page on screen would jump: it is copied as drawn instead,
+   * unless it is drawn too small to read.
+   */
   async function captureAgentViewport(tab, viewport) {
     const cdp = tab.view.webContents.debugger;
     if (!tab.agentViewport || !cdp.isAttached()) return null;
+    const full = async () => {
+      const { data } = await cdp.sendCommand("Page.captureScreenshot", { format: "png" });
+      return nativeImage.createFromBuffer(Buffer.from(data, "base64"));
+    };
     try {
       await tab.emulation;
-      const { data } = await cdp.sendCommand("Page.captureScreenshot", { format: "png" });
-      return nativeImage.createFromBuffer(Buffer.from(data, "base64")).resize({ width: viewport.width, height: viewport.height }).toPNG({ scaleFactor: 1 });
+      const scaled = !tab.background && tab.viewportScale < 1;
+      const drawn = scaled ? await captureDrawnPage(tab) : null;
+      const readable = drawn && drawn.getSize().width >= viewport.width * READABLE_SCALE;
+      // Out of sight, the first screenshot after a resize misses part of the page.
+      if (scaled && !drawn) await full();
+      const image = readable ? drawn : await full();
+      return image.resize({ width: viewport.width, height: viewport.height }).toPNG({ scaleFactor: 1 });
     } catch {
       return null;
     }

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, jest, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { act, createElement, Fragment, type ComponentProps } from "react"
 import { createRoot, type Root } from "react-dom/client"
@@ -193,6 +193,73 @@ async function renderCompact(parts: UIMessage["parts"], options: {
   return { container, rail, label: rail?.querySelector("[data-activity-label]")?.textContent }
 }
 
+async function withClock(run: (pass: (ms: number) => Promise<string | null | undefined>) => Promise<void>) {
+  jest.useFakeTimers()
+  try {
+    await run(async (ms) => {
+      await act(async () => { jest.advanceTimersByTime(ms) })
+      return mounted?.container.querySelector("[data-activity-label]")?.textContent
+    })
+  } finally { jest.useRealTimers() }
+}
+
+test("quick steps in a row keep the row on the action, and the recap waits for a pause", () => withClock(async (pass) => {
+  const step = (id: number, done: boolean) => ({ type: "dynamic-tool", toolName: "browser_observe", toolCallId: `page${id}`, input: {},
+    ...(done ? { state: "output-available", output: "ok" } : { state: "input-available" }) }) as UIMessage["parts"][number]
+  const seen: (string | null | undefined)[] = []
+  for (let id = 0; id < 4; id++) {
+    const earlier = Array.from({ length: id }, (_, index) => step(index, true))
+    seen.push((await renderCompact([...earlier, step(id, false)])).label)
+    seen.push(await pass(40))
+    seen.push((await renderCompact([...earlier, step(id, true)])).label)
+    seen.push(await pass(2_000))
+  }
+  expect(new Set(seen)).toEqual(new Set(["Using the browser (1 action)"]))
+  expect(await pass(1_000)).toBe("Used the browser (4 actions)")
+  const answered = await renderCompact([step(0, true), step(1, false)])
+  expect(answered.label).toBe("Using the browser (1 action)")
+  expect((await renderCompact([step(0, true), step(1, true), { type: "text", text: answer }])).label).toBe("Used the browser (2 actions)")
+}))
+
+for (const compact of [true, false]) test(`a quick lookup never gets a row; a slow one keeps its row until the next step (compact: ${compact})`, () => withClock(async (pass) => {
+  const lookup = (id: string, done: boolean) => ({ type: "dynamic-tool", toolName: "search_capabilities", toolCallId: id, input: { query: "mail" },
+    ...(done ? { state: "output-available", output: "{}" } : { state: "input-available" }) }) as UIMessage["parts"][number]
+  const script = (id: string, done: boolean, calls: { tool: string; status: string }[]) => ({ type: "dynamic-tool", toolName: "execute", toolCallId: id, input: {},
+    callProviderMetadata: { openwork: { codeMode: { calls } } },
+    ...(done ? { state: "output-available", output: "ok" } : { state: "input-available" }) }) as UIMessage["parts"][number]
+  const container = await renderLiveTurn()
+  const show = (parts: UIMessage["parts"], status: "streaming" | "ready" = "streaming") => act(async () => mounted?.root.render(liveTurnView(status, [messages[0]!, { ...messages[1]!, parts }], undefined, compact)))
+  const rows = () => container.querySelectorAll('[data-activity-label], [data-text-step-row], [data-live-steps]').length
+  for (const [running, done] of [
+    [lookup("quick", false), lookup("quick", true)],
+    [script("quick-script", false, [{ tool: "search", status: "running" }]), script("quick-script", true, [{ tool: "search", status: "completed" }])],
+    [script("quick-context", false, [{ tool: "openwork_context", status: "running" }]), script("quick-context", true, [{ tool: "openwork_context", status: "completed" }])],
+  ] as const) {
+    await show([running])
+    expect(rows()).toBe(0)
+    await pass(200)
+    await show([done])
+    expect(rows()).toBe(0)
+    await pass(2_000)
+    expect(rows()).toBe(0)
+    expect(container.querySelector("[data-working-fallback]")).not.toBeNull()
+  }
+
+  await show([lookup("slow", false)])
+  await pass(1_000)
+  expect(container.textContent).toContain("Searching your connections")
+  await show([lookup("slow", true)])
+  expect(rows()).toBeGreaterThan(0)
+  await show([lookup("slow", true), runningTests])
+  expect(container.textContent).not.toContain("Searched your connections")
+  expect(container.textContent).not.toContain("Searching your connections")
+  await show([lookup("slow", true)], "ready")
+  expect(rows()).toBe(0)
+
+  await show([script("working", false, [{ tool: "slack.search", status: "running" }])])
+  expect(rows()).toBeGreaterThan(0)
+}))
+
 test("a running script describes only its latest active call, or the script between calls", async () => {
   const script = (calls: { tool: string; status: string }[]): UIMessage["parts"][number] => ({
     type: "dynamic-tool", toolName: "execute", toolCallId: "script", state: "input-streaming", input: {},
@@ -232,13 +299,13 @@ test("unresolved calls stay outside the fold across messages, stops and new turn
   }
 })
 
-test("only the last snapshot counts and open command details survive its completion", async () => {
+test("only the last snapshot counts and open command details survive its completion", () => withClock(async (pass) => {
   const { rail, container } = await renderCompact([runningTests])
   await act(async () => rail?.click())
   await act(async () => container.querySelector<HTMLButtonElement>("[data-text-step-row] button")?.click())
   const done = { ...runningTests, state: "output-available", output: "Test result" } as const
-  const next = await renderCompact([runningTests, done])
-  expect(next.label).toBe("Ran tests")
+  expect((await renderCompact([runningTests, done])).label).toBe("Running tests")
+  expect(await pass(3_000)).toBe("Ran tests")
   expect(container.querySelector("[data-activity-stats]")?.textContent).toBe("1 step")
   expect(container.querySelectorAll("[data-text-step-row]")).toHaveLength(1)
   expect(container.textContent).toContain("Test result")
@@ -246,10 +313,12 @@ test("only the last snapshot counts and open command details survive its complet
   await renderCompact([runningTests], { extra })
   expect(container.querySelectorAll("[data-text-step-row]")).toHaveLength(1)
   expect(container.querySelector('[data-text-step-row="unknown"]')).toBeNull()
-})
+}))
 
 test("the live disclosure survives a silent lookup, timer ticks and a wait for the person", async () => {
   const lookup = { type: "dynamic-tool", toolName: "search", toolCallId: "lookup", input: { query: "tools" } } as const
+  await renderCompact([{ ...lookup, state: "input-streaming" }])
+  await act(async () => { await Bun.sleep(1100) })
   const { rail } = await renderCompact([{ ...lookup, state: "input-streaming" }])
   await act(async () => rail?.click())
   const next = await renderCompact([{ ...lookup, state: "output-available", output: "ok" }, runningTests])
@@ -338,16 +407,17 @@ test("a partial first command starts at zero and pauses without a second working
   } finally { now.mockRestore() }
 })
 
-test("between calls the row shows the model's latest thought, else the work so far, and nothing stale once a call or the answer starts", async () => {
+test("between calls the row shows the model's latest thought, else the work so far, and nothing stale once a call or the answer starts", () => withClock(async (pass) => {
   const thought = { type: "reasoning" as const, text: "**Comparing the two capture files**\n\nThe first one is shorter." }
   expect((await renderCompact([listedFiles, thought])).label).toBe("Comparing the two capture files")
-  expect((await renderCompact([thought, listedFiles])).label).toBe("Listed files")
+  await renderCompact([thought, listedFiles])
+  expect(await pass(3_000)).toBe("Listed files")
   expect((await renderCompact([listedFiles, thought, runningTests])).label).toBe("Running tests")
   expect((await renderCompact([listedFiles, thought, { type: "text", text: "Here is what I found." }])).label).toBe("Listed files")
   const done = await renderCompact([listedFiles, thought], { status: "ready" })
   expect(done.label).not.toContain("Comparing")
   expect(done.container.textContent).not.toContain("The first one is shorter")
-})
+}))
 
 const notice = (id: string, metadata: Record<string, unknown>): UIMessage => ({ id, role: "system", parts: [{ type: "text", text: "", providerMetadata: { opencode: metadata } }] })
 const taskEnded = notice("task-ended", { backgroundShell: { shellId: "sh_fixture", command: "set -o pipefail bash ./run.sh --token-file ~/.cfg", outcome: "finished", exit: 0 } })
@@ -439,17 +509,17 @@ test("an update after the last reply joins the turn only while it is still runni
   expect(container.querySelector("[data-background-task-notice]")?.textContent).toBe("Background task finished")
 })
 
-test("a failed step folds once the turn has moved past it and stays visible while it is the latest step", async () => {
+test("a failed step folds once the turn has moved past it and stays visible while it is the latest step", () => withClock(async (pass) => {
   const failed = { type: "dynamic-tool", toolName: "bash", toolCallId: "broken", input: { command: "pnpm test" }, state: "output-error", errorText: "exit 1" } as const
   const latest = await renderCompact([listedFiles, failed])
   expect(latest.label).toBe("Listed files")
   expect(latest.container.textContent).toContain("Couldn't run")
   const moved = await renderCompact([listedFiles, failed, editedMenu])
-  expect(moved.label).toBe("Edited menu.ts, listed files")
+  expect(await pass(3_000)).toBe("Edited menu.ts, listed files")
   expect(moved.container.textContent).not.toContain("Couldn't run")
   await act(async () => moved.rail?.click())
   expect(moved.container.textContent).toContain("1 failed")
-})
+}))
 
 test("the fold keeps its heartbeat between calls and becomes a quiet recap on completion", async () => {
   const container = await renderLiveTurn()
