@@ -1,8 +1,10 @@
 ---
-title: "Use Persistent with Codex"
+title: "Use Persistent in chat"
 sidebarTitle: "Persistent mode"
-description: "Choose Persistent in the Effort menu for a local GPT-6.3 Astra chat."
+description: "Choose Persistent in the Effort menu for GPT-6.3 Astra with Codex or AI Gateway."
 ---
+
+## Local Codex chats
 
 1. In OpenWork Desktop, connect the built-in OpenAI provider using your ChatGPT subscription or Codex browser or device sign-in.
 2. Select **GPT-6.3 Astra** in a local chat.
@@ -14,4 +16,12 @@ You do not need to install an extension or supply an additional API key for a Co
 
 If Persistent is missing, check that you selected the local OpenAI model and that the connected engine lists Persistent for Astra. The desktop app includes OpenCode 2.7.0. An older external engine may offer only standard efforts.
 
-Organization-managed Responses connections have [separate access controls](/extensions/persistent).
+## AI Gateway
+
+An administrator with permission to manage providers opens **AI Gateway → Providers**, selects an existing OpenAI provider and chooses **Allow Persistent** under **Key**. This takes effect immediately for members with access to an eligible GPT-6.3 Astra model. No extension is required.
+
+Use an organization-funded API key with access to OpenAI Persistent reasoning and the official Responses endpoint. Custom model profiles and sponsored keys are excluded. Normal access and spending limits still apply.
+
+Refresh Web or restart Desktop, choose the Gateway Astra model, then select **Effort → Persistent**. The choice stays on for subsequent messages in that chat while the app is open. Each message can run for up to 24 hours and may cost more. Choose **Default** or another effort to turn it off. **Stop** interrupts the current task.
+
+**Disable Persistent** withdraws the native option. Separately assigned [one-message extensions](/extensions/persistent) keep their own permissions.

@@ -149,26 +149,34 @@ export const extensionCatalog = z.strictObject({
   installations: z.array(extensionPin).max(MAX_EXTENSIONS).refine(items => distinct(items.map(item => item.id))),
 })
 
+export const nativeGatewayPinPrefix = "gateway-native:1:"
+
+export async function nativeGatewayEffort(organizationId: string, memberId: string) {
+  const pin = nativeGatewayPinPrefix + await sha256(JSON.stringify([organizationId, memberId]))
+  const hash = await sha256([organizationId, memberId, pin].join(":"))
+  return { pin, variant: "ow_persist_" + hash.slice(0, 24) }
+}
+
+const behaviorGateways = z.array(z.strictObject({
+  providerID: z.string().regex(/^ipr_[0-9a-z]{26}$/),
+  modelID: z.string().max(240).regex(/^gwm_[a-zA-Z0-9_-]+$/),
+})).max(512)
+
 export const modelBehaviorCatalog = z.strictObject({
   ...member,
+  nativeGateways: behaviorGateways.optional(),
   behaviors: z.array(z.strictObject({
     pin: z.string().regex(/^[a-z][a-z0-9-]{0,63}:[1-9][0-9]{0,9}:[a-f0-9]{64}$/),
     variant: z.string().regex(/^ow_behavior_[a-f0-9]{24}$/),
     plan: modelBehaviorPlan.refine(plan => !plan.persistent),
-    gateways: z.array(z.strictObject({
-      providerID: z.string().regex(/^ipr_[0-9a-z]{26}$/),
-      modelID: z.string().max(240).regex(/^gwm_[a-zA-Z0-9_-]+$/),
-    })).max(512),
+    gateways: behaviorGateways,
   })).max(32).optional(),
   persistent: z.strictObject({
     gatewayOnly: z.literal(true).optional(),
     scheduled: modelBehaviorPlan.refine(plan => !!plan.persistent).optional(),
     pin: z.string().regex(/^[a-z][a-z0-9-]{0,63}:[1-9][0-9]{0,9}:[a-f0-9]{64}$/),
     variant: z.string().regex(/^ow_persist_[a-f0-9]{24}$/),
-    gateways: z.array(z.strictObject({
-      providerID: z.string().regex(/^ipr_[0-9a-z]{26}$/),
-      modelID: z.string().max(240).regex(/^gwm_[a-zA-Z0-9_-]+$/),
-    })).max(512),
+    gateways: behaviorGateways,
   }).optional(),
 })
 

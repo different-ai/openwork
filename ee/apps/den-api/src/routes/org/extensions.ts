@@ -134,7 +134,8 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
     "x-mcp": false, tags, security, summary: "Discover approved model behaviors",
     description: "List installed model behaviors and eligible Gateway routes for the current member. The engine checks direct provider access independently.",
     responses: { ...failures, 200: jsonResponse("Current member and approved routes.", modelBehaviorCatalog) },
-  }), orgMemberRoute(), directSession, enabled, c => respond(c, modelBehaviors))
+  }), orgMemberRoute(), directSession, c => respond(c, (principal, signal) =>
+    modelBehaviors(principal, signal, c.req.header("x-openwork-native-gateway") === "1")))
 
   app.get("/v1/org/extensions/source", describeRoute({
     "x-mcp": false, tags, security, summary: "List installed OpenWork extensions",

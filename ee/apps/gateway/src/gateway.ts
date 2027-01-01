@@ -469,7 +469,7 @@ async function prepareRequest(request: Request, upstream: ResolvedUpstream, prov
   const persistent = attempted ? readPersistentRequest(json, request.headers) : null
   if (attempted && (!persistent || upstream.family !== "openai" || upstream.protocol !== "openai_responses"
     || rest !== "responses" || pathModel !== null || new URL(request.url).search)) {
-    return invalid(403, "persistent_not_supported", "Persistent requires a reviewed extension and a stateless native Responses request.")
+    return invalid(403, "persistent_not_supported", "Persistent requires an authorized OpenAI Responses route and a stateless request.")
   }
   const unsupported = unsupportedGatewayPayload(json, upstream.family, providerId, persistent !== null)
   if (unsupported === "model") return invalid(400, "unsupported_model_selection", "Alternate or nested model selection is not supported.")

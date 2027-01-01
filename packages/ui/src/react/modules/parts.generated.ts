@@ -1190,6 +1190,7 @@ export type UI = {
           when?: PartCondition
           heading?: PartChange<Parts["dashboard.gateway.editor.credentials.heading"], true>
           instructions?: PartChange<Parts["dashboard.gateway.editor.credentials.instructions"], true>
+          persistent?: PartChange<Parts["dashboard.gateway.editor.credentials.persistent"], false>
           retry?: PartChange<Parts["dashboard.gateway.editor.credentials.retry"], true>
         }
         customModels?: {
@@ -4036,6 +4037,7 @@ export const partDefinitions = {
   "dashboard.members.detail.edit": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "dashboard.members.detail.tabs": { fields: [], data: ["selected"], preserve: true },
   "dashboard.members.detail.empty": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "dashboard.gateway.editor.credentials.persistent": { fields: ["visible"], data: [], preserve: false },
   "dashboard.gateway.editor.credentials.heading": { fields: ["label"], data: ["label"], preserve: true },
   "dashboard.gateway.editor.credentials.instructions": { fields: ["label"], data: ["label"], preserve: true },
   "dashboard.gateway.editor.access.heading": { fields: [], data: [], preserve: true },

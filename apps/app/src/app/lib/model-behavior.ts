@@ -1,3 +1,4 @@
+import { nativeGatewayPinPrefix } from "@openwork/types/extensions";
 import { persistentModelSchema, type CloudChatTurn, type PersistentModel } from "@openwork/types/den/remote-sessions";
 import type { ModelBehaviorOption, ModelOption, ModelRef, PersistentTurn, ProviderListItem } from "../types";
 import { t } from "../../i18n";
@@ -46,6 +47,13 @@ export function supportsTurn(model: Pick<ModelOption, "persistent" | "behaviors"
   if (isPersistentEffort(grant.variant)) return !grant.behaviorId && persistentMatches(grant, model?.persistent);
   const choices = model?.behaviors?.filter(item => item.variant === grant.variant);
   return grant.variant.startsWith("ow_behavior_") && !!grant.behaviorId && choices?.length === 1 && persistentMatches(grant, choices[0]);
+}
+
+export function nativeGatewayTurn(model?: ModelOption): PersistentTurn | undefined {
+  const grant = model?.persistent;
+  if (!model || model.disabled || !grant?.pin.startsWith(nativeGatewayPinPrefix) || !isPersistentEffort(grant.variant) ||
+      !model.modelID.startsWith("gwm_") || (model.providerID !== "openwork" && !model.providerID.startsWith("ipr_"))) return;
+  return { ...grant, providerID: model.providerID, modelID: model.modelID, current: () => true };
 }
 
 export function persistentOption(
