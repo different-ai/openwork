@@ -140,18 +140,25 @@ test("a contractor's agent asks before commands, runs the ones the team allows, 
   });
 
   await step("the agent can read the briefing page on Riley's computer, but not the private report next to it", async () => {
-    await turn("Read the briefing and the report.", [
-      { tool: "webfetch", arguments: { url: world.reportUrl, format: "text" } },
-      { tool: "webfetch", arguments: { url: world.briefingUrl, format: "text" } },
-    ]);
-    const report = await settled("webfetch", (input) => input.url === world.reportUrl);
-    const briefing = await settled("webfetch", (input) => input.url === world.briefingUrl);
+    const fetchPage = (url: string): MockAgentToolStep => world.engine === "v2"
+      ? { tool: "execute", arguments: { code: `return await (await fetch(${JSON.stringify(url)})).text()` } }
+      : { tool: "webfetch", arguments: { url, format: "text" } };
+    const fetched = (request: MockAgentToolStep) => settled(request.tool, (input) =>
+      request.tool === "execute" ? input.code === request.arguments.code : input.url === request.arguments.url);
+    const privateReport = fetchPage(world.reportUrl);
+    const publicBriefing = fetchPage(world.briefingUrl);
+    await turn("Read the briefing and the report.", [privateReport, publicBriefing]);
+    const report = await fetched(privateReport);
+    const briefing = await fetched(publicBriefing);
     const served = await world.servedPages();
     const told = reason(report);
+    // Code Mode completes the program with the blocked fetch error in its output.
+    const denial = `Your organization's agent permissions block opening ${world.reportUrl} (set for Contractors)`;
+    const blocked = world.engine === "v2" ? report?.status === "completed" && report.output.startsWith(`Error: ${denial}`) : report?.status === "error";
     evidence.recordAssertionEvidence("the agent's web fetches", `report: ${report?.status ?? "none"} (${told || "no reason"}); briefing: ${briefing?.status ?? "none"}; pages served: ${served.join(", ") || "none"}`,
-      report?.status === "error" && briefing?.status === "completed" && served.includes("/briefing") && !served.includes("/private-report"));
-    expect(report?.status).toBe("error");
-    expect(told).toContain(`Your organization's agent permissions block opening ${world.reportUrl} (set for Contractors)`);
+      blocked && told.includes(denial) && briefing?.status === "completed" && briefing.output.includes("Project briefing") && served.includes("/briefing") && !served.includes("/private-report"));
+    expect(blocked).toBe(true);
+    expect(told).toContain(denial);
     expect(briefing?.status).toBe("completed");
     expect(briefing?.output ?? "").toContain("Project briefing");
     expect(served).toContain("/briefing");
