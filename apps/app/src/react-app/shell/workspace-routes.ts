@@ -1,10 +1,11 @@
 import type { SettingsTab } from "../../app/types";
 
-export function organizationModuleRoute({ pathname, search }: { pathname: string; search?: string }) {
+export function organizationModuleRoute({ pathname, search }: { pathname: string; search?: string }, workspace?: string | null) {
   if (pathname !== "/session" || !search) return;
   const pages = new URLSearchParams(search).getAll("openwork-module");
   if (pages.length !== 1 || !/^organization\/\d+\.\d+\.\d+(?:\/[a-z][a-z0-9-]{0,63}){3}$/.test(pages[0])) return;
-  return "/session?openwork-module=" + pages[0];
+  const base = workspace ? "/workspace/" + encodeURIComponent(workspace) + "/modules/" : "/session?openwork-module=";
+  return base + pages[0];
 }
 
 export function workspaceSessionRoute(workspaceId: string, sessionId?: string | null) {

@@ -1,4 +1,4 @@
-import type { DynamicToolUIPart, FileUIPart, UIMessage } from "ai"
+import { isToolUIPart, type DynamicToolUIPart, type FileUIPart, type UIMessage } from "ai"
 
 export function isComputerToolName(name: string): boolean {
   return name === "computer" || /(?:^|_)computer_(?:apps|launch|app_script|discover|open(?:_session)?|observe|act|zoom|status|session_status|close(?:_session)?)$/.test(name)
@@ -85,11 +85,14 @@ export function computerSavedFile(part: DynamicToolUIPart): ComputerSavedFile | 
   return { path, name: path.slice(path.lastIndexOf("/") + 1) || path, bytes }
 }
 
+const STEPS_AFTER_COMPUTER_USE = 2
+
 export type ComputerSessionHistory = {
   id: string
   parts: DynamicToolUIPart[]
   frames: ComputerHistoryFrame[]
   toolCallIds: ReadonlySet<string>
+  movedOn: boolean
   files: ReadonlySet<FileUIPart>
   durationMs: number | null
   purpose: string | null
@@ -130,12 +133,17 @@ function isCapture(file: FileUIPart): boolean {
 export function collectComputerSessionHistory(messages: readonly UIMessage[], options: { thinking?: boolean } = {}): ComputerSessionHistory | null {
   const tools = new Map<string, DynamicToolUIPart>()
   const thinking = new Map<string, string>()
+  const later = new Set<string>()
   for (const message of messages) {
     if (message.role !== "assistant") continue
     let pending = ""
     for (const part of message.parts) {
       if (part.type === "reasoning") { if (part.text.trim()) pending = part.text.trim(); continue }
-      if (!isGroupedComputerPart(part)) continue
+      if (!isGroupedComputerPart(part)) {
+        if (isToolUIPart(part)) later.add(part.toolCallId)
+        continue
+      }
+      later.clear()
       tools.set(part.toolCallId, part)
       if (options.thinking && pending) thinking.set(part.toolCallId, pending)
       pending = ""
@@ -185,7 +193,7 @@ export function collectComputerSessionHistory(messages: readonly UIMessage[], op
     if (file) { saved.delete(file.path); saved.set(file.path, file) }
   }
   return { id: first.toolCallId, parts, frames, toolCallIds: new Set(tools.keys()), files, durationMs, purpose, latest: label(parts.at(-1)!),
-    apps: [...new Set(apps.values())], savedFiles: [...saved.values()].reverse() }
+    apps: [...new Set(apps.values())], savedFiles: [...saved.values()].reverse(), movedOn: later.size >= STEPS_AFTER_COMPUTER_USE }
 }
 
 export type ComputerFolderFile = { path: string; bytes: number; modifiedAt: number }

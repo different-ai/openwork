@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { useReducer, useRef, useState } from "react";
-import { Loader2, Plus } from "lucide-react";
+import { ChevronLeft, Loader2, Plus } from "lucide-react";
 
 import {
   Dialog,
@@ -25,6 +25,7 @@ import { submitMcpEntry } from "./add-mcp-submission";
 export type AddMcpModalProps = {
   open: boolean;
   onClose: () => void;
+  onBack?: () => void;
   onAdd: (entry: McpDirectoryInfo) => Promise<McpConnectResult>;
   busy: boolean;
 };
@@ -98,6 +99,10 @@ export function AddMcpModal(props: AddMcpModalProps) {
         dispatch({ error: t("mcp.url_or_command_required"), submitting: false });
         return;
       }
+      if (!URL.canParse(trimmedUrl) || !/^https?:\/\//i.test(trimmedUrl)) {
+        dispatch({ error: t("mcp.invalid_web_address"), submitting: false });
+        return;
+      }
       if (!oauthClientId && (hasClientSecret || oauthScope)) {
         dispatch({ error: t("mcp.oauth_client_id_required"), submitting: false });
         return;
@@ -167,9 +172,18 @@ export function AddMcpModal(props: AddMcpModalProps) {
     >
       <DialogContent className="flex max-h-[90vh] min-h-0 w-full max-w-lg flex-col overflow-hidden sm:max-w-lg">
         <DialogHeader>
-          <PublicPart path="connections.add.heading" value={{ title: t("mcp.add_modal_title") }}>
-            {({ title }) => <DialogTitle>{title}</DialogTitle>}
-          </PublicPart>
+          <div className="flex items-center gap-2">
+            {props.onBack && (
+              <PublicPart path="connections.add.back" value={{ label: t("common.back"), disabled: state.submitting }}>
+                {({ label, disabled }) => (
+                  <Button variant="ghost" size="icon-sm" aria-label={label} disabled={disabled} onClick={() => { reset(); props.onBack?.(); }}><ChevronLeft /></Button>
+                )}
+              </PublicPart>
+            )}
+            <PublicPart path="connections.add.heading" value={{ title: t("mcp.add_modal_title") }}>
+              {({ title }) => <DialogTitle>{title}</DialogTitle>}
+            </PublicPart>
+          </div>
           <DialogDescription>
             {t("mcp.add_modal_subtitle")}
           </DialogDescription>

@@ -103,3 +103,90 @@ test("release revokes the object URL only once", async () => {
   expect(revoke).toHaveBeenCalledTimes(1);
   expect(revoke).toHaveBeenCalledWith(loaded.url);
 });
+
+test("image rows share one read and reuse only the same verified revision and conversation", async () => {
+  const { context, target, client } = fixture("screen.png");
+  let updatedAt = 10;
+  client.resolveArtifacts.mockImplementation(async () => ({
+    items: [{ ...target, fileScope: "workspace", exists: true, updatedAt, size: 3 }],
+  }));
+  const load = (sessionId = "chat") => loadChatMedia("screen.png", target, { ...context, sessionId }, new AbortController().signal);
+  const [left, right] = await Promise.all([load(), load()]);
+  expect(left.url).not.toEqual(right.url);
+  left.release();
+  right.release();
+  (await load()).release();
+  expect(client.downloadWorkspaceFile).toHaveBeenCalledTimes(1);
+  (await load("other")).release();
+  updatedAt++;
+  (await load()).release();
+  expect(client.downloadWorkspaceFile).toHaveBeenCalledTimes(3);
+});
+
+test("leaving the last image consumer cancels the file read, leaving one of two does not", async () => {
+  const { context, target, client } = fixture("screen.png");
+  const started = Promise.withResolvers<AbortSignal>();
+  client.downloadWorkspaceFile.mockImplementation(async (_workspace, _path, options) => {
+    const signal = options?.signal;
+    if (!signal) throw new Error("No cancellation signal");
+    started.resolve(signal);
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  });
+  const a = new AbortController();
+  const b = new AbortController();
+  const one = loadChatMedia("screen.png", target, context, a.signal);
+  const two = loadChatMedia("screen.png", target, context, b.signal);
+  const result = Promise.allSettled([one, two]);
+  const signal = await Promise.race([started.promise, result.then(() => { throw new Error("download did not wait"); })]);
+  a.abort();
+  expect(signal.aborted).toBe(false);
+  b.abort();
+  expect(signal.aborted).toBe(true);
+  expect((await result).map(r => r.status)).toEqual(["rejected", "rejected"]);
+  expect(client.downloadWorkspaceFile).toHaveBeenCalledTimes(1);
+});
+
+test("the least recently used verified preview expires after 128 entries", async () => {
+  const { target, client, context } = fixture("screen.png");
+  client.resolveArtifacts.mockImplementation(async () => ({
+    items: [{ ...target, fileScope: "workspace", exists: true, updatedAt: 3, size: 3 }],
+  }));
+  const load = async (id: number) => (await loadChatMedia("screen.png", target, { ...context, sessionId: String(id) }, new AbortController().signal)).release();
+  for (let i = 0; i < 128; i++) await load(i);
+  await load(0);
+  await load(128);
+  await load(0);
+  expect(client.downloadWorkspaceFile).toHaveBeenCalledTimes(129);
+  await load(1);
+  expect(client.downloadWorkspaceFile).toHaveBeenCalledTimes(130);
+});
+
+test("large stills release the bitmap and keep the original bytes out of the preview", async () => {
+  const previous = { createImageBitmap: globalThis.createImageBitmap, OffscreenCanvas: globalThis.OffscreenCanvas };
+  const close = mock();
+  const drawImage = mock();
+  const thumbnail = new Blob(["thumbnail"], { type: "image/webp" });
+  const create = spyOn(URL, "createObjectURL").mockReturnValue("blob:thumbnail");
+  Object.assign(globalThis, {
+    createImageBitmap: async () => ({ width: 4000, height: 2000, close }),
+    OffscreenCanvas: class {
+      constructor(public width: number, public height: number) {}
+      getContext() { return { drawImage }; }
+      async convertToBlob() { return thumbnail; }
+    },
+  });
+  try {
+    const { target, client, context } = fixture("photo.jpg");
+    const data = new ArrayBuffer(100000);
+    client.downloadWorkspaceFile.mockImplementation(async () => ({ data, contentType: "image/jpeg", filename: "photo.jpg" }));
+    const signal = new AbortController().signal;
+    const source = await loadChatMedia("photo.jpg", target, context, signal);
+    expect(drawImage.mock.calls[0]?.slice(1)).toEqual([0, 0, 560, 280]);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith(thumbnail);
+    expect((await source.loadOriginal?.(signal))?.size).toBe(data.byteLength);
+    source.release();
+  } finally {
+    Object.assign(globalThis, previous);
+  }
+});

@@ -32,10 +32,10 @@ test("a signed-out person chooses where a connector works and changes who can us
   });
   await step("a connector can stay on this computer without an account", async () => {
     await user.click(connectors.context7);
-    await user.see({ text: "Where do you want to use Context7?" });
-    await user.see({ text: "Recommended" });
+    await user.see({ role: "tab", label: "This computer" });
+    await user.see({ text: "No OpenWork account needed." });
     await user.screenshot();
-    await user.click({ role: "button", label: /^Just on this computer/ });
+    await user.click({ role: "button", label: "Add to this computer" });
     await user.see({ text: "Context7 added to this computer." }, wait);
     await user.notSee({ testId: "add-connector" });
     const opened = await world.openedInBrowser();
@@ -47,8 +47,6 @@ test("a signed-out person chooses where a connector works and changes who can us
   await step("a custom connector can run as a command on this computer", async () => {
     await user.click(add);
     await user.click(connectors.custom);
-    await user.see({ text: "Where do you want to use this connector?" });
-    await user.click({ role: "button", label: /^Just on this computer/ });
     await user.see({ text: "Add a custom connector" }, wait);
     await user.type({ label: "Name" }, "project-files");
     await user.click({ role: "button", label: "Command on this computer" });
@@ -58,12 +56,14 @@ test("a signed-out person chooses where a connector works and changes who can us
     await onThisComputer("project-files");
     await user.screenshot();
   });
-  await step("Access everywhere starts sign-in for the chosen connector", async () => {
+  await step("only the explicit Sign in button opens the browser for the chosen connector", async () => {
     await user.click(add);
     await user.click(connectors.linear);
-    await user.see({ text: "Sign in to use Linear on your devices and the web." });
+    await user.click({ role: "tab", label: "OpenWork Cloud" });
+    await user.see({ text: "Use Linear across your devices" });
+    expect(await world.openedInBrowser()).toEqual([]);
     await user.screenshot();
-    await user.click({ role: "button", label: /^Access everywhere/ });
+    await user.click({ role: "button", label: "Sign in to OpenWork Cloud" });
     const opened = await probe.eventually(() => world.openedInBrowser(), { label: "Sign-in opens in the browser", within: 20_000, until: (urls) => urls.length > 0 });
     evidence.recordAssertionEvidence("One sign-in page opened", String(opened.length), opened.length === 1);
     expect(opened).toHaveLength(1);

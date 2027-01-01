@@ -97,6 +97,7 @@ export const extensionManifest = z.strictObject({
   media: z.partialRecord(z.enum(["microphone", "camera", "screen", "tabAudio", "appAudio"]), permissionPurpose)
     .refine(value => Object.keys(value).length > 0).optional(),
   servicePermissions: servicePermissions.optional(),
+  sessions: permissionPurpose.optional(),
   modelRoute: modelRoute.optional(),
   backend: z.strictObject({
     binding: slug,
@@ -117,7 +118,7 @@ export const extensionRelease = extensionManifest.extend({
   }).optional(),
 }).refine(value => {
   if (!!value.client?.guest !== !!value.workspacePermissions?.includes("workspace.app")) return false
-  if ((value.workspacePermissions || value.media || value.systemPermissions) && !value.client) return false
+  if ((value.workspacePermissions || value.media || value.systemPermissions || value.sessions) && !value.client) return false
   if (value.servicePermissions && (!value.client || value.servicePermissions.some(key => key.split(".")[1] === value.id))) return false
   const published = value.backend?.provides?.functions
   if (published && !published.every(name => {
@@ -148,26 +149,34 @@ export const extensionCatalog = z.strictObject({
   installations: z.array(extensionPin).max(MAX_EXTENSIONS).refine(items => distinct(items.map(item => item.id))),
 })
 
+export const nativeGatewayPinPrefix = "gateway-native:1:"
+
+export async function nativeGatewayEffort(organizationId: string, memberId: string) {
+  const pin = nativeGatewayPinPrefix + await sha256(JSON.stringify([organizationId, memberId]))
+  const hash = await sha256([organizationId, memberId, pin].join(":"))
+  return { pin, variant: "ow_persist_" + hash.slice(0, 24) }
+}
+
+const behaviorGateways = z.array(z.strictObject({
+  providerID: z.string().regex(/^ipr_[0-9a-z]{26}$/),
+  modelID: z.string().max(240).regex(/^gwm_[a-zA-Z0-9_-]+$/),
+})).max(512)
+
 export const modelBehaviorCatalog = z.strictObject({
   ...member,
+  nativeGateways: behaviorGateways.optional(),
   behaviors: z.array(z.strictObject({
     pin: z.string().regex(/^[a-z][a-z0-9-]{0,63}:[1-9][0-9]{0,9}:[a-f0-9]{64}$/),
     variant: z.string().regex(/^ow_behavior_[a-f0-9]{24}$/),
     plan: modelBehaviorPlan.refine(plan => !plan.persistent),
-    gateways: z.array(z.strictObject({
-      providerID: z.string().regex(/^ipr_[0-9a-z]{26}$/),
-      modelID: z.string().max(240).regex(/^gwm_[a-zA-Z0-9_-]+$/),
-    })).max(512),
+    gateways: behaviorGateways,
   })).max(32).optional(),
   persistent: z.strictObject({
     gatewayOnly: z.literal(true).optional(),
     scheduled: modelBehaviorPlan.refine(plan => !!plan.persistent).optional(),
     pin: z.string().regex(/^[a-z][a-z0-9-]{0,63}:[1-9][0-9]{0,9}:[a-f0-9]{64}$/),
     variant: z.string().regex(/^ow_persist_[a-f0-9]{24}$/),
-    gateways: z.array(z.strictObject({
-      providerID: z.string().regex(/^ipr_[0-9a-z]{26}$/),
-      modelID: z.string().max(240).regex(/^gwm_[a-zA-Z0-9_-]+$/),
-    })).max(512),
+    gateways: behaviorGateways,
   }).optional(),
 })
 
@@ -189,6 +198,7 @@ export const extensionSourcePin = extensionPin.extend({
   media: extensionManifest.shape.media,
   systemPermissions: extensionManifest.shape.systemPermissions,
   servicePermissions: extensionManifest.shape.servicePermissions,
+  sessions: extensionManifest.shape.sessions,
   provides: extensionOffers.optional(),
   permissions: extensionManifest.shape.permissions, requiredPermissions: extensionManifest.shape.requiredPermissions,
   audience: extensionAudience,
@@ -215,6 +225,71 @@ export type ExtensionSourceCatalog = z.infer<typeof extensionSourceCatalog>
 export type ExtensionStatus = z.infer<typeof extensionStatus>
 
 export const extensionSnapshot = z.strictObject({ ...member, pin: extensionPin, release: extensionRelease })
+const sessionRequestId = z.string().min(1).max(128)
+const sessionTitle = z.string().trim().min(1).max(120).regex(/^[^\p{Cc}\u202A-\u202E\u2066-\u2069]+$/u)
+const sessionPrompt = z.string().min(1).max(100_000).regex(/^[^\ud800-\udfff\u0000]+$/u).refine(value => value.trim().length > 0)
+const sessionDelivery = z.enum(["queue", "steer"])
+export const assignmentChat = z.strictObject({
+  requestId: sessionRequestId,
+  title: sessionTitle,
+  prompt: sessionPrompt.optional(),
+  computerId: z.string().trim().min(1).max(160).optional(),
+})
+export const assignmentFollowUp = z.strictObject({
+  requestId: sessionRequestId,
+  prompt: sessionPrompt,
+  delivery: sessionDelivery.optional(),
+})
+export const extensionSessionStatus = z.enum(["idle", "working", "needs_input", "error"])
+export const extensionSessionWaitingFor = z.enum(["permission", "question"]).nullable()
+export const extensionSessionState = z.strictObject({
+  ref: digest,
+  title: z.string(),
+  status: extensionSessionStatus,
+  waitingFor: extensionSessionWaitingFor,
+  latestStep: z.string().nullable(),
+  computerId: z.string().nullable(),
+  version: z.string().min(1).max(64),
+  changed: z.boolean().optional(),
+  questionCount: z.number().int().positive().nullable().optional(),
+  errorCode: z.string().max(64).nullable().optional(),
+})
+export const extensionSessionComputer = z.strictObject({
+  id: z.string().min(1).max(160),
+  label: z.string(),
+  online: z.boolean(),
+  kind: z.enum(["member_machine", "local_sandbox", "cloud_sandbox"]).optional(),
+  startsWhenNeeded: z.boolean().optional(),
+})
+export const extensionSessionRequest = z.discriminatedUnion("op", [
+  assignmentChat.extend({ op: z.literal("create"), memberId: identifier }),
+  z.strictObject({ op: z.literal("find"), memberId: identifier, requestId: sessionRequestId }),
+  z.strictObject({ op: z.literal("open"), memberId: identifier, ref: digest }),
+  assignmentFollowUp.extend({ op: z.literal("send"), memberId: identifier, ref: digest }),
+  z.strictObject({ op: z.literal("stop"), memberId: identifier, ref: digest }),
+  z.strictObject({
+    op: z.literal("get"), memberId: identifier, ref: digest,
+    afterVersion: z.string().min(1).max(64).optional(),
+    waitMs: z.number().int().min(0).max(20_000).optional(),
+  }),
+  z.strictObject({ op: z.literal("computers"), memberId: identifier }),
+])
+export const extensionSessionResult = z.union([
+  z.strictObject({ op: z.literal("create"), ref: digest }),
+  z.strictObject({ op: z.literal("find"), ref: digest.nullable() }),
+  z.strictObject({ op: z.literal("open"), sessionId: z.string().regex(/^ses_[a-f0-9]{32}$/), title: z.string() }),
+  z.strictObject({
+    op: z.literal("send"), ref: digest,
+    alreadyPresent: z.boolean().optional(),
+    queued: z.literal(true).optional(),
+    position: z.number().int().positive().optional(),
+    steered: z.literal(true).optional(),
+  }),
+  z.strictObject({ op: z.literal("stop"), ref: digest, stopped: z.boolean() }),
+  z.strictObject({ op: z.literal("get"), state: extensionSessionState }),
+  z.strictObject({ op: z.literal("get"), unchanged: z.literal(true), version: z.string().min(1).max(64) }),
+  z.strictObject({ op: z.literal("computers"), computers: z.array(extensionSessionComputer) }),
+])
 export const extensionInvocation = z.strictObject({
   action, input: jsonObject, request: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,95}$/),
 })
@@ -255,6 +330,12 @@ export type ExtensionRelease = z.infer<typeof extensionRelease>
 export type ExtensionPin = z.infer<typeof extensionPin>
 export type ExtensionCatalog = z.infer<typeof extensionCatalog>
 export type ExtensionSnapshot = z.infer<typeof extensionSnapshot>
+export type ExtensionSessionStatus = z.infer<typeof extensionSessionStatus>
+export type ExtensionSessionWaitingFor = z.infer<typeof extensionSessionWaitingFor>
+export type ExtensionSessionState = z.infer<typeof extensionSessionState>
+export type ExtensionSessionComputer = z.infer<typeof extensionSessionComputer>
+export type ExtensionSessionRequest = z.infer<typeof extensionSessionRequest>
+export type ExtensionSessionResult = z.infer<typeof extensionSessionResult>
 export type ExtensionInvocation = z.infer<typeof extensionInvocation>
 export type ExtensionChange = z.infer<typeof extensionChange>
 

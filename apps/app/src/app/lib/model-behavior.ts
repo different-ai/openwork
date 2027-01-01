@@ -1,3 +1,4 @@
+import { nativeGatewayPinPrefix } from "@openwork/types/extensions";
 import { persistentModelSchema, type CloudChatTurn, type PersistentModel } from "@openwork/types/den/remote-sessions";
 import type { ModelBehaviorOption, ModelOption, ModelRef, PersistentTurn, ProviderListItem } from "../types";
 import { t } from "../../i18n";
@@ -48,6 +49,13 @@ export function supportsTurn(model: Pick<ModelOption, "persistent" | "behaviors"
   return grant.variant.startsWith("ow_behavior_") && !!grant.behaviorId && choices?.length === 1 && persistentMatches(grant, choices[0]);
 }
 
+export function nativeGatewayTurn(model?: ModelOption): PersistentTurn | undefined {
+  const grant = model?.persistent;
+  if (!model || model.disabled || !grant?.pin.startsWith(nativeGatewayPinPrefix) || !isPersistentEffort(grant.variant) ||
+      !model.modelID.startsWith("gwm_") || (model.providerID !== "openwork" && !model.providerID.startsWith("ipr_"))) return;
+  return { ...grant, providerID: model.providerID, modelID: model.modelID, current: () => true };
+}
+
 export function persistentOption(
   model: ModelOption | undefined, grant: (PersistentModel & { current(): boolean }) | undefined,
 ): PersistentTurn | undefined {
@@ -85,6 +93,7 @@ const WELL_KNOWN_VARIANT_ORDER = [
   "high",
   "xhigh",
   "max",
+  "persistent",
 ] as const;
 
 function defaultBehaviorOption(): ModelBehaviorOption {
@@ -200,6 +209,7 @@ const getVariantDescription = (
   providerName?: string | null,
 ) => {
   const family = providerFamily(providerID, providerName);
+  if (key === "persistent") return "OpenCode starts each turn with a renewable budget of 24 hours. Model and tool usage may increase. Choose another effort to turn it off.";
   if (key === "none") return t("model_behavior.desc_none");
   if (key === "minimal") return t("model_behavior.desc_minimal");
   if (key === "low") return family === "google"

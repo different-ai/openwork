@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { rememberGatewayEffort } from "./gateway-effort";
 import { currentPersistentTurn, persistentUnavailable, isPersistentEffort } from "@/app/lib/model-behavior";
 import { controlSessionModel } from "../control/list-control-sessions";
 import { memoWithLatestHandlers } from "@/react-app/infra/latest-functions";
@@ -1610,6 +1611,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (pill?.kind === "personal-agent") {
         return [{ type: "personal-agent", agentId: pill.agentId, name: pill.name } satisfies ComposerDraft["parts"][number]];
       }
+      if (pill?.kind === "extension-item") {
+        return [{ type: "extension-item", extensionId: pill.extensionId, workspaceId: pill.workspaceId, name: pill.name } satisfies ComposerDraft["parts"][number]];
+      }
       const attachmentMatch = segment.match(/^\[attachment (.+)\]$/);
       if (attachmentMatch) {
         return [] as ComposerDraft["parts"];
@@ -2107,6 +2111,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (!sourceComposer.draft.trim() && !sourceComposer.attachments.length) return;
       const payload = consumeComposerAutoSendPayload(props.sessionId, sessionOwner);
       if (!payload) return;
+      if (payload.persistent) rememberGatewayEffort(props.sessionId, payload.persistent);
       void handleSend(payload.composer, false, undefined, false, payload);
       return;
     }

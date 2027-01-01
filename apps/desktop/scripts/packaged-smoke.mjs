@@ -80,8 +80,9 @@ try {
       ...(values["server-built"] ? ["--server-built"] : [])], 240_000);
     packageDesktop();
   }
-  const binary = join(output, "linux-unpacked", target.binary);
-  const resources = join(output, "linux-unpacked/resources");
+  const unpacked = join(output, process.arch === "arm64" ? "linux-arm64-unpacked" : "linux-unpacked");
+  const binary = join(unpacked, target.binary);
+  const resources = join(unpacked, "resources");
   const archive = join(resources, "app.asar");
   if (!existsSync(archive)) throw new Error(`Missing packaged archive: ${archive}`);
   accessSync(binary, constants.X_OK);

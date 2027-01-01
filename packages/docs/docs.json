@@ -108,7 +108,8 @@
               "start-here/do-work-with-it/side-chats",
               "start-here/do-work-with-it/dictate-messages",
               "start-here/do-work-with-it/keyboard-shortcuts",
-              "start-here/do-work-with-it/cross-chat-memory"
+              "start-here/do-work-with-it/cross-chat-memory",
+              "start-here/do-work-with-it/persistent"
             ]
           },
           {
@@ -576,6 +577,10 @@
     {
       "source": "/cli",
       "destination": "/cloud/cli"
+    },
+    {
+      "source": "/start-here/persistent",
+      "destination": "/start-here/do-work-with-it/persistent"
     }
   ],
   "errors": {

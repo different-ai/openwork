@@ -2,6 +2,7 @@
 import * as React from "react";
 import type { WorkbenchSessionTab } from "../chat/workbench-store";
 import type { SidebarSessionItem, WorkspaceConnectionState } from "../../../../app/types";
+import type { ChatHistoryPreview } from "../../../shell/desktop-chat-preview";
 import type { SessionNumberShortcutOs } from "../../../shell/session-number-shortcuts";
 import type { SessionWaitingKind } from "../status/session-activity-store";
 
@@ -9,6 +10,8 @@ export type SidebarContextValue = {
   projects?: boolean;
   chatGroups?: import("./chat-groups").ChatGroupControls;
   draftScope?: string | null;
+  chatHistoryPreview?: readonly ChatHistoryPreview[];
+  onRetryChatHistory?: () => void;
   parentSideChats?: boolean;
   sideChatStatusById?: Record<string, string>;
   sideChatDisclosure?: {

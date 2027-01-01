@@ -464,8 +464,8 @@ export function CloudProvidersSection({ audience, renderProviderQuota, actionErr
             {onOpenModelConnections ? <PublicPart path="settings.providers.cloud.connections" value={{ label: "My model connections", menu: false }}>
               {({ label }) => <Button variant="ghost" size="sm" onClick={onOpenModelConnections}>{label}</Button>}
             </PublicPart> : null}
-            {onOpenDen ? <PublicPart path="settings.providers.cloud.open" value={{ label: "Open in Den" }}>
-              {({ label }) => <Button variant="ghost" size="sm" onClick={onOpenDen}>{label}<ArrowUpRight className="size-3.5" aria-hidden /></Button>}
+            {onOpenDen ? <PublicPart path="settings.providers.cloud.open" value={{ label: "Manage in AI Gateway" }}>
+              {({ label }) => <Button variant="ghost" size="sm" onClick={onOpenDen}>{label}</Button>}
             </PublicPart> : null}
           </div>
         </PublicPart>

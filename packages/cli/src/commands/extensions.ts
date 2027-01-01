@@ -42,7 +42,7 @@ async function bindModelRoute(context: Context, release: ExtensionRelease) {
 
 function services(release: ExtensionSourcePin | ExtensionRelease) {
   const provides = "format" in release ? release.backend?.provides : release.provides
-  return { servicePermissions: release.servicePermissions, provides }
+  return { servicePermissions: release.servicePermissions, sessions: release.sessions, provides }
 }
 
 function computerService(release: ExtensionRelease) {
@@ -89,6 +89,7 @@ function workspaceDetails(release: ExtensionSourcePin | ExtensionRelease) {
   return [
     ...Object.entries(release.systemPermissions ?? {}).map(([source, purpose]) => `May guide Mac permission setup for ${source} (no control grant)  ${purpose}`),
     ...Object.entries(release.media ?? {}).map(([source, purpose]) => `May request ${source} with user consent  ${purpose}`),
+    ...(release.sessions ? ["Start private Cloud chats (choose a computer when enabled); reopen, follow up on, stop and watch chats created through this extension  " + release.sessions] : []),
     ...(servicePermissions?.map(key => "Uses  " + key) ?? []),
     ...(servicePermissions?.some(key => key.startsWith("channel.") && key.endsWith(".control"))
       ? ["Control allows the extension to send live input as the signed-in member."] : []),

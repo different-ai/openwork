@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isLoopbackHostname } from "./mcp-loopback.js";
 
 const MAX_CSP_QUERY_BYTES = 8 * 1024;
 
@@ -13,18 +14,18 @@ function sourceList(values: string[], fallback: string): string {
   return values.length ? values.join(" ") : fallback;
 }
 
-function safeOrigin(value: unknown): value is string {
-  if (typeof value !== "string"
-    || /\s/u.test(value)
-    || value.includes(";")
-    || value.includes("'")
-    || value.includes(String.fromCharCode(34))) return false;
+export function mcpAppCspOrigin(value: unknown, key: keyof McpAppSandboxCsp): string | null {
+  if (typeof value !== "string" || value.length > 2048 || !/^(?:https?|wss?):\/\/[^\s/\\@?#%*;,'"<>]+\/?$/iu.test(value)) return null;
   try {
     const url = new URL(value);
-    return (url.protocol === "https:" || url.protocol === "http:") && url.origin === value;
+    if (!/^(?:[a-z0-9._-]+|\[[a-f0-9:]+\])$/i.test(url.hostname)) return null;
+    const connect = key === "connectDomains";
+    if (url.protocol === "https:" || (connect && url.protocol === "wss:")) return url.origin;
+    if ((url.protocol === "http:" || (connect && url.protocol === "ws:")) && isLoopbackHostname(url.hostname)) return url.origin;
   } catch {
-    return false;
+    return null;
   }
+  return null;
 }
 
 export function parseMcpAppSandboxCsp(value: string | null): McpAppSandboxCsp {
@@ -34,7 +35,7 @@ export function parseMcpAppSandboxCsp(value: string | null): McpAppSandboxCsp {
   try {
     const parsed = JSON.parse(value) as Partial<Record<keyof McpAppSandboxCsp, unknown>>;
     const domains = (key: keyof McpAppSandboxCsp) => Array.isArray(parsed[key])
-      ? parsed[key].filter(safeOrigin).slice(0, 16)
+      ? parsed[key].filter((domain): domain is string => typeof domain === "string" && mcpAppCspOrigin(domain, key) === domain).slice(0, 16)
       : [];
     return {
       connectDomains: domains("connectDomains"),
@@ -311,7 +312,7 @@ function sandboxPageHeaders(csp: string | null): Record<string, string> {
 }
 
 const VERSION_SAMPLE_CSP = JSON.stringify({
-  connectDomains: ["https://connect.example"],
+  connectDomains: ["https://connect.example", "wss://connect.example"],
   resourceDomains: ["https://resource.example"],
   frameDomains: ["https://frame.example"],
   baseUriDomains: ["https://base.example"],

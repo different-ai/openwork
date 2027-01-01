@@ -2,7 +2,7 @@ import { z } from "zod"
 import { guestProgram } from "@openwork/types/extensions"
 import { agentRules, externalRules, resourceKey, resourceRule, resourceRules, resourcePath } from "@openwork/types/resource-access"
 export * from "@openwork/types/resource-access"
-export type { WorkspaceHooks, Workspace, Fields, Row, SharedAgent, Collection, GuestLink, GuestPageProps, GuestRecord, Path, Action } from "./workspace-api"
+export type { WorkspaceHooks, Workspace, Fields, Row, Teammate, SharedAgent, Collection, GuestLink, GuestPageProps, GuestRecord, Path, Action } from "./workspace-api"
 
 const id = z.uuidv4().toLowerCase()
 const memberId = z.string().regex(/^om_[0-7][0-9a-hjkmnp-tv-z]{25}$/)
@@ -27,11 +27,27 @@ const cursor = z.string().regex(/^[0-9a-f]{64}$/)
 const space = { workspaceId: id }
 const edit = { ...space, revision }
 const model = z.string().regex(/^gwm_[a-zA-Z0-9_-]{1,236}$/)
+const teammate = z.strictObject({ memberId, name: label, email, assigned: z.boolean() })
+const count = z.int().nonnegative().max(500)
+const accessReport = z.strictObject({
+  source: z.enum(["direct", "teams", "blocked", "none", "unassigned", "unavailable"]),
+  role: workspaceRole.optional(), teams: z.array(label).max(16),
+  total: count, read: count, update: count, remove: count,
+  ask: z.boolean(), assistant: count, assistantPeople: z.boolean(),
+})
 const modelChoice = z.strictObject({ id: model, name: label })
+const inviteApp = z.strictObject({ op: z.literal("inviteApp"), email, resources: externalRules, expiresIn: lifetime })
+const guestAccess = z.strictObject({ op: z.literal("guestAccess"), id, resources: externalRules })
+const invite = z.strictObject({ op: z.literal("invite"), email, collection })
+const invitation = z.discriminatedUnion("op", [inviteApp, guestAccess, invite])
 const read = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("list") }),
   z.strictObject({ op: z.literal("sync"), ...space, cursor: cursor.optional(), present: z.boolean() }),
   z.strictObject({ op: z.literal("models"), ...space }),
+  z.strictObject({ op: z.literal("people"), ...space }),
+  z.strictObject({ op: z.literal("teamOptions"), ...space }),
+  z.strictObject({ op: z.literal("explain"), ...edit, target: memberId, recordId: id.optional() }),
+  z.strictObject({ op: z.literal("previewGuest"), ...edit, invitation }),
 ])
 const change = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("create"), ...space, name: title }),
@@ -41,15 +57,20 @@ const change = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("grant"), ...edit, email, resources: resourceRules }),
   z.strictObject({ op: z.literal("team"), ...edit, teamId, resources: resourceRules.nullable() }),
   z.strictObject({ op: z.literal("agentAccess"), ...edit, resources: agentRules.nullable() }),
-  z.strictObject({ op: z.literal("inviteApp"), ...edit, email, resources: externalRules, expiresIn: lifetime }),
-  z.strictObject({ op: z.literal("guestAccess"), ...edit, id, resources: externalRules }),
+  inviteApp.extend({ ...edit, replace: id.optional() }),
+  guestAccess.extend(edit),
   z.strictObject({ op: z.literal("revoke"), ...edit, memberId }),
-  z.strictObject({ op: z.literal("invite"), ...edit, email, collection }),
+  invite.extend({ ...edit, replace: id.optional() }),
   z.strictObject({ op: z.literal("withdraw"), ...edit, id }),
   z.strictObject({ op: z.literal("stop"), ...space, turnId: id }),
   z.strictObject({ op: z.literal("delete"), ...edit }),
 ])
-const send = z.strictObject({ op: z.literal("send"), ...edit, model, message: safeText.trim().min(1).max(2400), collect: collection.optional() })
+export const workspaceSelection = z.array(z.strictObject({ id, revision })).min(1).max(500)
+  .refine(rows => new Set(rows.map(row => row.id)).size === rows.length)
+const send = z.strictObject({
+  op: z.literal("send"), ...edit, model, message: safeText.trim().min(1).max(2400),
+  collect: collection.optional(), records: workspaceSelection.optional(),
+})
 export const workspaceOperation = z.discriminatedUnion("op", [...read.options, ...change.options, send])
 export const workspaceRequest = z.strictObject({ memberId, operation: workspaceOperation })
 export const workspaceRead = workspaceRequest.extend({ operation: read })
@@ -58,7 +79,7 @@ export const workspaceTurn = workspaceRequest.extend({ operation: send })
 
 export function workspaceEndpoint(input: WorkspaceOperation) {
   switch (input.op) {
-    case "list": case "sync": case "models": return "/workspaces/read"
+    case "list": case "sync": case "models": case "people": case "teamOptions": case "explain": case "previewGuest": return "/workspaces/read"
     case "send": return "/workspaces/turns"
     default: return "/workspaces"
   }
@@ -69,6 +90,28 @@ export const workspaceRecord = z.strictObject({
 })
 const prompt = z.strictObject({ id, by: memberId, message: safeText.max(2400), model })
 const turn = prompt.extend({ reply: safeText.max(8192) })
+export const workspaceInputLimit = 96 * 1024
+
+export function selectedRecords(rows: z.infer<typeof workspaceRecord>[], refs: z.infer<typeof workspaceSelection>) {
+  const available = new Map(rows.map(row => [row.id, row]))
+  const selected = []
+  for (const { id, revision } of refs) {
+    const row = available.get(id)
+    if (!row || row.revision !== revision) return null
+    selected.push(row)
+  }
+  return selected
+}
+
+export function workspaceInput(input: {
+  workspace: string; members: { memberId: string; name: string }[]
+  records: z.infer<typeof workspaceRecord>[]; history: z.infer<typeof turn>[]
+  requester: string; request: string
+}) {
+  const prompt = JSON.stringify(input)
+  return { prompt, bytes: new TextEncoder().encode(prompt).byteLength }
+}
+
 const pending = prompt.extend({ expiresAt: z.iso.datetime() })
 const visibleState = z.strictObject({
   rows: z.array(workspaceRecord).max(500), turns: z.array(turn).max(40), pending: pending.nullable(),
@@ -114,6 +157,13 @@ export const workspaceGuestResponse = z.union([workspaceGuestView, workspaceGues
 export const workspaceResult = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("index"), spaces: z.array(resource).max(200) }),
   z.strictObject({ kind: z.literal("models"), models: z.array(modelChoice).max(512) }),
+  z.strictObject({ kind: z.literal("people"), people: z.array(teammate).max(500) }),
+  z.strictObject({ kind: z.literal("teamOptions"), teams: z.array(z.strictObject({ teamId, name: label })).max(500).nullable() }),
+  z.strictObject({ kind: z.literal("access"), report: accessReport }),
+  z.strictObject({ kind: z.literal("guestPreview"), preview: z.strictObject({
+    mode: z.enum(["collection", "app"]), email, sponsor: z.strictObject({ memberId, name: label }),
+    revision, expiresAt: z.iso.datetime(), replace: id.optional(), ended: z.int().nonnegative().max(16), page: guestPage,
+  }) }),
   z.strictObject({ kind: z.literal("sync"), revision, cursor, snapshot: workspaceSnapshot.optional(), online: z.array(memberId).max(100) }),
   z.strictObject({ kind: z.literal("saved"), id, revision }),
 ])
@@ -123,3 +173,6 @@ export type WorkspaceState = z.infer<typeof workspaceState>
 export type WorkspaceSnapshot = z.infer<typeof workspaceSnapshot>
 export type WorkspaceRole = z.infer<typeof workspaceRole>
 export type WorkspaceGuestView = z.infer<typeof workspaceGuestView>
+export type { RecordRef, PreparedQuestion, QuestionOptions } from "./workspace-api"
+export type { AccessReport, SharingProps, TeamOption } from "./workspace-api"
+export type { GuestPreview, GuestReviewProps } from "./workspace-api"

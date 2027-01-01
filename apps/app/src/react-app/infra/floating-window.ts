@@ -20,6 +20,12 @@ function firstPlacement(width: number, height: number): WindowPlacement {
   };
 }
 
+function screenCorner(width: number, height: number): WindowPlacement {
+  const { screen } = window;
+  const origin = (key: "availLeft" | "availTop") => Number(Reflect.get(screen, key)) || 0;
+  return { left: origin("availLeft") + screen.availWidth - width - EDGE, top: origin("availTop") + EDGE, width, height };
+}
+
 function mirrorDocument(source: Document, target: Document) {
   let copies: Node[] = [];
   let frame: number | null = null;
@@ -42,11 +48,18 @@ function mirrorDocument(source: Document, target: Document) {
       copies.push(copy);
     }
   };
+  const view = target.defaultView;
+  const fitChrome = () => {
+    const zoom = view && view.innerWidth > 0 ? view.outerWidth / view.innerWidth : 1;
+    target.documentElement.style.setProperty("--window-zoom", String(Math.round(zoom * 100) / 100 || 1));
+  };
   const copyRoot = () => {
     const from = source.documentElement;
     const to = target.documentElement;
     for (const name of to.getAttributeNames()) if (!from.hasAttribute(name)) to.removeAttribute(name);
     for (const name of from.getAttributeNames()) to.setAttribute(name, from.getAttribute(name) ?? "");
+    to.removeAttribute("data-window-fullscreen");
+    fitChrome();
   };
   copyStyles();
   copyRoot();
@@ -56,7 +69,9 @@ function mirrorDocument(source: Document, target: Document) {
   styles.observe(source.head, { childList: true, subtree: true, characterData: true });
   const root = new MutationObserver(copyRoot);
   root.observe(source.documentElement, { attributes: true });
+  view?.addEventListener("resize", fitChrome);
   return () => {
+    view?.removeEventListener("resize", fitChrome);
     styles.disconnect();
     root.disconnect();
     if (frame !== null) source.defaultView?.cancelAnimationFrame(frame);
@@ -75,7 +90,7 @@ export function openFloatingWindow({ name, title, width, height, placementKey = 
   onClosed: () => void;
 }): (() => void) | null {
   if (!canFloat()) return null;
-  const { left, top, width: w, height: h } = (remember ? placements.get(placementKey) : undefined) ?? firstPlacement(width, height);
+  const { left, top, width: w, height: h } = remember ? placements.get(placementKey) ?? firstPlacement(width, height) : screenCorner(width, height);
   const popup = window.open("about:blank", `${FLOATING_VIEW_PREFIX}${name}`, `popup,width=${w},height=${h},left=${left},top=${top}`);
   if (!popup) return null;
   let stopMirror: (() => void) | undefined;

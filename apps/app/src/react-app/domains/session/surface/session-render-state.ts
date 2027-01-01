@@ -6,6 +6,7 @@ import { applyRevertCursor, dropDuplicateTurnErrors } from "../sync/transcript-r
 import { snapshotToUIMessages } from "../sync/usechat-adapter";
 import { parseConnectSkillToken } from "./composer/connect-skill-token";
 import { parsePersonalAgentToken, personalAgentMentionText } from "./composer/personal-agent-token";
+import { extensionItemText, parseExtensionItemToken } from "./composer/extension-item-token";
 import { parseSessionReferenceToken, sessionReferenceText } from "./composer/session-reference-token";
 import { parseSlashCommandInvocation } from "./composer/slash-command";
 
@@ -205,6 +206,8 @@ function historyPrompt(message: UIMessage) {
       if (session && part.text === sessionReferenceText(session)) return [token];
       const personalAgent = parsePersonalAgentToken(token);
       if (personalAgent && part.text === personalAgentMentionText(personalAgent)) return [token];
+      const extensionItem = parseExtensionItemToken(token);
+      if (extensionItem && part.text === extensionItemText(extensionItem)) return [token];
       unsafe = true;
     }
     if (parseSlashCommandInvocation(part.text.replace(/\s+/g, " "))) unsafe = true;

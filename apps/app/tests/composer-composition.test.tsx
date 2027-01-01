@@ -555,3 +555,40 @@ test("the native composer consumes a Persistent choice once, blocks revoked send
     await ui.close();
   }
 });
+
+test("Gateway Persistent stays selected for the chat without modules and Default clears it", async () => {
+  const { cloudModelOptions } = await import("../src/react-app/domains/session/chat/cloud-model-choice");
+  const persistent = { pin: "gateway-native:1:" + "f".repeat(64), variant: "ow_persist_" + "e".repeat(24) };
+  const ui = await mount("Review the report");
+  const onPersistentSend = mock(noop);
+  const options = cloudModelOptions({ modelId: "gwm_astra", agents: ["build"],
+    models: [{ id: "gwm_astra", name: "Astra", protocol: "openai-responses", persistent }] });
+  const props = { sessionId: "ses_native", selectedModel: options[0], modelOptions: options, onPersistentSend };
+  async function choose(label: string) {
+    await ui.show(null, { ...props, modelPickerOpen: true });
+    await settle();
+    await act(async () => find('[data-testid="model-effort"]').click());
+    const button = [...document.querySelectorAll("button")].find(node => node.textContent.startsWith(label));
+    if (!button) throw new Error("Missing effort " + label);
+    await act(async () => button.click());
+    await ui.show(null, props);
+    await settle();
+  }
+  try {
+    await choose("Persistent");
+    await act(async () => find(send).click());
+    expect(find('[aria-label="Change model"]').textContent).toContain("Persistent");
+    await act(async () => find(send).click());
+    expect(onPersistentSend).toHaveBeenCalledTimes(2);
+    await ui.show(null, { ...props, sessionId: "ses_other" });
+    expect(find('[aria-label="Change model"]').textContent).not.toContain("Persistent");
+    await ui.show(null, props);
+    expect(find('[aria-label="Change model"]').textContent).toContain("Persistent");
+    await choose("Default");
+    await act(async () => find(send).click());
+    expect(ui.sent).toEqual(["Review the report"]);
+    expect(ui.errors).toEqual([]);
+  } finally {
+    await ui.close();
+  }
+});

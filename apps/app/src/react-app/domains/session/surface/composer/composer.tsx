@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { rememberGatewayEffort, useGatewayEffort } from "../gateway-effort";
 import { currentPersistentTurn, persistentUnavailable } from "@/app/lib/model-behavior";
 import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -40,6 +41,7 @@ import {
 import { LexicalPromptEditor, syncAttachmentChipStatus, type ComposerAttachmentToken, type LexicalPromptEditorHandle } from "./editor";
 import { readDrop, type FolderSource } from "./folder-attachments";
 import { isHtmlTextPaste, isOfficeTextPaste } from "./html-paste-links";
+import { listExtensionItems, type ExtensionItem } from "@/react-app/kernel/modules/extension-items";
 import { decodeComposerMentionValue, type ComposerMentionKind } from "./mention-encoding";
 import {
   connectSkillSlashCommandOptions,
@@ -97,6 +99,7 @@ import { isComposerModuleKeyTarget, useComposerModuleSlots, type ComposerModuleS
 
 import {
   computerMentionSuggestions,
+  extensionItemSuggestions,
   filterMentionItems,
   filterPersonalAgentCandidates,
   inlineMentionAtCaret,
@@ -285,6 +288,7 @@ function isPlainModuleMessage(text: string, mentions: ComposerProps["mentions"])
 type MentionDisplay = {
   personalAgent: PartProps<"composer.suggestions.mention.personalAgent">;
   computer: PartProps<"composer.suggestions.mention.computer">;
+  extensionItem: PartProps<"composer.suggestions.mention.extensionItem">;
   agent: PartProps<"composer.suggestions.mention.agent">;
   file: PartProps<"composer.suggestions.mention.file">;
   task: PartProps<"composer.suggestions.task">;
@@ -309,7 +313,11 @@ function MentionSuggestionDisplay({ items, active, children }: {
                   value={{ label: t("composer.file_kind"), showIcon: true }}>
                   {file =>
                     <PublicPart path="composer.suggestions.task" active={active && kinds.has("task")} value={{ showIcon: true, showUpdated: true }}>
-                      {task => children({ personalAgent, computer, agent, file, task })}
+                      {task =>
+                        <PublicPart path="composer.suggestions.mention.extensionItem" active={active && kinds.has("extension-item")} value={{ showIcon: true }}>
+                          {extensionItem => children({ personalAgent, computer, extensionItem, agent, file, task })}
+                        </PublicPart>
+                      }
                     </PublicPart>
                   }
                 </PublicPart>
@@ -351,6 +359,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const [plusMenuQuery, setPlusMenuQuery] = useState("");
   const [workspaceFileResults, setWorkspaceFileResults] = useState<string[]>([]);
   const [mentionItems, setMentionItems] = useState<MentionItem[]>([]);
+  const [extensionItems, setExtensionItems] = useState<readonly ExtensionItem[]>([]);
   const [activeMentionQuery, setActiveMentionQuery] = useState<string | null>(null);
   const [mentionOpen, setMentionOpen] = useState(false);
   const inlineMentionRef = useRef<MentionTrigger | null>(null);
@@ -400,7 +409,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const effortScope = JSON.stringify([scope, props.modelVariant]);
   const [effort, setEffort] = useState<{ scope: string; turn: PersistentTurn }>();
   if (effort && effort.scope !== effortScope) setEffort(undefined);
-  const persistent = effort?.scope === effortScope ? effort.turn : undefined;
+  const remembered = useGatewayEffort(props.sessionId);
+  const sticky = remembered && currentPersistentTurn(remembered, props.selectedModel) && !props.busy &&
+    !props.answeringQuestion && !props.editing && !props.registeredSession && !props.childConversation ? remembered : undefined;
+  const persistent = effort?.scope === effortScope ? effort.turn : sticky;
   const canChoosePersistent = !!props.onPersistentSend && !props.registeredSession && !props.childConversation && !props.busy && !props.stopping
     && !props.submissionPreparing && !props.answeringQuestion && !props.editing && !props.modelSelectionPending && !props.modelUnavailable;
   const speechDictation = useDesktopSpeechDictation();
@@ -826,6 +838,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (!mentionSearchActive) return;
     let cancelled = false;
     setMentionItems([]);
+    void listExtensionItems().then((items) => { if (!cancelled) setExtensionItems(items); });
     void Promise.all([
       props.listAgents().catch(() => []),
       props.searchFiles(mentionQuery).catch(() => []),
@@ -1003,7 +1016,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       if (!mentionTrigger) return [];
       return inlineMentionSuggestions(
         mentionItems, sessionReferences?.candidates() ?? [], mentionTrigger.query,
-        props.sessionId, personalAgentMentions, sessionAgents, computerRows,
+        props.sessionId, personalAgentMentions, sessionAgents, computerRows, extensionItems,
       );
     }
     if (legacyComputerMentionTrigger) return computerMentionSuggestions(computerRows, legacyComputerMentionTrigger.query);
@@ -1012,9 +1025,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       ...filterPersonalAgentCandidates(personalAgentMentions, mentionQuery, 4)
         .map((agent): MentionSuggestion => ({ id: `personal-agent:${agent.id}`, kind: "personal-agent", agent })),
       ...computerMentionSuggestions(computerRows, mentionQuery),
+      ...extensionItemSuggestions(extensionItems, mentionQuery),
       ...filterMentionItems(mentionItems, mentionQuery),
     ];
-  }, [inlineSuggestions, mentionTrigger, mentionItems, sessionReferences, props.sessionId, personalAgentMentions, sessionAgents, mentionOpen, mentionQuery, computerRows, legacyComputerMentionTrigger]);
+  }, [inlineSuggestions, mentionTrigger, mentionItems, sessionReferences, props.sessionId, personalAgentMentions, sessionAgents, mentionOpen, mentionQuery, computerRows, extensionItems, legacyComputerMentionTrigger]);
   const sessionFiltered = useMemo(() => {
     if (!sessionMenuOpen || !sessionReferences) return [];
     return filterSessionReferenceCandidates(sessionReferences.candidates(), sessionQuery, { excludeSessionId: props.sessionId });
@@ -1386,6 +1400,14 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     return true;
   };
 
+  const applyExtensionItemSelection = (item: ExtensionItem) => {
+    const draft = editorRef.current?.insertExtensionItemAtSelection(item, inlineSuggestions);
+    if (draft == null) return false;
+    props.onDraftChange(draft);
+    setMentionOpen(false);
+    return true;
+  };
+
   const applyComputerSelection = (item: ComputerMentionSuggestion) => {
     const editor = editorRef.current;
     const target = props.computerMentions;
@@ -1414,6 +1436,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       case "task": return applySessionReferenceSelection(item.candidate);
       case "personal-agent": return applyPersonalAgentSelection(item.agent);
       case "computer-target": return applyComputerSelection(item);
+      case "extension-item": return applyExtensionItemSelection(item.item);
       default: return applyMentionSelection(item);
     }
   };
@@ -1814,6 +1837,17 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
         </>
       );
     }
+    if (item.kind === "extension-item") {
+      return (
+        <>
+          {display.extensionItem.showIcon && <FileText size={14} className="mt-0.5 shrink-0 text-gray-9" />}
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-xs font-semibold">{item.item.name}</span>
+            <span className="block truncate text-xs text-gray-10">{item.item.source}</span>
+          </span>
+        </>
+      );
+    }
     const { label, showIcon } = display[item.kind];
     const Icon = item.kind === "agent" ? Zap : FileText;
     return (
@@ -1845,10 +1879,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   const computer = item.kind === "computer-target" ? item.row : undefined;
                   return (
                     <button type="button" key={task ? `${task.workspaceId}:${task.sessionId}` : item.id}
-                      title={computer ? t("composer.computer_picker_mention", { computer: computer.name }) : task?.title ?? agent?.name}
+                      title={computer ? t("composer.computer_picker_mention", { computer: computer.name }) : task?.title ?? agent?.name ?? (item.kind === "extension-item" ? item.item.name : undefined)}
                       data-composer-mention-kind={computer ? "computer" : undefined}
                       data-computer-id={computer?.id}
-                      {...optionProps(index, () => applyMentionSuggestion(item), task || agent ? "press" : "click")}>
+                      {...optionProps(index, () => applyMentionSuggestion(item), task || agent || item.kind === "extension-item" ? "press" : "click")}>
                       {mentionDetails(item, display)}
                     </button>
                   );
@@ -2181,6 +2215,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                         onOpenChange={props.onModelPickerOpenChange}
                         onChange={(model, variant) => {
                           if (!props.steering && !props.modelSelectionPending) {
+                            rememberGatewayEffort(props.sessionId);
                             setEffort(undefined);
                             props.onModelChange(model, variant);
                             if (props.modelRecoveryScope) useModelRecoveryStore.getState().clear(modelRecoveryChatKey(props.modelRecoveryScope, props.sessionId));
@@ -2192,7 +2227,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                         openWorkModelsSyncing={props.openWorkModelsSyncing}
                         fallbackOptions={catalog?.cloudCatalogState === "loading" ? undefined : props.modelOptions}
                         persistent={persistent}
-                        onPersistentChange={canChoosePersistent || persistent ? turn => setEffort(turn && { scope: effortScope, turn }) : undefined}
+                        onPersistentChange={canChoosePersistent || persistent ? turn => {
+                          rememberGatewayEffort(props.sessionId, turn);
+                          setEffort(turn && { scope: effortScope, turn });
+                        } : undefined}
                         behaviorValue={props.modelVariant}
                         behaviorLabel={props.modelVariantLabel}
                         behaviorOptions={props.modelBehaviorOptions}

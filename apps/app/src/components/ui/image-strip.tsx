@@ -21,7 +21,7 @@ export function ImageThumbnail({ image, onOpen, className }: { image: StripImage
         onOpen();
       }}
     >
-      <img src={image.url} alt="" loading="lazy" decoding="async" className="size-full object-cover" />
+      <img src={image.url} alt="" loading="lazy" decoding="sync" className="size-full object-cover" />
     </Button>
   );
 }

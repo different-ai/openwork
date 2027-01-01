@@ -1319,7 +1319,7 @@ function stringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
-function mapV2Model(value: unknown): Model | null {
+function mapV2Model(value: unknown, local = false): Model | null {
   if (!isRecord(value)) return null;
   const id = readString(value, "id");
   const providerID = readString(value, "providerID");
@@ -1348,8 +1348,13 @@ function mapV2Model(value: unknown): Model | null {
     if (isPersistentEffort(id)) scheduled++;
     counts.set(id, (counts.get(id) ?? 0) + 1);
   }
+  const nativePersistent = local && providerID === "openai" && id === "gpt-6.3-astra" &&
+    value.enabled !== false && rawCapabilities?.tools !== false && rawCapabilities?.reasoning !== false &&
+    available.filter(entry => readString(entry, "id") === "persistent").length === 1;
   const variants = Object.fromEntries(available.flatMap((variant) => {
     const id = readString(variant, "id");
+    if (id === "persistent" && (!nativePersistent || !isRecord(variant) || variant.disabled === true ||
+        readRecord(variant, "settings")?.reasoningEffort !== "disabled")) return [];
     if (id && reservedEffort(id) && (value.enabled === false || counts.get(id) !== 1)) return [];
     if (isPersistentEffort(id) && (scheduled !== 1 || rawCapabilities?.tools === false || rawCapabilities?.reasoning === false)) return [];
     return id ? [[id, readRecord(variant, "settings") ?? {}]] : [];
@@ -3218,6 +3223,15 @@ export function createClientV2(
     return matched.length === withdrawn.length ? successfulResult(result, { withdrawnInboxIds: matched }) : invalid();
   };
 
+  async function nativePersistentAvailable(model: PromptParameters["model"], signal?: AbortSignal) {
+    if (cloudEngine || externalOperations || !model) return false;
+    const catalog = await request("GET", "/api/model", undefined, signal);
+    if (!catalog.response.ok) return false;
+    const matches = responseItems(catalog.payload).map(item => mapV2Model(item, true))
+      .filter(item => item?.providerID === model.providerID && item.id === model.modelID);
+    return matches.length === 1 && !!matches[0]?.variants?.persistent;
+  }
+
   const session = {
     list: async (
       parameters: DirectoryParameters & { limit?: number; cursor?: string; archived?: boolean } = {},
@@ -3344,6 +3358,9 @@ export function createClientV2(
       parameters: SetSessionModelParameters,
       options?: RequestOptions,
     ): Promise<FieldsResult<Record<string, never>>> => {
+      if (parameters.variant === "persistent" && !await nativePersistentAvailable(parameters.model, options?.signal)) {
+        return unsupportedResult(baseUrl, "model.persistent", persistentUnavailable);
+      }
       if (reservedEffort(parameters.variant)) return unsupportedResult(baseUrl, "model.persistent", persistentUnavailable);
       const modelResult = await request(
         "POST",
@@ -3361,6 +3378,9 @@ export function createClientV2(
       parameters: PromptParameters,
       options?: RequestOptions,
     ): Promise<FieldsResult<Record<string, never>>> => {
+      if (parameters.variant === "persistent" && !await nativePersistentAvailable(parameters.model, options?.signal)) {
+        return unsupportedResult(baseUrl, "model.persistent", persistentUnavailable);
+      }
       const turn = parameters.persistent;
       if (turn || reservedEffort(parameters.variant)) {
         if (!turn || !currentPersistentTurn(turn, parameters.model) || turn.variant !== parameters.variant || parameters.delivery === "steer") {
@@ -3368,7 +3388,7 @@ export function createClientV2(
         }
         const catalog = await request("GET", "/api/model", undefined, options?.signal);
         if (!catalog.response.ok) return failedResult(catalog);
-        const routes = responseItems(catalog.payload).map(mapV2Model)
+        const routes = responseItems(catalog.payload).map(item => mapV2Model(item))
           .filter(model => model?.providerID === turn.providerID && model.id === turn.modelID);
         if (routes.length !== 1 || !routes[0] || !supportsTurn({
           persistent: persistentCapability(routes[0]), behaviors: behaviorCapabilities(routes[0]),
@@ -3721,7 +3741,7 @@ export function createClientV2(
       }
     }
     const models = responseItems(modelsResult.payload).flatMap((item) => {
-      const mapped = mapV2Model(item);
+      const mapped = mapV2Model(item, !cloudEngine && !externalOperations);
       return mapped ? [mapped] : [];
     });
     const providersByID = new Map<string, Provider>();

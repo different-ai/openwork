@@ -490,6 +490,7 @@ export type DenExternalMcpConnection = {
   grantedScopes?: string[];
   tenantId?: string | null;
   nativeProviderKey?: string | null;
+  createdByName?: string;
   createdByYou?: boolean;
   access?: DenConnectionAccess;
   requiredByCount?: number;
@@ -1025,7 +1026,7 @@ function readRuntimeConfigDenApiUrl(payload: unknown): string | null {
   return normalizeDenBaseUrl(denApiUrl);
 }
 
-async function fetchRuntimeConfigDenApiUrl(baseUrl: string): Promise<string | null> {
+async function fetchDenRuntimeConfig(baseUrl: string): Promise<unknown> {
   const url = denRuntimeConfigUrl(baseUrl);
   if (!url) return null;
 
@@ -1042,10 +1043,22 @@ async function fetchRuntimeConfigDenApiUrl(baseUrl: string): Promise<string | nu
       2_000,
     );
     if (!response.ok) return null;
-    return readRuntimeConfigDenApiUrl(await response.json());
+    return await response.json();
   } catch {
     return null;
   }
+}
+
+async function fetchRuntimeConfigDenApiUrl(baseUrl: string): Promise<string | null> {
+  return readRuntimeConfigDenApiUrl(await fetchDenRuntimeConfig(baseUrl));
+}
+
+export async function openworkWebOrigin(): Promise<string> {
+  if (!isDesktopRuntime()) return window.location.origin;
+  const config = await fetchDenRuntimeConfig(readDenSettings().baseUrl);
+  const address = isRecord(config) && typeof config.openworkWebUrl === "string" ? normalizeDenBaseUrl(config.openworkWebUrl) : null;
+  if (!address) throw new Error("Open this extension on the web to copy a link.");
+  return new URL(address).origin;
 }
 
 async function resolveDenBootstrapConfigWithRuntimeApi(
@@ -2214,7 +2227,8 @@ function parseDenExternalMcpConnection(value: unknown): DenExternalMcpConnection
     ...(Array.isArray(value.grantedScopes) ? { grantedScopes: readStringArray(value.grantedScopes) } : {}),
     ...(typeof value.tenantId === "string" || value.tenantId === null ? { tenantId: value.tenantId } : {}),
     ...(typeof value.nativeProviderKey === "string" || value.nativeProviderKey === null ? { nativeProviderKey: value.nativeProviderKey } : {}),
-    ...(value.createdByYou === true ? { createdByYou: true } : {}),
+    ...(typeof value.createdByName === "string" ? { createdByName: value.createdByName.trim() } : {}),
+    ...(typeof value.createdByYou === "boolean" ? { createdByYou: value.createdByYou } : {}),
     ...(isRecord(value.access) ? {
       access: { orgWide: value.access.orgWide === true, memberIds: readStringArray(value.access.memberIds), teamIds: readStringArray(value.access.teamIds) },
     } : {}),

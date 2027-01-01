@@ -47,6 +47,9 @@ export function validateGatewaySettings(config: Record<string, unknown>, setting
   const error = upstreamBaseUrlSettingError(settings) ?? gatewayConfigurationError(config, settings)
   if (error) throw new GatewayWriteError(400, "invalid_settings", error)
   const npm = readProviderConfigNpm(config)
+  if (settings.persistentReasoning !== undefined && (config.id !== "openai" || npm !== "@ai-sdk/openai")) {
+    throw new GatewayWriteError(400, "invalid_settings", "Persistent reasoning requires the OpenAI provider.")
+  }
   if (settings.googleScope !== undefined && npm !== "@ai-sdk/google-vertex" && npm !== "@ai-sdk/google-vertex/anthropic") {
     throw new GatewayWriteError(400, "invalid_settings", "The Google access scope only applies to Google Vertex AI providers.")
   }

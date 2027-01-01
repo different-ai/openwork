@@ -4,6 +4,8 @@ sidebarTitle: "Persistent reasoning"
 description: "Give a pilot group a one-message option for GPT-6.3 Astra through an approved OpenAI Responses route."
 ---
 
+For native Persistent effort with Codex or AI Gateway, see [Use Persistent in chat](/start-here/do-work-with-it/persistent). The steps below cover organization-managed one-message extensions.
+
 <Warning>
   **Alpha.** OpenWork extensions are off by default. OpenAI's [persistent reasoning beta](https://developers.openai.com/api/docs/guides/persistent-reasoning/) requires provider access. One turn can use more tokens and tools than a standard message. Verify the account, budget and endpoint before sending anything.
 </Warning>
@@ -129,7 +131,7 @@ Use the exact HTTPS Responses endpoint that Gateway resolves. A proxy must imple
 
 ### A direct provider on Desktop
 
-A signed-in local workspace can use a separately configured Responses provider with the bundled OpenCode 2.4.6 engine. Keep the credential in the existing host provider store. Use a distinct provider ID such as `local-openai`, npm package `@ai-sdk/openai`, `options.transport` set to `"http"` and a model explicitly named `gpt-6.3-astra`. Configure its base URL, for example `https://api.openai.com/v1`. A built-in provider with only a key, a Gateway key or an account override in custom headers cannot qualify.
+A signed-in local workspace can use a separately configured Responses provider with the bundled OpenCode 2.7.0 engine. Keep the credential in the existing host provider store. Use a distinct provider ID such as `local-openai`, npm package `@ai-sdk/openai`, `options.transport` set to `"http"` and a model explicitly named `gpt-6.3-astra`. Configure its base URL, for example `https://api.openai.com/v1`. A built-in provider with only a key, a Gateway key or an account override in custom headers cannot qualify.
 
 The provider section in the existing OpenCode configuration can look like this. The host supplies the matching credential separately.
 

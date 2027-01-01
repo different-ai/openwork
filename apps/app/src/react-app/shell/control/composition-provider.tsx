@@ -1,10 +1,11 @@
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Navigate, useLocation, useNavigate } from "react-router";
+import { Navigate, useLocation, useMatch, useNavigate } from "react-router";
 import { z } from "zod";
 import { attachParts, compose, createPartHost, diff, propose, PublicParts, withUiData, type ClientApp, type ComponentServices, type Composition, type Release } from "@openwork/ui/modules";
 import { t } from "@/i18n";
-import { readDenSettings } from "@/app/lib/den";
+import { openworkWebOrigin, readDenSettings } from "@/app/lib/den";
+import { itemLinks, itemTarget } from "../extension-item-links";
 import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
 import { glyph, SourceButton, SourceContext, SourceProblem, type SourceUI } from "@/react-app/kernel/modules/composition";
 import { loadReviewedClient } from "@/react-app/kernel/modules/activation";
@@ -26,7 +27,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/sonner";
-import { organizationModuleRoute, workspaceSessionRoute } from "../workspace-routes";
+import { legacySessionRoute, organizationModuleRoute, workspaceSessionRoute } from "../workspace-routes";
+import { remoteSessionRouteId, remoteThreadKeyFromRouteId } from "@/lib/remote-session-route";
+import { rememberCloudChat } from "@/react-app/domains/session/remote-threads/remote-helper-navigation";
+import { cloudSessionDraftScope } from "@/react-app/domains/session/sync/draft-store";
 import { useControlActions, type OpenworkControlAction } from "./control-provider";
 import { useModuleUiControlSurface } from "./use-ui-control-mailbox";
 
@@ -69,7 +73,9 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   const installedGrant = staticDigest ? undefined : registry.extensions;
   const granted = installedGrant?.current ?? registry.current;
   const scope = installedGrant?.scope ?? registryScope;
-  const organizationSession = !selectedWorkspace && !!registry.extensions && !staticDigest && scope !== "local" && location.pathname === "/session";
+  const thread = remoteThreadKeyFromRouteId(useMatch("/session/:sessionId")?.params.sessionId);
+  const organizationSession = !selectedWorkspace && !!registry.extensions && !staticDigest && scope !== "local"
+    && (location.pathname === "/session" || !!thread?.startsWith("cloud:"));
   const eligible = (!!selectedWorkspace || organizationSession) && !!scope && granted() && !nativeOnly;
   const session = useMemo(() => eligible ? crypto.randomUUID() : null, [eligible, granted, scope, selectedWorkspace]);
   const { enabled: localData, data } = useLocalUiData(scope === "local" && registry.enabled && !getVerifiedDenIdentity() && !readDenSettings().authToken
@@ -112,8 +118,10 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   const voice = useMemo(() => recordingStore(store), [store, app]);
   const recording = useSyncExternalStore(voice.subscribe, voice.read, () => false);
   const visit = useMemo(() => crypto.randomUUID(), [voice]);
-  const activePage = workspace === "" ? organizationModuleRoute(location)
-    : location.pathname.includes("/modules/") ? location.pathname : undefined;
+  const activePage = organizationModuleRoute(location, workspace) ??
+    (location.pathname.includes("/modules/") ? location.pathname : undefined);
+  const linkOwner = extensions?.release.organizationId;
+  const target = itemTarget(location.search, linkOwner);
   const offered = extensions?.services ?? (catalog.isSuccess ? catalog.data.services : undefined);
   const revision = useMemo(() => crypto.randomUUID(), [visit, recording, raw, location.key, offered, installed, registryKey, data]);
   const lastInspection = useRef({ key: "", id: "" });
@@ -223,6 +231,7 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   const access = lifetime?.access ?? reviewedAccess;
   const provider = standalone ? null : saved?.provider ?? null;
   const ui: SourceUI | null = catalogApps && saved && resolved && (standalone || services) && workspace !== null ? {
+    invalidItemLink: target === false,
     instance: visit, resolved, apps: catalogApps.apps.map(identityOf), app: displayApp, revision, locked: locked || applying, current, report: voice.report,
     review: catalog.isLoading ? undefined : () => { if (current() && !locked && !writing.current) setPending({ revision, edits: saved.edits, provider, policies: composerPolicies() }); },
     select: id => {
@@ -230,10 +239,21 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
       if (app && app.id !== saved.app.id && !draft && !writing.current) save({ app });
     },
     props(source, id) {
+      const items = activePage && linkOwner && lifetime && target !== false &&
+        resolved.pages.some(row => row.node.id === id && row.source === source && row.node.props.path === activePage)
+        ? itemLinks(activePage, linkOwner, target, () => active.current === visit && lifetime.active(source), navigate, openworkWebOrigin)
+        : undefined;
       return {
+        items,
         ...resolved.report.state, services: { [source]: resolved.report.state.services?.[source] ?? [] }, Button: SourceButton,
         ...access(source),
         ...(lifetime && { hold: () => lifetime.hold(source) }),
+        ...(lifetime && { sessions: lifetime.sessions(source, (sessionId, title) => {
+          const owner = cloudSessionDraftScope(getVerifiedDenIdentity());
+          if (!owner || !current() || !lifetime.active(source)) throw new Error("This extension is no longer available.");
+          const route = remoteSessionRouteId(rememberCloudChat(owner, sessionId, title));
+          navigate(workspace ? workspaceSessionRoute(workspace, route) : legacySessionRoute(route));
+        }) }),
         close: () => { if (current() && (!lifetime || lifetime.active(source))) navigate(backToChat); },
         reportRecording: live => {
           if (!current()) return;

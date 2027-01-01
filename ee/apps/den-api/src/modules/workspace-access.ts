@@ -5,7 +5,7 @@ import {
   ExtensionWorkspaceMemberTable as members, ExtensionWorkspaceGuestTable as guests, ExtensionWorkspaceTeamTable as teams, MemberTable,
 } from "@openwork-ee/den-db/schema"
 import { extensionAssigned, extensionManifest, type ExtensionManifest } from "@openwork/types/extensions"
-import { teamRules } from "./workspace-teams.js"
+import { teamGrants } from "./workspace-teams.js"
 import { permits, rights, roleRules, resourceRules, workspaceRole, type WorkspaceOperation } from "@openwork/types/extension-workspace"
 import { permitsStandardProcessing } from "@openwork/types/den/managed-models-policy"
 import { backendActions } from "./extension-backend.js"
@@ -76,7 +76,9 @@ export async function workspaceAccess(tx: Tx, principal: Principal, ref: Referen
     !grants || !checkMemberPermission(session, grants, key, { maxAgeMs: session.maxAgeMs }).ok)) denied()
   const externalSharing = !process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID && privileged && permitsStandardProcessing(session.session.metadata) && grants?.has("agent_permissions.manage") === true
     && await organizationFeatureEnabled(organizationId, "openworkModules", { database: tx, lock: "share" })
-  return { ...actor, extensionId: ref.id, audience: pin.audience, allowed, externalSharing,
+  const canViewTeams = async () => checkMemberPermission(session, grants ?? await resolvePermissionsForMember({ ...actor, database: tx }),
+    "teams.view", { maxAgeMs: session.maxAgeMs }).ok
+  return { ...actor, extensionId: ref.id, audience: pin.audience, allowed, externalSharing, canViewTeams, required: manifest.requiredPermissions,
     fresh: checkFreshPrivilegedSession(session, session.maxAgeMs).ok, releaseRevision: ref.revision, digest: ref.digest }
 }
 
@@ -86,21 +88,32 @@ export async function resource(tx: Tx, access: Access, workspaceId: string, writ
   const query = tx.select().from(spaces).where(scoped(spaces, scope)).limit(1)
   const [space] = await (write ? query.for("update") : query.for("share"))
   if (!space) denied()
-  const member = tx.select({ role: members.role, seenAt: members.seenAt, rules: members.rules }).from(members)
-    .where(and(scoped(members, scope), eq(members.memberId, memberId))).limit(1)
-  const [grant] = await (heartbeat && access.allowed("workspace.presence") ? member.for("update") : member.for("share"))
-  if (grant?.role === "blocked") denied()
-  const inherited = !grant || grant.role === "team"
-  const role = inherited ? "limited" : workspaceRole.parse(grant.role)
-  const rules = inherited ? await teamRules(tx, scope, memberId)
-    : roleRules(role, role === "limited" ? resourceRules.parse(grant.rules) : undefined)
+  const { role, rules, seenAt } = await memberGrant(tx, scope, memberId, heartbeat && access.allowed("workspace.presence"), false)
   if (!rules.length) denied()
   const admin = role === "admin"
   const edit = permits(rules, ["data"], "update") && access.allowed("workspace.write")
-  const chat = access.allowed("workspace.agent") && permits(rules, ["conversation"], "read")
-  const ask = chat && permits(rules, ["agent"], "use")
+  const { chat, ask } = conversationAccess(access, rules)
   const extract = ask && access.allowed("workspace.write")
-  return { ...access, scope, space, role, rules, admin, edit, ask, chat, extract, seenAt: grant?.seenAt ?? null }
+  return { ...access, scope, space, role, rules, admin, edit, ask, chat, extract, seenAt }
+}
+
+export function conversationAccess(access: Access, rules: ReturnType<typeof roleRules>) {
+  const chat = access.allowed("workspace.agent") && permits(rules, ["conversation"], "read")
+  return { chat, ask: chat && permits(rules, ["agent"], "use") }
+}
+
+export async function memberGrant(tx: Tx, scope: Scope, memberId: Access["memberId"], heartbeat: boolean, showTeams: boolean) {
+  const member = tx.select({ role: members.role, seenAt: members.seenAt, rules: members.rules }).from(members)
+    .where(and(scoped(members, scope), eq(members.memberId, memberId))).limit(1)
+  const [grant] = await (heartbeat ? member.for("update") : member.for("share"))
+  const blocked = grant?.role === "blocked"
+  const inherited = !grant || grant.role === "team"
+  const groups = inherited || showTeams ? await teamGrants(tx, scope, memberId) : { names: [], rules: [] }
+  const role = inherited || blocked ? "limited" : workspaceRole.parse(grant.role)
+  const rules = blocked ? [] : inherited ? groups.rules
+    : roleRules(role, role === "limited" ? resourceRules.parse(grant.rules) : undefined)
+  const source = blocked ? "blocked" : !inherited ? "direct" : rules.length ? "teams" : "none"
+  return { role, rules, source, teams: showTeams ? groups.names : [], seenAt: grant?.seenAt ?? null } as const
 }
 
 export function authorize(room: Resource, input: WorkspaceOperation) {
@@ -108,7 +121,7 @@ export function authorize(room: Resource, input: WorkspaceOperation) {
     case "put": case "remove":
       if (!room.allowed("workspace.write")) denied()
       break
-    case "share": case "revoke": case "grant": case "team": case "agentAccess":
+    case "people": case "teamOptions": case "explain": case "share": case "revoke": case "grant": case "team": case "agentAccess":
       if (!room.admin || !room.allowed("workspace.share")) denied()
       break
     case "invite": case "inviteApp": case "guestAccess":

@@ -58,6 +58,6 @@ From the repository root with workspace dependencies built, run the compiler, en
 (cd ee/apps/headless-runner/cloud-chats && node --conditions=development --import tsx --test persistent*.test.mjs)
 ```
 
-Set `OPENWORK_TEST_OPENCODE2` to the absolute path of the packaged OpenCode 2.4.6 executable to include the native tests. Set `WORKERD_BIN` to the local workerd executable and `NODE_PATH` to the local Cloud SDK's `node_modules` directory to include the worker tests. Check the skip counts. The native and worker tests start loopback servers and return synthetic Responses events.
+Set `OPENWORK_TEST_OPENCODE2` to the absolute path of the packaged OpenCode 2.7.0 executable to include the native tests. Set `WORKERD_BIN` to the local workerd executable and `NODE_PATH` to the local Cloud SDK's `node_modules` directory to include the worker tests. Check the skip counts. The native and worker tests start loopback servers and return synthetic Responses events.
 
 The host carries the original deadline, encrypted reasoning, timing items and tool outputs within the same turn. A host wait uses a timer. A queued follow-up is a separate message. This HTTP implementation has no WebSocket mid-turn steering, automatic deadline renewal or recovery after process death.

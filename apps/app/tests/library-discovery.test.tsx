@@ -45,8 +45,8 @@ test("the toolbar opens discovery directly, then restores the original search an
   document.body.append(host);
   root = createRoot(host);
   const actions: string[] = [];
-  const render = async (browsing: boolean, restricted = false) => act(async () => root.render(
-    <LibraryToolbar filter="connection" models onFilter={() => {}} needsSignIn={0} onlyNeedsSignIn={false} toggleSignIn={() => {}}
+  const render = async (browsing: boolean, restricted = false, filter: "model" | "connection" = "connection") => act(async () => root.render(
+    <LibraryToolbar filter={filter} models onManageModels={() => actions.push("providers")} onFilter={() => {}} needsSignIn={0} onlyNeedsSignIn={false} toggleSignIn={() => {}}
       browsing={browsing} restricted={restricted} query={browsing ? "" : "calendar"} onSearch={() => {}}
       onAdd={kind => actions.push(kind)} onBrowse={() => actions.push("browse")} onBack={() => actions.push("back")} busy={false} warning={null} />
   ));
@@ -66,6 +66,10 @@ test("the toolbar opens discovery directly, then restores the original search an
   await render(true, true);
   expect(button("Add custom connector")).toBeUndefined();
   expect(actions).toEqual(["browse", "back", "browse"]);
+  await render(false, true, "model");
+  await act(async () => button("Manage AI providers")?.click());
+  expect(actions.at(-1)).toBe("providers");
+  expect(button("Add connector")).toBeUndefined();
 });
 
 test("the add picker lists every new connector, and search distinguishes an existing one", async () => {

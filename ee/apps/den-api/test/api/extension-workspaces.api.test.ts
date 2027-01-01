@@ -63,6 +63,11 @@ test("two people share records and an agent, while a guest sees one collection u
     assert.equal(wrongRoute.status, 400)
   }
   await ok(owner, { op: "create", name: "Design review", workspaceId })
+  const directory = await ok(owner, { op: "people", workspaceId })
+  assert.ok(directory.kind === "people")
+  assert.deepEqual(new Map(directory.people.map(person => [person.memberId, person.assigned])),
+    new Map([[editor.memberId, true], [viewer.memberId, true], [excluded.memberId, false]]))
+  assert.equal((await call(editor, { op: "people", workspaceId })).status, 403)
   assert.equal((await call(editor, sync)).status, 403)
   assert.deepEqual(await ok(editor, { op: "list" }), { kind: "index", spaces: [] })
   assert.equal((await den.setFeature(foreign.orgId, "openworkModules", true)).status, 200)
@@ -115,7 +120,20 @@ test("two people share records and an agent, while a guest sees one collection u
   assert.equal((await call(owner, {
     op: "invite", workspaceId, revision: (await open(owner)).revision, email: excluded.email, collection: "notes",
   })).status, 400)
-  await amend({ op: "invite", email: guest.email, collection: "notes" })
+  const requestLink = { op: "invite", email: guest.email, collection: "notes" }
+  const reviewLink = { op: "previewGuest", workspaceId, revision: (await open(owner)).revision, invitation: requestLink }
+  assert.equal((await call(editor, reviewLink)).status, 403)
+  assert.equal((await call(owner, { ...reviewLink, invitation: { ...requestLink, email: editor.email } })).status, 400)
+  const preview = await ok(owner, reviewLink)
+  assert.ok(preview.kind === "guestPreview" && preview.preview.mode === "collection")
+  assert.equal(preview.preview.email, guest.email)
+  assert.equal(preview.preview.sponsor.memberId, owner.memberId)
+  assert.equal(preview.preview.revision, reviewLink.revision)
+  assert.equal((await open(owner)).guests.length, 0)
+  assert.equal(preview.preview.page.rows.length, 1)
+  assert.deepEqual(preview.preview.page.creatable, [])
+  assert.equal(preview.preview.page.rows[0].canUpdate || preview.preview.page.rows[0].canDelete, false)
+  await amend(requestLink)
   const link = (await open(owner)).guests[0]
   assert.ok(link)
   assert.equal((await open(editor)).guests.length, 0)
@@ -128,6 +146,8 @@ test("two people share records and an agent, while a guest sees one collection u
   const seen = await view(guest.token)
   assert.equal(seen.status, 200, summary(seen))
   assert.deepEqual(workspaceGuestView.parse(seen.body).rows, [{ id: note.id, data: update.data }])
+  assert.deepEqual(workspaceGuestView.parse(seen.body).rows, preview.preview.page.rows.map(({ id, data }) => ({ id, data })))
+  assert.equal((await call(owner, reviewLink)).status, 409)
   assert.ok(!seen.text.includes("Internal only") && !seen.text.includes(editor.memberId))
   assert.notEqual((await den.as(guest, orgId)("GET", root)).status, 200)
   const liveView = den.request(guest.token, "POST", "/v1/me/extension-shares/" + link.id + "/view?after=" + workspaceGuestView.parse(seen.body).cursor)
@@ -308,6 +328,11 @@ test("two people share records and an agent, while a guest sees one collection u
     ...install, audience: undefined, expectedRevision: 2, expectedAudienceRevision: 5,
   })).status, 200)
   const rollback = (operation: object) => admin("POST", root + "/meetings/3/" + approvedDigest + endpoint(operation), { memberId: owner.memberId, operation })
+  const ended = workspaceResult.parse((await rollback({ ...reviewLink, revision: reduced.revision })).body)
+  assert.ok(ended.kind === "guestPreview")
+  assert.equal(ended.preview.ended, 1)
+  assert.equal(ended.preview.replace, undefined)
+  assert.equal((await den.request(guest.token, "POST", "/v1/me/extension-shares/" + upgradeLink.id + "/view")).status, 403)
   assert.equal((await rollback({ op: "delete", workspaceId, revision: reduced.revision })).status, 200)
   assert.equal((await rollback(sync)).status, 403)
 })

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import type { PersistentRoute } from "@openwork/agent-rules/plugins/persistent";
-import { modelBehaviorCatalog, sha256 } from "@openwork/types/extensions";
+import { modelBehaviorCatalog, nativeGatewayEffort, sha256 } from "@openwork/types/extensions";
 import { z } from "zod";
 import constants from "../../../constants.json" with { type: "json" };
 import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
@@ -87,7 +87,7 @@ export async function desktopRoutes(host: PersistentHost, session: CloudProvider
   const den = session.baseUrl.replace(/\/+$/, "");
   const response = await fetcher(den + "/v1/org/extensions/behaviors", {
     method: "GET", cache: "no-store", redirect: "error", signal,
-    headers: { accept: "application/json", authorization: "Bearer " + session.token, "x-openwork-org-id": session.orgId },
+    headers: { "x-openwork-native-gateway": "1", accept: "application/json", authorization: "Bearer " + session.token, "x-openwork-org-id": session.orgId },
   });
   if (!response.ok || response.redirected) {
     await response.body?.cancel();
@@ -97,6 +97,13 @@ export async function desktopRoutes(host: PersistentHost, session: CloudProvider
   const { organizationId, memberId, persistent } = catalog;
   if (organizationId !== session.orgId) return [];
   const ordinary: DesktopRoute[] = [];
+  if (catalog.nativeGateways?.length) {
+    const effort = await nativeGatewayEffort(organizationId, memberId);
+    for (const { providerID, modelID } of catalog.nativeGateways) {
+      ordinary.push({ providerID, modelID, ...effort, gateway: true,
+        endpoint: origin + "/api/v1/providers/" + providerID + "/responses" });
+    }
+  }
   for (const { pin, variant, plan, gateways } of catalog.behaviors ?? []) {
     const digest = await sha256([organizationId, memberId, pin, plan.id].join(":"));
     if (variant !== "ow_behavior_" + digest.slice(0, 24)) return [];

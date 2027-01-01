@@ -133,6 +133,22 @@ test("system setup is an explicit reviewed declaration, separate from streams an
   assert.notEqual((await loadExtension(dir)).digest, digest)
 })
 
+test("review shows the assignment chat purpose without adding an agent tool", async t => {
+  const office = fileURLToPath(new URL("../../../examples/modules/swarm-office", import.meta.url))
+  const cli = harness()
+  assert.equal(await cli.run("extensions", "review", office, "--json"), 0)
+  const report = JSON.parse(cli.out.join(""))
+  assert.match(report.sessions, /first message/)
+  assert.equal(report.backend, undefined)
+  const text = harness({ interactive: true })
+  assert.equal(await text.run("extensions", "review", office), 0, text.err.join("\n"))
+  assert.ok(text.out.join("\n").includes("Start private Cloud chats (choose a computer when enabled); reopen, follow up on, stop and watch chats created through this extension  " + report.sessions))
+  const { dir, root } = fixture()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(join(dir, "openwork.json"), JSON.stringify({ ...metadata, sessions: report.sessions }))
+  await assert.rejects(loadExtension(dir))
+})
+
 test("media imports require specific reviewed purposes on a member client", async t => {
   const { dir, root } = fixture()
   t.after(() => rmSync(root, { recursive: true, force: true }))

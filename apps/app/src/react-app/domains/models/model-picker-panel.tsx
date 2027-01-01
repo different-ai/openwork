@@ -2,7 +2,7 @@ import * as React from "react";
 import { FAST_DEFAULT_VARIANT } from "@openwork/types/cloud-model-fast";
 import { Check, ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import type { ModelOption, ModelRef, PersistentTurn } from "@/app/types";
-import { FAST_PRICING_WARNING, currentPersistentTurn, getModelBehaviorControls, getModelBehaviorSelection, persistentMatches, persistentOption, persistentUnavailable } from "@/app/lib/model-behavior";
+import { FAST_PRICING_WARNING, nativeGatewayTurn, currentPersistentTurn, getModelBehaviorControls, getModelBehaviorSelection, persistentMatches, persistentOption, persistentUnavailable } from "@/app/lib/model-behavior";
 import { InstalledBehavior, InstalledBehaviors } from "@/react-app/kernel/modules/installed-behavior";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -87,13 +87,15 @@ export function ModelPickerPanel(props: ModelPickerPanelProps) {
     (effort ? backButtonRef.current : effortButtonRef.current)?.focus({ preventScroll: true });
   }, [effort]);
   const selected = options.find((option) => option.providerID === current.providerID && option.modelID === current.modelID && !option.disabled);
-  const approval = React.useContext(InstalledBehavior);
+  const installed = React.useContext(InstalledBehavior);
+  const behaviorOptions = selected?.behaviorOptions ?? props.fallbackBehaviorOptions ?? [];
+  const native = nativeGatewayTurn(selected);
+  const approval = native ?? (behaviorOptions.some(option => option.value === "persistent") ? undefined : installed);
   const approvals = React.useContext(InstalledBehaviors);
   const available = props.onPersistentChange && props.catalogState.state === "ready" && !props.retainedSelection
     ? [approval, ...approvals].flatMap(grant => persistentOption(selected, grant) ?? []) : [];
   const chosen = props.persistent && currentPersistentTurn(props.persistent, selected)
     ? available.find(turn => persistentMatches(turn, props.persistent)) : undefined;
-  const behaviorOptions = selected?.behaviorOptions ?? props.fallbackBehaviorOptions ?? [];
   const selectedBehavior = getModelBehaviorSelection([...behaviorOptions], behaviorValue);
   const controls = getModelBehaviorControls(selectedBehavior.options, props.persistent ? null : selectedBehavior.value);
   const standardEffort = behaviorValue !== null || behaviorOptions.some((option) => option.value !== null);
@@ -112,7 +114,7 @@ export function ModelPickerPanel(props: ModelPickerPanelProps) {
           <span className="min-w-0"><span className="block truncate text-sm font-medium">Effort</span><span className="block truncate text-xs text-muted-foreground">{selected.title}</span></span>
         </button>}
       </PublicPart>
-      <p role="status" className="px-2 py-2 text-xs text-muted-foreground">{props.persistent ? (chosen ? (chosen.label ?? "Persistent") + " applies to this message only." : persistentUnavailable)
+      <p role="status" className="px-2 py-2 text-xs text-muted-foreground">{props.persistent ? (chosen ? chosen.variant === native?.variant ? "Persistent stays on in this chat until you choose another effort." : (chosen.label ?? "Persistent") + " applies to this message only." : persistentUnavailable)
         : getModelBehaviorSelection(selectedBehavior.options, controls.fast ? controls.toggleValue ?? null : behaviorValue).description}</p>
       {controls.options.map((option) => <PublicPart key={option.value ?? "default"} path="models.picker.effort.option"
         value={{ selected: !props.persistent && option.value === behaviorValue, defaultOption: option.value === null || option.value === FAST_DEFAULT_VARIANT }}>
@@ -121,7 +123,10 @@ export function ModelPickerPanel(props: ModelPickerPanelProps) {
           onBehaviorChange?.(option.value);
           setEffort(false);
         }}>
-          {option.label}{!props.persistent && option.value === behaviorValue ? <Check className="size-4" /> : null}
+          {option.value === "persistent" ? <span className="min-w-0 text-left">
+            {option.label}
+            <span className="block text-xs font-normal text-muted-foreground">24-hour budget · May use more tokens</span>
+          </span> : option.label}{!props.persistent && option.value === behaviorValue ? <Check className="size-4" /> : null}
         </Button>
       </PublicPart>)}
       {available.map(turn => <PublicPart key={turn.variant} path="models.picker.effort.option" value={{ selected: turn === chosen, defaultOption: false }}>
@@ -134,6 +139,7 @@ export function ModelPickerPanel(props: ModelPickerPanelProps) {
           <span className="min-w-0 whitespace-normal break-words">{turn.label ?? "Persistent"}
             <span className="block text-xs font-normal text-muted-foreground">
               {turn.behaviorId ? [turn.pin.split(":")[0], turn.description].filter(Boolean).join(" · ")
+                : turn.variant === native?.variant ? "Up to 24 hours per message in this chat. May increase costs."
                 : "Up to 24 hours for this message. Model and tool usage may cost more than a standard turn."}
             </span>
           </span>

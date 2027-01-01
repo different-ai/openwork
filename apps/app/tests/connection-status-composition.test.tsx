@@ -502,7 +502,7 @@ test("standard organization rows retain managed status, blocked key actions and 
   expect(seen).toContainEqual({ verified: false, providerCount: 2, credentialCount: 0 });
   assertPrivate(report);
   await apply({});
-  expect(button("Open in Den")).toBeDefined();
+  expect(button("Manage in AI Gateway")).toBeDefined();
 });
 
 test("the empty provider state offers Add only when the host supplies that role", async () => {

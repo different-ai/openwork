@@ -5,7 +5,10 @@ import { db } from "../db.js"
 import { type Principal, type Reference } from "./extension-registry.js"
 import { authorize, denied, resource, workspaceAccess, type Resource, type Tx } from "./workspace-access.js"
 import { choices, send } from "./workspace-agent.js"
-import { change, create, index, presenceMs, sync } from "./workspace-store.js"
+import { previewGuest } from "./workspace-invites.js"
+import { explainAccess } from "./workspace-explain.js"
+import { teamOptions } from "./workspace-teams.js"
+import { change, create, directory, index, presenceMs, sync } from "./workspace-store.js"
 
 export async function workspaceRequestFor(
   principal: Principal, ref: Reference, memberId: string, input: WorkspaceOperation, signal: AbortSignal,
@@ -48,6 +51,17 @@ export async function workspaceRequestFor(
     } finally {
       waiter.dispose()
     }
+  }
+  if (input.op === "previewGuest") {
+    return lock(false, async (tx, room) => workspaceResult.parse(await previewGuest(tx, room, input)))
+  }
+  if (input.op === "people" || input.op === "teamOptions" || input.op === "explain") {
+    return lock(false, async (tx, room) => {
+      authorize(room, input)
+      if (input.op === "explain") return workspaceResult.parse(await explainAccess(tx, room, input))
+      if (input.op === "teamOptions") return workspaceResult.parse({ kind: "teamOptions", teams: await teamOptions(tx, room) })
+      return workspaceResult.parse(await directory(tx, room))
+    })
   }
   if (input.op === "models") {
     const info = () => lock(false, async (_, room) => { authorize(room, input); return room })

@@ -9,8 +9,10 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { t } from "@/i18n";
 import { resolveExtensionIconUrl } from "@/react-app/design-system/extension-icon-src";
 import { IconImage } from "@/react-app/design-system/icon-image";
+import { CloudSignInEmptyState } from "@/react-app/design-system/cloud-sign-in-empty-state";
 import { CUSTOM_CONNECTOR } from "@/react-app/kernel/connector-setup";
 import { SettingsListSearchInput } from "../settings-list";
+import { ConnectorTabs } from "./connector-picker";
 
 type Choice = { id: string; name: string; entry?: McpDirectoryInfo };
 
@@ -26,41 +28,16 @@ function ConnectorMark({ entry }: { entry?: McpDirectoryInfo }) {
   );
 }
 
-function Destination({ place, title, detail, busy, onChoose }: {
-  place: "account" | "computer";
-  title: string;
-  detail: string;
-  busy: boolean;
-  onChoose: () => void;
-}) {
-  return (
-    <PublicPart path="library.connector.destination" value={{ place, Icon: place === "account" ? MonitorSmartphone : Monitor, disabled: busy }}>
-      {({ Icon, disabled }) => (
-        <button type="button" disabled={disabled} onClick={onChoose}
-          className="flex w-full items-center gap-3.5 rounded-xl border border-border px-4 py-3.5 text-left transition-colors duration-150 hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60">
-          <Icon aria-hidden="true" className="size-5 shrink-0" strokeWidth={1.5} />
-          <span className="min-w-0 flex-1">
-            <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
-              {title}
-              {place === "account" ? <span className="rounded-md bg-blue-3 px-1.5 py-0.5 text-xs font-medium text-blue-11">{t("extensions.connector_recommended")}</span> : null}
-            </span>
-            <span className="mt-0.5 block text-pretty text-xs text-muted-foreground">{detail}</span>
-          </span>
-          <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
-        </button>
-      )}
-    </PublicPart>
-  );
-}
-
 export function AddConnector(props: {
   connectors: readonly McpDirectoryInfo[];
   onClose: () => void;
-  onEverywhere: (connector: string) => void;
+  onEverywhere: (connector?: string) => void;
+  onCloud?: () => void;
   onThisComputer: (entry: McpDirectoryInfo) => Promise<string | null>;
   onCustom: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const [cloud, setCloud] = useState(false);
   const [choice, setChoice] = useState<Choice | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -103,16 +80,41 @@ export function AddConnector(props: {
             </PublicPart>
           </div>
         </DialogHeader>
-        {choice ? (
-          <div className="flex flex-col gap-2.5">
-            <p className="mb-1 text-sm text-muted-foreground">
-              {choice.entry ? t("extensions.connector_where", { name: choice.name }) : t("extensions.connector_where_custom")}
-            </p>
-            <Destination place="account" busy={busy} title={t("extensions.connector_everywhere")}
-              detail={choice.entry ? t("extensions.connector_everywhere_detail", { name: choice.name }) : t("extensions.connector_everywhere_custom")}
-              onChoose={() => props.onEverywhere(choice.id)} />
-            <Destination place="computer" busy={busy} title={t("extensions.connector_this_computer")}
-              detail={t("extensions.connector_this_computer_detail")} onChoose={() => void addHere()} />
+        <ConnectorTabs cloud={cloud} busy={busy} onChange={next => {
+          if (next && props.onCloud) return props.onCloud();
+          setCloud(next);
+          setError(null);
+        }} />
+        {cloud ? (
+          <div className="min-h-0 overflow-y-auto">
+            <PublicPart path="library.connector.destination" value={{ place: "account", Icon: MonitorSmartphone, disabled: busy }}>
+              {({ Icon, disabled }) => (
+                <CloudSignInEmptyState
+                  compact
+                  icon={choice?.entry ? <ConnectorMark entry={choice.entry} /> : <Icon aria-hidden="true" />}
+                  title={choice?.entry ? t("extensions.connector_cloud_named", { name: choice.name }) : t("extensions.connector_cloud_custom")}
+                  description={t("extensions.connector_cloud_sign_in")}
+                  disabled={disabled}
+                  onSignIn={() => props.onEverywhere(choice?.id)}
+                />
+              )}
+            </PublicPart>
+          </div>
+        ) : choice ? (
+          <div className="min-h-0 overflow-y-auto">
+            <PublicPart path="library.connector.destination" value={{ place: "computer", Icon: Monitor, disabled: busy }}>
+              {({ Icon, disabled }) => (
+                <div className="flex flex-col items-center gap-3 py-3 text-center">
+                  <ConnectorMark entry={choice.entry} />
+                  <p className="font-medium">{choice.name}</p>
+                  <p className="text-sm text-muted-foreground">{choice.entry?.description}</p>
+                  <Button type="button" disabled={disabled} onClick={() => void addHere()}>
+                    <Icon aria-hidden="true" strokeWidth={1.5} />{t("extensions.connector_add_here")}
+                  </Button>
+                  <p className="text-xs text-muted-foreground">{t("extensions.connector_this_computer_detail")}</p>
+                </div>
+              )}
+            </PublicPart>
             {busy ? (
               <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
                 <Loader2 aria-hidden="true" className="size-4 animate-spin motion-reduce:animate-none" />
@@ -132,7 +134,7 @@ export function AddConnector(props: {
             <div className="-mx-2 min-h-0 overflow-y-auto">
               {[...matches, custom].map((item) => (
                 <PublicPart key={item.id} path="library.connector.choice" value={{ custom: !item.entry }}>
-                  <button type="button" data-connector={item.id} onClick={() => pick(item)}
+                  <button type="button" data-connector={item.id} onClick={() => item.entry ? pick(item) : props.onCustom()}
                     className="flex h-11 w-full items-center gap-3 rounded-lg px-2 text-left transition-colors duration-150 hover:bg-muted/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
                     <ConnectorMark entry={item.entry} />
                     <span className="shrink-0 text-sm font-medium">{item.name}</span>

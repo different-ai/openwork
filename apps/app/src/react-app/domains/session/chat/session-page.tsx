@@ -59,6 +59,7 @@ import { WorkbenchPanelGroup, PRIMARY_PANEL_ID, sideChatPanelId } from "./workbe
 import ProviderAuthModal, { type ProviderAuthModalProps } from "../../connections/provider-auth/provider-auth-modal";
 import { RenameSessionModal } from "../modals/rename-session-modal";
 import { AppSidebar } from "../sidebar/app-sidebar";
+import type { ChatHistoryPreview } from "../../../shell/desktop-chat-preview";
 import type { ChatHistoryStatus } from "../sidebar/session-feed";
 import { projectArchive, projectForChat, projectGroup, projectHistory, projectLabel, type ChatProjects } from "../sidebar/chat-projects";
 import { WorkbenchPaneHeader } from "./workbench-pane-header";
@@ -193,6 +194,7 @@ export type SessionPageSidebarProps = {
   workspaceConnectionStateById: Record<string, WorkspaceConnectionState>;
   newTaskDisabled: boolean;
   chatHistoryStatus?: ChatHistoryStatus;
+  chatHistoryPreview?: readonly ChatHistoryPreview[];
   onRetryChatHistory?: () => void;
   sidebarHydratedFromCache: boolean;
   startupPhase: BootPhase;
@@ -2088,6 +2090,7 @@ export function SessionPage(pageProps: SessionPageProps) {
           onCloseSidePane={parentSideChatsEnabled ? closeSplitPane : undefined}
           workspaceSessionGroups={sidebarSessionGroups}
           chatHistoryStatus={props.sidebar.chatHistoryStatus}
+          chatHistoryPreview={props.sidebar.chatHistoryPreview}
           onRetryChatHistory={props.sidebar.onRetryChatHistory}
           selectedWorkspaceId={props.sidebar.selectedWorkspaceId}
           developerMode={props.sidebar.developerMode}

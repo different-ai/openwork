@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { and, asc, count, desc, eq, gt, isNotNull, isNull, lt, ne, or } from "@openwork-ee/den-db/drizzle"
+import { and, asc, count, desc, eq, gt, isNotNull, isNull, ne, or } from "@openwork-ee/den-db/drizzle"
 import {
   AuthUserTable, ExtensionInstallationsTable as installs, ExtensionWorkspaceTable as spaces,
   ExtensionWorkspaceMemberTable as members, ExtensionWorkspaceGuestTable as guests, ExtensionWorkspaceTeamTable as teams, MemberTable, TeamMemberTable, TeamTable,
@@ -9,9 +9,10 @@ import { extensionAssigned } from "@openwork/types/extensions"
 import {
   appGrant, permits, resourceRules, workspaceRole, workspaceState, type WorkspaceOperation, type WorkspaceResult, type WorkspaceState,
 } from "@openwork/types/extension-workspace"
+import { maxGuests, saveInvitation } from "./workspace-invites.js"
 import { env } from "../env.js"
 import { changeRecord, forgetUnusedSources, projection } from "./workspace-records.js"
-import { activeTeams, setTeam, teamRules, teamSpaces } from "./workspace-teams.js"
+import { activeTeams, setTeam, teamGrants, teamSpaces } from "./workspace-teams.js"
 import { organizationFeatureEnabled } from "../features.js"
 import { InstallationError } from "./extension-registry.js"
 import { capacity, conflict, denied, scoped, type Access, type Resource, type Tx } from "./workspace-access.js"
@@ -19,7 +20,7 @@ import { capacity, conflict, denied, scoped, type Access, type Resource, type Tx
 const maxWorkspaces = 200
 const maxMembers = 100
 const directMember = () => and(ne(members.role, "blocked"), ne(members.role, "team"))
-const maxGuests = 16
+const maxPeople = 500
 export const presenceMs = 30_000
 
 export async function index(tx: Tx, access: Access): Promise<WorkspaceResult> {
@@ -73,6 +74,15 @@ export async function people(tx: Tx, room: Resource) {
   const all = [...rows, ...indirect.map(row => ({ ...row, role: "limited", rules: null }))]
   return all.filter(row => extensionAssigned(room.audience, row.memberId)).slice(0, maxMembers)
     .map(row => ({ ...row, role: workspaceRole.parse(row.role) }))
+}
+
+export async function directory(tx: Tx, room: Resource): Promise<WorkspaceResult> {
+  const rows = await tx.select({ memberId: MemberTable.id, name: AuthUserTable.name, email: AuthUserTable.email })
+    .from(MemberTable).innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
+    .where(and(eq(MemberTable.organizationId, room.organizationId), ne(MemberTable.id, normalizeDenTypeId("member", room.memberId)),
+      isNotNull(MemberTable.joinedAt), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false)))
+    .orderBy(asc(AuthUserTable.name), asc(MemberTable.id)).limit(maxPeople)
+  return { kind: "people", people: rows.map(row => ({ ...row, assigned: extensionAssigned(room.audience, row.memberId) })) }
 }
 
 export async function sync(tx: Tx, room: Resource, input: Extract<WorkspaceOperation, { op: "sync" }>): Promise<WorkspaceResult> {
@@ -131,28 +141,6 @@ async function share(tx: Tx, room: Resource, input: Extract<WorkspaceOperation, 
     .onDuplicateKeyUpdate({ set: { ...values, seenAt: null } })
 }
 
-async function invite(tx: Tx, room: Resource, input: Extract<WorkspaceOperation, { op: "invite" | "inviteApp" }>) {
-  const [internal] = await tx.select({ id: MemberTable.id }).from(MemberTable)
-    .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
-    .where(and(eq(MemberTable.organizationId, room.organizationId), eq(AuthUserTable.email, input.email)))
-    .limit(1).for("share")
-  if (internal) throw new InstallationError(400, "external_email_required")
-  const now = new Date()
-  await tx.delete(guests).where(and(scoped(guests, room.scope),
-    or(lt(guests.expiresAt, now), lt(guests.releaseRevision, room.releaseRevision))))
-  const existing = await tx.select().from(guests).where(scoped(guests, room.scope)).limit(maxGuests)
-  const collection = input.op === "inviteApp" ? "@app" : input.collection
-  if (existing.some(item => item.collection === collection && item.email === input.email)) conflict()
-  if (existing.length >= maxGuests) capacity()
-  await tx.insert(guests).values({
-    ...room.scope, id: crypto.randomUUID(), email: input.email, collection,
-    application: input.op === "inviteApp"
-      ? appGrant.parse({ resources: input.resources, digest: room.digest, actor: crypto.randomUUID() }) : null,
-    releaseRevision: room.releaseRevision,
-    expiresAt: new Date(now.getTime() + (input.op === "inviteApp" ? Number.parseInt(input.expiresIn, 10) : 7) * 86_400_000),
-  })
-}
-
 export async function save(tx: Tx, room: Pick<Resource, "space" | "scope">, state: WorkspaceState): Promise<WorkspaceResult> {
   forgetUnusedSources(state)
   const revision = room.space.revision + 1
@@ -166,7 +154,7 @@ export async function change(tx: Tx, room: Resource, input: WorkspaceOperation):
   switch (input.op) {
     case "put": case "remove":
       changeRecord(state, room.rules, room.memberId, room.space.revision, input)
-      break
+      return save(tx, room, state)
     case "share": case "grant":
       await share(tx, room, input)
       break
@@ -179,7 +167,7 @@ export async function change(tx: Tx, room: Resource, input: WorkspaceOperation):
     case "revoke": {
       if (input.memberId === room.memberId) denied()
       const memberId = normalizeDenTypeId("member", input.memberId)
-      if ((await teamRules(tx, room.scope, memberId)).length) {
+      if ((await teamGrants(tx, room.scope, memberId)).rules.length) {
         await tx.insert(members).values({ ...room.scope, memberId, role: "blocked" })
           .onDuplicateKeyUpdate({ set: { role: "blocked", rules: null, seenAt: null } })
       } else {
@@ -187,22 +175,9 @@ export async function change(tx: Tx, room: Resource, input: WorkspaceOperation):
       }
       break
     }
-    case "invite": case "inviteApp":
-      if (input.op === "invite" && !state.rows.some(row => !row.parent && row.collection === input.collection)) {
-        throw new InstallationError(400, "empty_collection")
-      }
-      await invite(tx, room, input)
+    case "invite": case "inviteApp": case "guestAccess":
+      await saveInvitation(tx, room, input)
       break
-    case "guestAccess": {
-      const key = and(scoped(guests, room.scope), eq(guests.id, input.id), gt(guests.expiresAt, new Date()),
-        eq(guests.releaseRevision, room.releaseRevision), eq(guests.collection, "@app"))
-      const [link] = await tx.select({ grant: guests.application }).from(guests).where(key).limit(1).for("update")
-      if (!link?.grant) denied()
-      const grant = appGrant.parse(link.grant)
-      if (grant.digest !== room.digest) denied()
-      await tx.update(guests).set({ application: { ...grant, resources: input.resources } }).where(key)
-      break
-    }
     case "withdraw":
       await tx.delete(guests).where(and(scoped(guests, room.scope), eq(guests.id, input.id)))
       break

@@ -1,8 +1,10 @@
 import { useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ExtensionManifest } from "@openwork/types/extensions";
+import { registerItemSource } from "./extension-items";
 import {
   pathOf, permits, roleRules, samePath, resourceRules, type Path, type Action,
+  selectedRecords, workspaceInput, workspaceInputLimit, workspaceSelection,
   workspaceEndpoint, workspaceRequest, workspaceResult, type Workspace, type WorkspaceHooks, type WorkspaceOperation, type WorkspaceResult,
   type WorkspaceSnapshot, type Fields, type Row,
 } from "@openwork/types/extension-workspace";
@@ -13,6 +15,7 @@ type Connection = {
   permissions: Permissions;
   send: (body: string, signal: AbortSignal, path: ReturnType<typeof workspaceEndpoint>) => Promise<Response>;
   current: () => boolean;
+  source?: { id: string; name: string; signal: AbortSignal };
 };
 type Read = { cursor?: string; snapshot?: WorkspaceSnapshot; online: string[]; spaces: Workspace["spaces"] };
 type Scope = {
@@ -24,14 +27,15 @@ type Scope = {
 const messages = new Map([
   ["workspace_changed", "Someone changed this workspace. Check the latest version before trying again."],
   ["member_unavailable", "Use the email of another member assigned to this extension."],
-  ["external_email_required", "Guest links need an external email. Use Share with member for a teammate."],
+  ["external_email_required", "Guest links need an external email. Share with a teammate through member access."],
   ["workspace_full", "This workspace has reached its storage or sharing limit."],
   ["reauth_required", "Sign in again before creating an external link."],
   ["empty_collection", "Save a record before sharing this collection."],
   ["agent_busy", "Wait for the current turn to finish."],
   ["agent_unavailable", "The agent couldn’t finish. Check the conversation before trying again."],
   ["model_unavailable", "Choose a model your account can use."],
-  ["context_too_large", "There’s too much data for one turn. Start a smaller workspace."],
+  ["context_too_large", "There’s too much data for one question. Try asking about fewer records."],
+  ["question_source_unavailable", "A selected record changed or isn’t available to the assistant. Check the selection and try again."],
 ]);
 
 class AccessEnded extends Error {
@@ -70,6 +74,8 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
     throw new Error("Couldn’t confirm the result. Check for changes before trying again.");
   }
 
+  if (connection.source) registerItemSource({ id: connection.source.id, name: connection.source.name, current, request }, connection.source.signal);
+
   function useWorkspace(id?: string | null): Workspace {
     const client = useQueryClient();
     const key = ["extension-workspace", session, id ?? null];
@@ -93,10 +99,16 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
       },
     });
     const ready = current() && query.isSuccess && !query.isPaused && !query.isStale;
-    function checkAccess() {
+    function liveRead() {
       const live = client.getQueryState<Read>(key);
       if (!ready || !current() || !live?.data || live.status !== "success" || live.fetchStatus === "paused" ||
-        Date.now() - live.dataUpdatedAt > 8000) throw new AccessEnded();
+        Date.now() - live.dataUpdatedAt > 8000) return;
+      return live.data;
+    }
+    function checkAccess() {
+      const live = liveRead();
+      if (!live) throw new AccessEnded();
+      return live.snapshot;
     }
     const state = ready ? query.data ?? empty : empty;
     const snapshot = state.snapshot;
@@ -132,11 +144,43 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
       canInvite: admin && snapshot?.externalSharing === true,
       canInviteToApp: admin && snapshot?.externalSharing === true && permissions.includes("workspace.app"),
       canAsk: can(["agent"], "use") && can(["conversation"], "read"),
+      reference(record) {
+        const live = checkAccess();
+        if (!live || live.id !== snapshot?.id) throw new AccessEnded();
+        if (record && !live.rows.some(row => row.id === record.id && row.revision === record.revision)) {
+          throw new Error("Check the latest record before copying its link.");
+        }
+        return { workspaceId: live.id, ...(record && { recordId: record.id }) };
+      },
+      recordPath(recordId) {
+        const row = liveRead()?.snapshot?.rows.find(item => item.id === recordId);
+        return row ? pathOf(row) : null;
+      },
       refresh,
       async create(name) {
         const workspaceId = crypto.randomUUID();
         await save({ op: "create", workspaceId, name });
         return workspaceId;
+      },
+      async people() {
+        checkAccess();
+        const result = await request({ op: "people", workspaceId: room(workspace).workspaceId }, AbortSignal.timeout(15_000));
+        if (result.kind !== "people") throw new AccessEnded();
+        return result.people;
+      },
+      async teamOptions() {
+        checkAccess();
+        const result = await request({ op: "teamOptions", workspaceId: room(workspace).workspaceId }, AbortSignal.timeout(15_000));
+        if (result.kind !== "teamOptions" || !checkAccess()) throw new AccessEnded();
+        return result.teams;
+      },
+      async explain(target, recordId) {
+        checkAccess();
+        const scope = room(workspace);
+        const result = await request({ op: "explain", ...scope, target, recordId }, AbortSignal.timeout(15_000));
+        if (result.kind !== "access") throw new AccessEnded();
+        if (scope.revision !== checkAccess()?.revision) throw new Error("Access changed. Check again.");
+        return result.report;
       },
       share: (email, access) => typeof access === "string" ? save({ op: "share", ...room(workspace), email, role: access })
         : save({ op: "grant", ...room(workspace), email, resources: resourceRules.parse(access.resources) }),
@@ -144,6 +188,29 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
       revokeTeam: teamId => save({ op: "team", ...room(workspace), teamId, resources: null }),
       setAgentAccess: access => save({ op: "agentAccess", ...room(workspace), resources: access ? resourceRules.parse(access.resources) : null }),
       revoke: memberId => save({ op: "revoke", ...room(workspace), memberId }),
+      async previewGuest(email, access, linkId) {
+        checkAccess();
+        if (linkId && typeof access === "string") throw new Error("Only app invitations can be edited.");
+        const scope = room(workspace);
+        const invitation = typeof access === "string"
+          ? { op: "invite", email, collection: access } as const
+          : linkId ? { op: "guestAccess", id: linkId, resources: resourceRules.parse(access.resources) } as const
+          : { op: "inviteApp", email, resources: resourceRules.parse(access.resources), expiresIn: access.expiresIn ?? "7d" } as const;
+        const result = await request({ op: "previewGuest", ...scope, invitation }, AbortSignal.timeout(15_000));
+        if (result.kind !== "guestPreview") throw new AccessEnded();
+        const { preview } = result;
+        if (preview.sponsor.memberId !== memberId || preview.email !== email.trim().toLowerCase() ||
+          preview.mode !== (invitation.op === "invite" ? "collection" : "app") ||
+          scope.revision !== preview.revision || scope.revision !== checkAccess()?.revision) {
+          throw new Error("Check the latest guest preview.");
+        }
+        const mutation = invitation.op === "guestAccess" ? { ...scope, ...invitation }
+          : { ...scope, ...invitation, replace: preview.replace };
+        return { ...preview, confirm: async () => {
+          if (scope.revision !== checkAccess()?.revision) throw new Error("Check the latest guest preview.");
+          await save(mutation);
+        } };
+      },
       invite: (email, access) => typeof access === "string" ? save({ op: "invite", ...room(workspace), email, collection: access })
         : save({ op: "inviteApp", ...room(workspace), email, expiresIn: access.expiresIn ?? "7d", resources: resourceRules.parse(access.resources) }),
       changeGuest: (id, access) => save({ op: "guestAccess", ...room(workspace), id, resources: resourceRules.parse(access.resources) }),
@@ -194,6 +261,20 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
       const { state: { snapshot }, save, models } = resolve(space);
       return {
         turns: snapshot?.turns ?? [], pending: snapshot?.pending ?? null, models,
+        prepare(message, { records }) {
+          if (!space.canAsk || !snapshot) return null;
+          const refs = workspaceSelection.safeParse(records.map(({ id, revision }) => ({ id, revision })));
+          if (!refs.success) return null;
+          const rows = selectedRecords(snapshot.rows, refs.data);
+          if (!rows) return null;
+          const { bytes } = workspaceInput({
+            workspace: snapshot.name, members: [], records: rows, history: [], requester: memberId, request: message.trim(),
+          });
+          return {
+            bytes, limit: workspaceInputLimit,
+            send: ({ model, collect }) => save({ op: "send", ...room(space), message, model, collect, records: refs.data }),
+          };
+        },
         send: (message, { model, collect }) => save({ op: "send", ...room(space), message, model, collect }),
         async stop() {
           if (!snapshot?.pending) throw new Error("There’s no active turn.");

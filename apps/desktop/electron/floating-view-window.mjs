@@ -120,6 +120,28 @@ function lockDownLocalPopoutWebContents(webContents, allowArtifactSandbox = fals
   webContents.on("will-redirect", (event) => event.preventDefault());
 }
 
+const ZOOM_STEP = 0.1;
+const ZOOM_MIN = 0.5;
+const ZOOM_MAX = 3;
+
+/** The zoom an artifact window should use after this key press, or null when the key is not a zoom shortcut. */
+export function artifactZoomAfterKey(input, zoom, platform = process.platform) {
+  if (input.type !== "keyDown" || input.alt || !(platform === "darwin" ? input.meta : input.control)) return null;
+  if (input.key === "0") return 1;
+  const step = input.key === "=" || input.key === "+" ? ZOOM_STEP : input.key === "-" || input.key === "_" ? -ZOOM_STEP : 0;
+  return step ? Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom + step)) * 100) / 100 : null;
+}
+
+function allowArtifactZoom(webContents) {
+  webContents.on("before-input-event", (event, input) => {
+    const next = artifactZoomAfterKey(input, webContents.getZoomFactor());
+    if (next === null) return;
+    event.preventDefault();
+    webContents.setZoomFactor(next);
+  });
+  void webContents.setVisualZoomLevelLimits(1, ZOOM_MAX);
+}
+
 /**
  * Shows a new window above other apps and on every Space, without taking focus:
  * reopening one with its conversation must not steal the keyboard.
@@ -129,6 +151,7 @@ export function attachFloatingViewWindow(child, kind = "browser") {
   // Without skipTransformProcessType, Electron hides the app's Dock icon to float over full screen.
   child.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   lockDownLocalPopoutWebContents(child.webContents, kind === "artifact");
+  if (kind === "artifact") allowArtifactZoom(child.webContents);
   child.showInactive();
 }
 

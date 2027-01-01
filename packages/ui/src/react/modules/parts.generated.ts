@@ -26,39 +26,40 @@ import type { Parts as P22 } from "./parts/den-usage"
 import type { Parts as P23 } from "./parts/devices"
 import type { Parts as P24 } from "./parts/editors"
 import type { Parts as P25 } from "./parts/environment"
-import type { Parts as P26 } from "./parts/file-menu"
-import type { Parts as P27 } from "./parts/frame"
-import type { Parts as P28 } from "./parts/gateway-usage"
-import type { Parts as P29 } from "./parts/intro"
-import type { Parts as P30 } from "./parts/library-actions"
-import type { Parts as P31 } from "./parts/library-edit"
-import type { Parts as P32 } from "./parts/library"
-import type { Parts as P33 } from "./parts/local-providers"
-import type { Parts as P34 } from "./parts/message-history"
-import type { Parts as P35 } from "./parts/models"
-import type { Parts as P36 } from "./parts/palette"
-import type { Parts as P37 } from "./parts/panel"
-import type { Parts as P38 } from "./parts/preferences"
-import type { Parts as P39 } from "./parts/projects"
-import type { Parts as P40 } from "./parts/providers"
-import type { Parts as P41 } from "./parts/session-navigation"
-import type { Parts as P42 } from "./parts/session-sidebar"
-import type { Parts as P43 } from "./parts/session"
-import type { Parts as P44 } from "./parts/settings-accounts"
-import type { Parts as P45 } from "./parts/settings-diagnostics"
-import type { Parts as P46 } from "./parts/settings-nav"
-import type { Parts as P47 } from "./parts/settings-project"
-import type { Parts as P48 } from "./parts/settings-support"
-import type { Parts as P49 } from "./parts/shortcuts"
-import type { Parts as P50 } from "./parts/sidebar-actions"
-import type { Parts as P51 } from "./parts/sidebar-lists"
-import type { Parts as P52 } from "./parts/sidebar"
-import type { Parts as P53 } from "./parts/switcher"
-import type { Parts as P54 } from "./parts/task-starters"
-import type { Parts as P55 } from "./parts/tools"
-import type { Parts as P56 } from "./parts/usage"
+import type { Parts as P26 } from "./parts/extension-workspaces"
+import type { Parts as P27 } from "./parts/file-menu"
+import type { Parts as P28 } from "./parts/frame"
+import type { Parts as P29 } from "./parts/gateway-usage"
+import type { Parts as P30 } from "./parts/intro"
+import type { Parts as P31 } from "./parts/library-actions"
+import type { Parts as P32 } from "./parts/library-edit"
+import type { Parts as P33 } from "./parts/library"
+import type { Parts as P34 } from "./parts/local-providers"
+import type { Parts as P35 } from "./parts/message-history"
+import type { Parts as P36 } from "./parts/models"
+import type { Parts as P37 } from "./parts/palette"
+import type { Parts as P38 } from "./parts/panel"
+import type { Parts as P39 } from "./parts/preferences"
+import type { Parts as P40 } from "./parts/projects"
+import type { Parts as P41 } from "./parts/providers"
+import type { Parts as P42 } from "./parts/session-navigation"
+import type { Parts as P43 } from "./parts/session-sidebar"
+import type { Parts as P44 } from "./parts/session"
+import type { Parts as P45 } from "./parts/settings-accounts"
+import type { Parts as P46 } from "./parts/settings-diagnostics"
+import type { Parts as P47 } from "./parts/settings-nav"
+import type { Parts as P48 } from "./parts/settings-project"
+import type { Parts as P49 } from "./parts/settings-support"
+import type { Parts as P50 } from "./parts/shortcuts"
+import type { Parts as P51 } from "./parts/sidebar-actions"
+import type { Parts as P52 } from "./parts/sidebar-lists"
+import type { Parts as P53 } from "./parts/sidebar"
+import type { Parts as P54 } from "./parts/switcher"
+import type { Parts as P55 } from "./parts/task-starters"
+import type { Parts as P56 } from "./parts/tools"
+import type { Parts as P57 } from "./parts/usage"
 
-export type Parts = P0 & P1 & P2 & P3 & P4 & P5 & P6 & P7 & P8 & P9 & P10 & P11 & P12 & P13 & P14 & P15 & P16 & P17 & P18 & P19 & P20 & P21 & P22 & P23 & P24 & P25 & P26 & P27 & P28 & P29 & P30 & P31 & P32 & P33 & P34 & P35 & P36 & P37 & P38 & P39 & P40 & P41 & P42 & P43 & P44 & P45 & P46 & P47 & P48 & P49 & P50 & P51 & P52 & P53 & P54 & P55 & P56
+export type Parts = P0 & P1 & P2 & P3 & P4 & P5 & P6 & P7 & P8 & P9 & P10 & P11 & P12 & P13 & P14 & P15 & P16 & P17 & P18 & P19 & P20 & P21 & P22 & P23 & P24 & P25 & P26 & P27 & P28 & P29 & P30 & P31 & P32 & P33 & P34 & P35 & P36 & P37 & P38 & P39 & P40 & P41 & P42 & P43 & P44 & P45 & P46 & P47 & P48 & P49 & P50 & P51 & P52 & P53 & P54 & P55 & P56 & P57
 export type UI = {
   activity?: {
     when?: PartCondition
@@ -304,6 +305,39 @@ export type UI = {
       navigation?: PartChange<Parts["app.layout.navigation"], false>
     }
     session?: PartChange<Parts["app.session"], true>
+    workspace?: {
+      when?: PartCondition
+      guest?: {
+        when?: PartCondition
+        cancel?: PartChange<Parts["app.workspace.guest.cancel"], false>
+        confirm?: PartChange<Parts["app.workspace.guest.confirm"], true>
+        preview?: PartChange<Parts["app.workspace.guest.preview"], false>
+        record?: PartChange<Parts["app.workspace.guest.record"], true>
+        review?: PartChange<Parts["app.workspace.guest.review"], false>
+        summary?: PartChange<Parts["app.workspace.guest.summary"], true>
+      }
+      memberLink?: {
+        when?: PartCondition
+        back?: PartChange<Parts["app.workspace.memberLink.back"], false>
+        copy?: PartChange<Parts["app.workspace.memberLink.copy"], false>
+        manual?: PartChange<Parts["app.workspace.memberLink.manual"], false>
+        open?: PartChange<Parts["app.workspace.memberLink.open"], false>
+      }
+      sharing?: {
+        when?: PartCondition
+        apply?: PartChange<Parts["app.workspace.sharing.apply"], true>
+        assistant?: PartChange<Parts["app.workspace.sharing.assistant"], false>
+        check?: PartChange<Parts["app.workspace.sharing.check"], false>
+        item?: PartChange<Parts["app.workspace.sharing.item"], false>
+        limit?: PartChange<Parts["app.workspace.sharing.limit"], true>
+        open?: PartChange<Parts["app.workspace.sharing.open"], false>
+        panel?: PartChange<Parts["app.workspace.sharing.panel"], false>
+        person?: PartChange<Parts["app.workspace.sharing.person"], false>
+        remove?: PartChange<Parts["app.workspace.sharing.remove"], true>
+        report?: PartChange<Parts["app.workspace.sharing.report"], true>
+        role?: PartChange<Parts["app.workspace.sharing.role"], false>
+      }
+    }
   }
   artifacts?: {
     when?: PartCondition
@@ -761,6 +795,13 @@ export type UI = {
       updates?: PartChange<Parts["chat.timeline.updates"], true>
     }
   }
+  cloud?: {
+    when?: PartCondition
+    signIn?: {
+      when?: PartCondition
+      button?: PartChange<Parts["cloud.signIn.button"], false>
+    }
+  }
   composer?: {
     when?: PartCondition
     attachments?: PartChange<Parts["composer.attachments"], true> & {
@@ -787,6 +828,7 @@ export type UI = {
       mention?: PartChange<Parts["composer.suggestions.mention"], true> & {
         agent?: PartChange<Parts["composer.suggestions.mention.agent"], true> & Partial<Pick<Parts["composer.suggestions.mention.agent"], "showIcon">>
         computer?: PartChange<Parts["composer.suggestions.mention.computer"], true> & Partial<Pick<Parts["composer.suggestions.mention.computer"], "showIcon">>
+        extensionItem?: PartChange<Parts["composer.suggestions.mention.extensionItem"], true> & Partial<Pick<Parts["composer.suggestions.mention.extensionItem"], "showIcon">>
         file?: PartChange<Parts["composer.suggestions.mention.file"], true> & Partial<Pick<Parts["composer.suggestions.mention.file"], "showIcon">>
         personalAgent?: PartChange<Parts["composer.suggestions.mention.personalAgent"], true> & Partial<Pick<Parts["composer.suggestions.mention.personalAgent"], "showAvatar">>
       }
@@ -981,12 +1023,14 @@ export type UI = {
     when?: PartCondition
     add?: {
       when?: PartCondition
+      back?: PartChange<Parts["connections.add.back"], false>
       heading?: PartChange<Parts["connections.add.heading"], true>
       name?: PartChange<Parts["connections.add.name"], true>
       oauth?: PartChange<Parts["connections.add.oauth"], true>
     }
     import?: {
       when?: PartCondition
+      dismiss?: PartChange<Parts["connections.import.dismiss"], false>
       preview?: PartChange<Parts["connections.import.preview"], true>
       receipt?: PartChange<Parts["connections.import.receipt"], true>
       row?: PartChange<Parts["connections.import.row"], true>
@@ -1180,6 +1224,7 @@ export type UI = {
           when?: PartCondition
           heading?: PartChange<Parts["dashboard.gateway.editor.credentials.heading"], true>
           instructions?: PartChange<Parts["dashboard.gateway.editor.credentials.instructions"], true>
+          persistent?: PartChange<Parts["dashboard.gateway.editor.credentials.persistent"], false>
           retry?: PartChange<Parts["dashboard.gateway.editor.credentials.retry"], true>
         }
         customModels?: {
@@ -1477,6 +1522,7 @@ export type UI = {
       send?: PartChange<Parts["library.accessRequest.send"], true>
       status?: PartChange<Parts["library.accessRequest.status"], true>
     }
+    accountView?: PartChange<Parts["library.accountView"], true>
     add?: PartChange<Parts["library.add"], true> & {
       direct?: PartChange<Parts["library.add.direct"], true>
       picker?: PartChange<Parts["library.add.picker"], true> & {
@@ -1525,7 +1571,9 @@ export type UI = {
       dialog?: PartChange<Parts["library.connector.dialog"], true>
       heading?: PartChange<Parts["library.connector.heading"], true>
       mark?: PartChange<Parts["library.connector.mark"], true>
+      scope?: PartChange<Parts["library.connector.scope"], false>
       search?: PartChange<Parts["library.connector.search"], true>
+      tabs?: PartChange<Parts["library.connector.tabs"], false>
     }
     create?: {
       when?: PartCondition
@@ -1562,11 +1610,17 @@ export type UI = {
     }
     detail?: {
       when?: PartCondition
+      actions?: PartChange<Parts["library.detail.actions"], true>
       back?: PartChange<Parts["library.detail.back"], true>
+      connect?: PartChange<Parts["library.detail.connect"], true>
       loading?: PartChange<Parts["library.detail.loading"], false>
+      menuItem?: PartChange<Parts["library.detail.menuItem"], true>
       openInDen?: PartChange<Parts["library.detail.openInDen"], true>
       options?: PartChange<Parts["library.detail.options"], true>
       unavailable?: PartChange<Parts["library.detail.unavailable"], false>
+    }
+    dialog?: PartChange<Parts["library.dialog"], false> & {
+      back?: PartChange<Parts["library.dialog.back"], false>
     }
     edit?: {
       when?: PartCondition
@@ -1602,6 +1656,7 @@ export type UI = {
         }
         options?: PartChange<Parts["library.inventory.entry.options"], true>
       }
+      preview?: PartChange<Parts["library.inventory.preview"], false>
       section?: PartChange<Parts["library.inventory.section"], false> & {
         heading?: PartChange<Parts["library.inventory.section.heading"], false>
       }
@@ -1691,6 +1746,7 @@ export type UI = {
       categories?: PartChange<Parts["library.toolbar.categories"], false> & {
         item?: PartChange<Parts["library.toolbar.categories.item"], false>
       }
+      manageModels?: PartChange<Parts["library.toolbar.manageModels"], true>
       more?: PartChange<Parts["library.toolbar.more"], true>
       needsSignIn?: PartChange<Parts["library.toolbar.needsSignIn"], false>
       search?: PartChange<Parts["library.toolbar.search"], true>
@@ -2986,6 +3042,9 @@ export type UI = {
         when?: PartCondition
         failed?: PartChange<Parts["sidebar.feed.history.failed"], true>
         loading?: PartChange<Parts["sidebar.feed.history.loading"], true>
+        preview?: PartChange<Parts["sidebar.feed.history.preview"], true> & {
+          row?: PartChange<Parts["sidebar.feed.history.preview.row"], true>
+        }
         retry?: PartChange<Parts["sidebar.feed.history.retry"], true>
       }
       newTask?: PartChange<Parts["sidebar.feed.newTask"], false>
@@ -3643,6 +3702,7 @@ export const partDefinitions = {
   "composer.suggestions.mention": { fields: ["label"], data: ["label"], preserve: true },
   "composer.suggestions.mention.personalAgent": { fields: ["label","showAvatar"], data: ["label","showAvatar"], preserve: true, options: {"showAvatar":[false,true]} },
   "composer.suggestions.mention.computer": { fields: ["showIcon"], data: ["showIcon"], preserve: true, options: {"showIcon":[false,true]} },
+  "composer.suggestions.mention.extensionItem": { fields: ["showIcon"], data: ["showIcon"], preserve: true, options: {"showIcon":[false,true]} },
   "composer.suggestions.mention.agent": { fields: ["label","showIcon"], data: ["label","showIcon"], preserve: true, options: {"showIcon":[false,true]} },
   "composer.suggestions.mention.file": { fields: ["label","showIcon"], data: ["label","showIcon"], preserve: true, options: {"showIcon":[false,true]} },
   "composer.suggestions.task": { fields: ["showIcon","showUpdated"], data: ["showIcon","showUpdated"], preserve: true, options: {"showIcon":[false,true],"showUpdated":[false,true]} },
@@ -3866,9 +3926,11 @@ export const partDefinitions = {
   "connections.signIn.mcp": { fields: [], data: ["phase"], preserve: true },
   "connections.signIn.mcp.guidance": { fields: ["label","visible"], data: ["label"], preserve: false },
   "connections.add.heading": { fields: ["title"], data: ["title"], preserve: true },
+  "connections.add.back": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
   "connections.add.name": { fields: ["placeholder"], data: ["placeholder"], preserve: true },
   "connections.add.oauth": { fields: [], data: [], preserve: true },
   "connections.import.preview": { fields: [], data: ["available","busy","problems"], preserve: true },
+  "connections.import.dismiss": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
   "connections.import.receipt": { fields: [], data: ["imported"], preserve: true },
   "connections.import.row": { fields: [], data: ["attention","blocked"], preserve: true },
   "dashboard.navigation": { fields: [], data: [], preserve: true },
@@ -4009,6 +4071,7 @@ export const partDefinitions = {
   "dashboard.members.detail.edit": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "dashboard.members.detail.tabs": { fields: [], data: ["selected"], preserve: true },
   "dashboard.members.detail.empty": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "dashboard.gateway.editor.credentials.persistent": { fields: ["visible"], data: [], preserve: false },
   "dashboard.gateway.editor.credentials.heading": { fields: ["label"], data: ["label"], preserve: true },
   "dashboard.gateway.editor.credentials.instructions": { fields: ["label"], data: ["label"], preserve: true },
   "dashboard.gateway.editor.access.heading": { fields: [], data: [], preserve: true },
@@ -4326,6 +4389,27 @@ export const partDefinitions = {
   "settings.folders.empty.guidance": { fields: [], data: ["pickerAvailable"], preserve: true },
   "settings.folders.status": { fields: [], data: ["saving"], preserve: true },
   "settings.folders.error": { fields: [], data: [], preserve: true },
+  "app.workspace.memberLink.back": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.memberLink.copy": { fields: ["action","label","title","visible"], data: ["copied","disabled","invoke","label","title"], preserve: false },
+  "app.workspace.memberLink.open": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.memberLink.manual": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.sharing.panel": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.sharing.open": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
+  "app.workspace.sharing.person": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.sharing.item": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.sharing.check": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
+  "app.workspace.sharing.report": { fields: [], data: [], preserve: true },
+  "app.workspace.sharing.role": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.sharing.apply": { fields: [], data: ["disabled"], preserve: true },
+  "app.workspace.sharing.remove": { fields: [], data: ["disabled"], preserve: true },
+  "app.workspace.sharing.assistant": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.sharing.limit": { fields: [], data: ["disabled"], preserve: true },
+  "app.workspace.guest.review": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.guest.preview": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
+  "app.workspace.guest.summary": { fields: [], data: [], preserve: true },
+  "app.workspace.guest.record": { fields: [], data: [], preserve: true },
+  "app.workspace.guest.confirm": { fields: [], data: ["disabled"], preserve: true },
+  "app.workspace.guest.cancel": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
   "chat.message.documents": { fields: [], data: ["count"], preserve: true },
   "chat.message.documents.card": { fields: ["icon"], data: ["Icon","hasExcerpt"], preserve: true },
   "chat.message.documents.card.open": { fields: ["label"], data: ["label"], preserve: true },
@@ -4408,6 +4492,8 @@ export const partDefinitions = {
   "library.connector.choice": { fields: [], data: ["custom"], preserve: true },
   "library.connector.mark": { fields: [], data: ["custom"], preserve: true },
   "library.connector.destination": { fields: ["icon"], data: ["Icon","disabled","place"], preserve: true },
+  "library.connector.scope": { fields: ["label","visible"], data: ["label","scope"], preserve: false },
+  "library.connector.tabs": { fields: ["label","visible"], data: ["cloud","label"], preserve: false },
   "library.connector.access": { fields: ["icon","label"], data: ["Icon","label","place"], preserve: true },
   "library.connector.access.trigger": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
   "library.connector.access.option": { fields: ["icon","label"], data: ["Icon","label","place","selected"], preserve: true },
@@ -4507,6 +4593,7 @@ export const partDefinitions = {
   "library.setup.cancel": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "library.setup.notice": { fields: [], data: ["locked","needsSetup"], preserve: true },
   "library.setup.secret": { fields: [], data: ["disabled"], preserve: true },
+  "library.accountView": { fields: [], data: [], preserve: true },
   "library.view": { fields: ["visible"], data: [], preserve: false },
   "library.heading": { fields: ["label","visible"], data: ["label"], preserve: false },
   "library.toolbar": { fields: [], data: ["browsing","category","guided"], preserve: true },
@@ -4516,11 +4603,15 @@ export const partDefinitions = {
   "library.toolbar.needsSignIn": { fields: ["action","label","visible"], data: ["count","invoke","label","selected"], preserve: false },
   "library.toolbar.back": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
   "library.toolbar.add": { fields: ["icon","label"], data: ["Icon","browseOnly","disabled","kind","label"], preserve: true },
+  "library.toolbar.manageModels": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
   "library.toolbar.more": { fields: ["icon","label"], data: ["Icon","label","restricted"], preserve: true },
   "library.toolbar.status": { fields: [], data: ["tone"], preserve: true },
   "library.add": { fields: ["label"], data: ["disabled","label","pending"], preserve: true },
   "library.catalog": { fields: [], data: ["guided","preview","state"], preserve: true },
   "library.inventory": { fields: ["visible"], data: ["category","count","loading","onlyNeedsSignIn","searching","signedOut"], preserve: false },
+  "library.inventory.preview": { fields: ["visible"], data: ["disabled"], preserve: false },
+  "library.dialog": { fields: ["visible"], data: ["busy"], preserve: false },
+  "library.dialog.back": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
   "library.inventory.section": { fields: [], data: ["count","section","slots"], preserve: false },
   "library.inventory.section.heading": { fields: ["label","visible"], data: ["label","locked","section"], preserve: false },
   "library.inventory.entry": { fields: [], data: ["connecting","disabled","kind","slots","status"], preserve: false },
@@ -4538,7 +4629,11 @@ export const partDefinitions = {
   "library.detail.loading": { fields: ["label","visible"], data: ["label"], preserve: false },
   "library.detail.unavailable": { fields: ["label","visible"], data: ["label"], preserve: false },
   "library.detail.openInDen": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
+  "library.detail.actions": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
+  "library.detail.menuItem": { fields: ["label"], data: ["kind","label"], preserve: true },
+  "library.detail.connect": { fields: ["label"], data: ["busy","label"], preserve: true },
   "library.inventory.signUp": { fields: [], data: [], preserve: true },
+  "cloud.signIn.button": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
   "library.inventory.entry.cancelSignIn": { fields: ["label"], data: ["label"], preserve: true },
   "library.setup": { fields: [], data: ["guided"], preserve: true },
   "library.setup.providerSettings": { fields: [], data: [], preserve: true },
@@ -5194,6 +5289,8 @@ export const partDefinitions = {
   "sidebar.projects.archived.empty": { fields: ["label","visible"], data: ["filtered","label"], preserve: false },
   "sidebar.feed.rows": { fields: [], data: ["count","recent"], preserve: true },
   "sidebar.feed.history.loading": { fields: ["label"], data: ["label"], preserve: true },
+  "sidebar.feed.history.preview": { fields: ["label"], data: ["count","failed","label"], preserve: true },
+  "sidebar.feed.history.preview.row": { fields: [], data: [], preserve: true },
   "sidebar.feed.history.failed": { fields: ["label"], data: ["label"], preserve: true },
   "sidebar.feed.history.retry": { fields: ["label"], data: ["label"], preserve: true },
   "sidebar.viewSwitch": { fields: ["label"], data: ["label","slots","view"], preserve: false },

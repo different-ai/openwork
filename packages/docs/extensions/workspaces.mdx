@@ -22,7 +22,7 @@ Declare the permissions in `openwork.json`. Remove anything you do not use. The 
 {
   "id": "shared-meetings",
   "name": "Meetings",
-  "version": "1.1.0",
+  "version": "1.3.0",
   "guest": "guest.tsx",
   "client": "client.tsx",
   "permissions": [
@@ -75,6 +75,33 @@ export function SharedNotes({ id }: { id: string }) {
 - `space.status` can be `loading`, `ready`, `offline` or `revoked`. Hide shared content outside `ready`. Keep local drafts during a temporary outage. If a save has an uncertain outcome, refresh and check the record before retrying. A withdrawn release or lost access can unmount the page.
 - Presence reflects a visible, open workspace and expires after about 30 seconds. Multiple tabs count as one member. Clients wait up to five seconds between authorization checks during an open read. Notifications can wake them earlier. Multi-server deployments can use Den’s existing Redis signal service. Each read goes back through Den.
 
+### Link to a saved item
+
+An installed extension page receives `items` in its `PageProps`. Use it to open a member's own view of a workspace or a single record. A link grants no access. The person opening it must sign in to the same organization and have access to the extension, workspace and record.
+
+```tsx
+import { MemberLink, type PageProps } from "@openwork/ui/modules"
+import { useWorkspace } from "openwork:workspace"
+
+export function Requests({ items, Button }: PageProps) {
+  const space = useWorkspace(items?.target?.workspaceId)
+  if (space.status !== "ready") return <p>{space.status}</p>
+  if (!space.current) return <>{space.spaces.map(entry =>
+    <Button key={entry.id} label={entry.name}
+      onClick={() => items?.open({ workspaceId: entry.id })}>{entry.name}</Button>
+  )}</>
+  const id = items?.target?.recordId
+  const path = id && space.recordPath(id)
+  if (id && !path) return <p>This item is unavailable.</p>
+  return <MemberLink items={items} Button={Button} label="Copy workspace link"
+    target={() => space.reference()} />
+}
+```
+
+Use `space.reference(row)` for an individual saved row. It checks the selected revision when creating the link. The address contains the organization, installed page, workspace ID and optional record ID. It omits the sender’s computer, content, author, revision and permissions. Opening a link resolves the latest accessible record. For a nested record, `space.recordPath(id)` returns the current path from the recipient’s authorized snapshot or `null` if unavailable.
+
+Use `items.open(null)` for the page root and `await items.url(space.reference(row))` for a custom copy control. On Desktop the link uses the deployment’s configured OpenWork Web URL. If it is unavailable, copy from the Web app. Keep a local selection fallback on older hosts without `items`. The Meetings example shows links to notes and action items, draft protection and access loss. External reviewers still need their own guest invitation.
+
 ## Choose who can do what
 
 Assignment makes the extension available. A workspace role grants access within that extension. The workspace owner is the creator and has role `admin`. There is one owner in this alpha.
@@ -88,7 +115,28 @@ Assignment makes the extension available. A workspace role grants access within 
 
 The host intersects the role with the reviewed permissions, feature grant, installation audience, current organization membership and user permissions. Check `canCreate`, `canEdit`, `canShare`, `canInvite` and `canAsk` for presentation. Den enforces access independently.
 
+Call `await space.people()` to list up to 500 organization members for a teammate picker. Only the workspace owner can, with `workspace.share`. Each entry has `name`, `email` and `assigned`. People who aren’t assigned the extension can’t be added until an administrator assigns it.
+
 Call `await space.share(email, "editor")` to add an assigned member or change their role. Use `space.members` to find the stable ID for `await space.revoke(memberId)`. These calls do not invite people to the organization. A view such as **My items** filters records locally. Use a separate workspace or private storage for data other members must never see.
+
+### Check effective access
+
+Use `WorkspaceSharing` inside an installed page. Pass the owner’s workspace handle, a short noun for the workspace and a list of saved IDs with labels. These labels stay in the page. The host looks up the current record path, including nested collections.
+
+```tsx
+import { WorkspaceSharing, type Workspace, type Row } from "openwork:workspace"
+
+function Share({ space, decisions }: { space: Workspace; decisions: readonly Row<{ title: string }>[] }) {
+  return <WorkspaceSharing space={space} noun="project"
+    items={decisions.map(row => ({ id: row.id, label: row.data.title }))} />
+}
+```
+
+Open **Manage access**, choose a teammate and optionally one item, then choose **Check access**. A direct grant overrides teams. Removing someone who currently inherits access blocks that access. A new direct grant can restore it. An item-only grant replaces the current grant and includes the workspace title. Check the scope before confirming.
+
+For a custom interface, call `await space.explain(memberId, recordId?)`. Den returns counts for viewing, editing and deleting the selected saved items, the source of the grant, and what a question from this person could include. It applies the actual record projection, including restrictions on derived items. The report describes the workspace policy at the current revision. Sign-in, an available model and the question size limit still apply. Recheck after an organization or team change.
+
+Both the panel and the report need an owner with `workspace.share`. `await space.teamOptions()` lists up to 500 teams for callers who can view the organization’s teams. Other callers get `null` and the report omits team names. No other member’s session, record values or model responses appear in a report.
 
 ### Grant access to individual resources
 
@@ -145,7 +193,23 @@ await space.invite(email, {
 })
 ```
 
-In Meetings, open **Share meeting → Invite to app**. Enter the guest’s email and expiry, leave the collections private, then choose **Edit** on one note and **View** on one action item. **Create app invite** confirms what will be available. Collection defaults also cover new items. A guest can edit every field of an editable record. Use separate records for internal information.
+In Meetings, open **Share meeting → Invite to app**. Enter the guest’s email and expiry, leave the collections private, then choose **Edit** on one note and **View** on one action item. Choose **Preview guest access** and inspect all saved fields and future-item rules. **Create guest link** confirms the invitation. Collection defaults also cover new items. A guest can edit every field of an editable record. Use separate records for internal information.
+
+Use the host’s `GuestReview` to put the same preview and confirmation in your extension.
+
+```tsx
+import { GuestReview, type Workspace, type Invitation } from "openwork:workspace"
+
+function Invite({ space, email, access, close }: {
+  space: Workspace; email: string; access: Invitation; close(): void
+}) {
+  return <GuestReview space={space} email={email} access={access} onSaved={close} />
+}
+```
+
+Pass a collection name to preview a read-only collection link. Pass an existing app invitation’s `linkId` with the new rules to edit that link in place. The expiry stays unchanged. A new invitation to the same address and scope offers **Replace guest link**. Confirmation rotates the link in one transaction. A cancelled or stale preview leaves the old invitation intact.
+
+For a custom presentation, call `await space.previewGuest(email, access, linkId?)`. No link is created. The response gives the sponsor, recipient, expiry estimate, visible saved fields and available writes from the same projection the guest receives. The guest page can display a subset of those fields. Confirm with `await preview.confirm()` after review. If the workspace changes, get a new preview. The verified email check still runs on every guest request.
 
 ![Invitation form showing one editable note and a view-only action item](/images/extensions/app-access.png)
 
@@ -188,6 +252,26 @@ The owner needs an eligible organization admin role, `agent_permissions.manage`,
 
 Call `const agent = useAgent(space)` at the top of your component. On demand, `await agent.models()` lists eligible Gateway routes for the current member. Let that person choose the model and confirm the data and cost before sending.
 
+#### Ask about selected records
+
+Use `agent.prepare` to preview a question locally. Pass one or more saved rows from any collection in this workspace, including nested collections. Keep their original IDs and revisions until the person confirms a change.
+
+```tsx
+const question = agent.prepare(message, { records: selectedRows })
+if (!question) return <p>Check your selection and access.</p>
+return <>
+  <p>{question.bytes} of {question.limit} bytes</p>
+  <button disabled={!message.trim() || question.bytes > question.limit}
+    onClick={() => void question.send({ model }).catch(showError)}>Ask</button>
+</>
+```
+
+The preview measures the UTF-8 workspace input, including the trimmed question. It makes no network request. The 96 KiB limit applies to this input, independent of the model's token limit. Show the selected records alongside the estimate. The model receives the workspace title, requester ID and those complete records with their metadata, including author IDs. The member directory and previous messages are excluded. With `collect`, new items must be unassigned because the directory is absent.
+
+Preparation returns `null` for an empty, duplicate, stale or locally unavailable selection. The host sends only IDs and revisions for the records. Den checks current access for the caller and assistant, resolves the saved data and rejects the entire request if any record is unavailable. Replies and generated tasks keep their source restrictions. Preserve the draft on failure. On older hosts, check `typeof agent.prepare === "function"` before offering this action. Never retry a selected question with `agent.send` automatically.
+
+#### Ask about the whole workspace
+
 ```ts
 await agent.send("What did we decide?", { model })
 await agent.send("Find actions and assign each to a member.", {
@@ -196,9 +280,17 @@ await agent.send("Find actions and assign each to a member.", {
 })
 ```
 
-Everyone with read access and the enabled agent feature sees `agent.turns` and `agent.pending`. Each turn identifies the requester and model. The sender or workspace owner can call `await agent.stop()`. An intervening edit, stop or lost access prevents stale output from being committed. The provider may have already processed a request and billed for it.
+Each turn identifies the requester and model. Members with conversation access see `agent.turns` and `agent.pending` when they can read the sources. The sender or workspace owner can call `await agent.stop()`. The provider may have already processed a request and billed for it.
 
-Restrict assistant inputs with `await space.setAgentAccess({ resources: [{ path: notes.path, access: "viewer" }] })`. Reset with `await space.setAgentAccess(null)`. Den intersects this grant with the sender’s access before building the prompt. When setting a restriction, include `{ path: ["people"], access: "viewer" }` only if the assistant needs member names or assignees. To extract tasks, both the caller and any assistant policy need `"create"` at the destination collection. It includes the workspace title, permitted records and member details, up to 12 eligible prior turns and the new request. A reply is visible only when the reader still has access to all the source records and any directory used in the prompt. Removing a source hides dependent replies. Deleting a record does not erase copies a person made elsewhere. An owner can grant a specific generated task separately. Review task text before sharing it. Credentials stay on the server. The alpha accepts eligible OpenAI Responses and OpenAI-compatible chat routes without a model profile. It supports one active turn per workspace, a 30-second generation timeout and the last 40 completed turns. There is no tool execution or access to private chat history.
+People can keep editing unrelated records during a question. Updating or deleting an input, including a source of a generated record, invalidates the pending answer. New records outside a selection leave it intact. A new eligible record changes a whole-workspace question. Stop, workspace access changes and lost permissions still prevent a stale answer from being saved.
+
+The whole-workspace request includes the title, permitted records and member details, up to 12 eligible prior turns and the new request.
+
+#### Control access for both kinds of question
+
+Restrict assistant inputs with `await space.setAgentAccess({ resources: [{ path: notes.path, access: "viewer" }] })`. Reset with `await space.setAgentAccess(null)`. Den intersects this grant with the sender’s access before building the prompt. When setting a restriction, include `{ path: ["people"], access: "viewer" }` only if the assistant needs member names or assignees. To extract tasks, both the caller and any assistant policy need `"create"` at the destination collection.
+
+A reply is visible only when the reader still has access to all the source records and any directory used in the prompt. Removing a source hides dependent replies. Deleting a record does not erase copies a person made elsewhere. An owner can grant a specific generated task separately. Review task text before sharing it. Credentials stay on the server. The alpha accepts eligible OpenAI Responses and OpenAI-compatible chat routes without a model profile. It supports one active turn per workspace, a 30-second generation timeout and the last 40 completed turns. There is no tool execution or access to private chat history.
 
 With `collect`, an editor or owner can append up to 20 validated `{ text, assignedTo }` items to a collection. Assignees must be listed members or `null`. A malformed answer saves no tasks. The meeting example lets editors mark these items done.
 
@@ -233,6 +325,12 @@ node "$cli" extensions install "$out/meetings.json" --org "$org" --approve "$dig
 Restart Desktop or refresh Web. In **Meetings**, create a meeting and add a note. Use **Share meeting** to add the second person by email. In their profile, open the meeting and edit a note. Use **Choose model** and **Extract actions** only if you intend to make a billable model request.
 
 If the page is missing, run `node "$cli" extensions why shared-meetings --org "$org"` in that member’s session. If only the meeting is missing, check its role assignment. To pause the pilot, run `node "$cli" extensions audience shared-meetings --org "$org" --none`.
+
+## Mention a workspace in chat
+
+Members can type **@** in chat and choose any workspace they can open in an installed extension. No extra code or permission is needed. Name workspaces so people recognize them.
+
+OpenWork reads the workspace with the sender’s own access when they send the message, and adds up to 48,000 characters of its records and the latest assistant reply to that chat as information. Smaller collections come first. If access has ended, the message isn’t sent. The chat keeps its own copy, so later changes or revoked access don’t alter messages already sent.
 
 ## Storage and lifecycle
 

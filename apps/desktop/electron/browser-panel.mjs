@@ -28,6 +28,7 @@ import { createSecretInterception } from "./browser-secret-interception.mjs";
 import { installBrowserPartitionPermissionHandlers } from "./media-permissions.mjs";
 import { createWebMcpBroker } from "./webmcp-host.mjs";
 import { createWebMcpFramePolicy } from "./webmcp-policy.mjs";
+import { createBrowserTabUpdates } from "./browser-tab-updates.mjs";
 import { createBrowserPhonePasskeys } from "./browser-phone-passkeys.mjs";
 import { openPhonePasskeySheet } from "./phone-passkey-sheet.mjs";
 
@@ -39,6 +40,11 @@ const BROWSER_DEFAULT_URL = "about:blank";
 const BROWSER_NEW_TAB_URL = "https://www.google.com";
 const MAX_CLOSED_BROWSER_TABS = 20;
 const BROWSER_TARGET_RESOLVE_TIMEOUT_MS = 2500;
+// Three frames: the page has drawn its latest size and content by then.
+const DRAWN_FRAMES = "new Promise(resolve => { let left = 3; const next = () => left-- ? requestAnimationFrame(next) : resolve(true); next(); })";
+const DRAWN_PAGE_WAIT_MS = 250;
+// Drawn pixels per page pixel; small text stays readable down to here.
+const READABLE_SCALE = 0.7;
 const BROWSER_SECURITY_PREFERENCES = Object.freeze({
   sandbox: true,
   contextIsolation: true,
@@ -387,6 +393,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     return webMcpFramePolicy;
   }
   const browserTabs = new Map();
+  const tabUpdates = createBrowserTabUpdates(() => {
+    sendToRenderer("openwork:browser:state", browserStatePayload());
+    phonePasskeys.refresh();
+  });
   const suspendedTabs = new Map();
   const restoringLookups = new Map();
   const registry = createBrowserTabRegistry();
@@ -586,12 +596,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     return "New tab";
   }
 
-  function browserTabToPanelTab(tabId, tab) {
-    const webContents = tab.view.webContents;
+  function browserTabToPanelTab(tabId, tab, fresh = true) {
+    const page = tabUpdates.read(tab.view.webContents, fresh);
     const failed = showsErrorPage(tab) ? tab.loadError : null;
-    const url = pageText(failed?.url ?? webContents.getURL());
-    const title = failed ? "" : pageText(webContents.getTitle());
-    const isLoading = webContents.isLoading();
+    const url = pageText(failed?.url ?? page.url);
+    const title = failed ? "" : pageText(page.title);
+    const isLoading = page.isLoading;
 
     return {
       id: tabId,
@@ -601,8 +611,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       favicon: pageText(tab.favicon ?? null),
       status: tab.suspending ? "suspending" : tab.operation ? "restoring" : isLoading ? "loading" : "ready",
       automationProtected: tab.automationProtected,
-      canGoBack: webContents.canGoBack(),
-      canGoForward: webContents.canGoForward(),
+      canGoBack: page.canGoBack,
+      canGoForward: page.canGoForward,
       ownerSessionId: registry.ownerOf(tabId),
       loadError: tab.loadError && "url" in tab.loadError ? { ...tab.loadError, url: pageText(tab.loadError.url) } : tab.loadError,
       browserTask: tab.browserTask,
@@ -615,23 +625,23 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     };
   }
 
-  function listBrowserTabs() {
+  function listBrowserTabs(fresh = true) {
     return registry
       .list()
       .map(({ tabId }) => {
         const tab = browserTabs.get(tabId);
         if (!tab || tab.view.webContents.isDestroyed()) return suspendedTabs.get(tabId) ?? null;
-        return browserTabToPanelTab(tabId, tab);
+        return browserTabToPanelTab(tabId, tab, fresh);
       })
       .filter(Boolean);
   }
 
-  function browserStatePayload() {
+  function browserStatePayload(fresh = false) {
     return {
       activeTabId: registry.onScreenTabId(),
       activeTabIdByOwner: registry.activeTabIdByOwner(),
       visibleSessionId: registry.visibleSessionId(),
-      tabs: listBrowserTabs(),
+      tabs: listBrowserTabs(fresh),
     };
   }
 
@@ -1260,6 +1270,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       if (!isMainFrame) phonePasskeys.frameNavigated(processId, routingId);
     });
     view.webContents.on("render-process-gone", () => {
+      tabUpdates.schedule(view.webContents);
       phonePasskeys.documentGone(tabId);
       tab.rendererGone = true;
       clearIdleTimer(tab);
@@ -1315,6 +1326,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       } };
     });
     view.webContents.on("did-start-navigation", (_event, targetUrl, isInPlace, isMainFrame) => {
+      tabUpdates.schedule(view.webContents);
       if (isMainFrame || !isInPlace) {
         invalidateWebMcpTab(tab);
         sendBrowserState();
@@ -1363,6 +1375,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       sendToRenderer("openwork:browser:panel-opened", { ownerSessionId: registry.ownerOf(tabId) });
     });
     view.webContents.on("did-navigate", (_event, url, status) => {
+      tabUpdates.schedule(view.webContents);
       // Only a main-frame commit replaces the document. Aborts and downloads
       // retain its warning; old resource failures cannot affect the new document.
       if (status !== 200 || tab.lookupUrl !== url || tab.documentGeneration > 0) tab.lookupUrl = null;
@@ -1385,6 +1398,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       sendBrowserState();
     });
     view.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      tabUpdates.schedule(view.webContents);
       if (isMainFrame) tab.websiteRecheck = false;
       // Aborts (including downloads and superseded navigations) and iframe
       // failures do not replace the page with a connection error.
@@ -1416,19 +1430,19 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       tab.view.setVisible(false);
       sendBrowserState();
     });
-    view.webContents.on("did-navigate-in-page", () => sendBrowserState());
-    view.webContents.on("page-title-updated", () => sendBrowserState());
+    view.webContents.on("did-navigate-in-page", () => tabUpdates.schedule(view.webContents));
+    view.webContents.on("page-title-updated", () => tabUpdates.schedule(view.webContents));
     view.webContents.on("page-favicon-updated", (_event, favicons) => {
       tab.favicon = Array.isArray(favicons) ? favicons[0] ?? null : null;
-      sendBrowserState();
+      tabUpdates.schedule(view.webContents);
     });
     view.webContents.on("did-start-loading", () => {
       wakeTab(tab);
-      sendBrowserState();
+      tabUpdates.schedule(view.webContents);
     });
     view.webContents.on("did-stop-loading", () => {
       updateTabActivity(tab);
-      sendBrowserState();
+      tabUpdates.schedule(view.webContents);
       scheduleWebMcpToolCountRefresh(tabId);
     });
     view.webContents.on("focus", () => {
@@ -1860,14 +1874,50 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     tab.view.setBounds(agentViewportPlacement(tab)?.bounds ?? lastBrowserBounds);
   }
 
-  /** The agent's screenshot at the full emulated resolution, not the scaled pixels on screen. */
+  /**
+   * A copy of the page as the panel draws it. Null when the page is not drawing,
+   * as in a window that is out of sight, or was resized meanwhile.
+   */
+  async function captureDrawnPage(tab) {
+    const placement = () => JSON.stringify([tab.background, tab.viewportScale, tab.view.getBounds()]);
+    const started = placement();
+    const contents = tab.view.webContents;
+    let timer;
+    try {
+      const image = await Promise.race([
+        contents.executeJavaScriptInIsolatedWorld(1001, [{ code: DRAWN_FRAMES }]).then(() => contents.capturePage()),
+        new Promise((resolve) => { timer = setTimeout(resolve, DRAWN_PAGE_WAIT_MS); }),
+      ]);
+      return image && placement() === started ? image : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * The agent's screenshot in page coordinates, whatever scale the panel draws
+   * the page at. Chromium's own screenshot shows a scaled page at full size for
+   * a moment, so the page on screen would jump: it is copied as drawn instead,
+   * unless it is drawn too small to read.
+   */
   async function captureAgentViewport(tab, viewport) {
     const cdp = tab.view.webContents.debugger;
     if (!tab.agentViewport || !cdp.isAttached()) return null;
+    const full = async () => {
+      const { data } = await cdp.sendCommand("Page.captureScreenshot", { format: "png" });
+      return nativeImage.createFromBuffer(Buffer.from(data, "base64"));
+    };
     try {
       await tab.emulation;
-      const { data } = await cdp.sendCommand("Page.captureScreenshot", { format: "png" });
-      return nativeImage.createFromBuffer(Buffer.from(data, "base64")).resize({ width: viewport.width, height: viewport.height }).toPNG({ scaleFactor: 1 });
+      const scaled = !tab.background && tab.viewportScale < 1;
+      const drawn = scaled ? await captureDrawnPage(tab) : null;
+      const readable = drawn && drawn.getSize().width >= viewport.width * READABLE_SCALE;
+      // Out of sight, the first screenshot after a resize misses part of the page.
+      if (scaled && !drawn) await full();
+      const image = readable ? drawn : await full();
+      return image.resize({ width: viewport.width, height: viewport.height }).toPNG({ scaleFactor: 1 });
     } catch {
       return null;
     }
@@ -2430,8 +2480,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   }
 
   function sendBrowserState() {
-    sendToRenderer("openwork:browser:state", browserStatePayload());
-    phonePasskeys.refresh();
+    tabUpdates.flush();
   }
 
   /**
@@ -2617,7 +2666,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       return accepted;
     });
     ipcMain.handle("openwork:browser:state", () => ({
-      ...browserStatePayload(),
+      ...browserStatePayload(true),
       nativeViews: browserNativeViews(),
       backgroundWindowCount: Number(Boolean(backgroundWindow && !backgroundWindow.isDestroyed())),
       backgroundWindowVisible: Boolean(backgroundWindow && !backgroundWindow.isDestroyed() && backgroundWindow.isVisible()),

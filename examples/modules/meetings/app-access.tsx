@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { useCollection, type Fields, type GuestLink, type Invitation, type Rule } from "openwork:workspace"
+import { GuestReview, useCollection, type Fields, type GuestLink, type Invitation, type Rule } from "openwork:workspace"
 import { useAction, type Props } from "./notebook"
 
 const hasText = (value: Fields): value is { text: string } => typeof value.text === "string"
@@ -17,7 +17,9 @@ function label(access: Rule["access"]): Level {
 function AccessForm({ space, Button, link, close }: Props & { link?: GuestLink; close(): void }) {
   const notes = useCollection(space, "notes", hasText)
   const tasks = useCollection(space, "tasks", hasText)
-  const { issue, busy, run } = useAction()
+  const { issue, busy: saving, run } = useAction()
+  const [reviewing, review] = useState(false)
+  const busy = saving || reviewing
   const [email, enter] = useState(link?.email ?? "")
   const [team, internal] = useState(!space.canInviteToApp && !link)
   const [expiresIn, duration] = useState<Invitation["expiresIn"]>("7d")
@@ -49,7 +51,7 @@ function AccessForm({ space, Button, link, close }: Props & { link?: GuestLink; 
       (id && !group.list.rows.some(row => row.id === id)) || JSON.stringify(preset) !== JSON.stringify(rule.access)
   })
   const available = team || space.canInviteToApp
-  const action = link ? "Save access" : team ? "Share selected items" : "Create app invite"
+  const action = "Share selected items"
   return <div className="stack">
     {link && <strong>Change access for {link.email}</strong>}
     {custom && <p role="alert">This invitation has custom rules or items the form can’t show. Revoke and recreate it to change access here.</p>}
@@ -90,20 +92,20 @@ function AccessForm({ space, Button, link, close }: Props & { link?: GuestLink; 
       </div>)}
     </section>)}
     {!custom && <p className="quiet">The meeting title and every field of each selected item will be visible, including later edits.
-      {broad ? " Collection defaults include new items." : " New items stay private."}
+      {broad ? " Collection defaults include new items." : " Only the selection and its nested items are shared."}
       {team ? " This replaces their current meeting access." : !link && " Guests stay outside the organization. Send the link after creating it."}</p>}
     {issue}
+    {!team && <GuestReview space={space} email={email} linkId={link?.id} access={{ resources: rules, expiresIn }}
+      disabled={busy || custom || !available || !count || rules.length > 64} onPendingChange={review} onSaved={close} />}
     <div className="line">
-      <Button label={action} disabled={busy || custom || !available || !email.trim() || !count || rules.length > 64} onClick={() => {
+      {team && <Button label={action} disabled={busy || custom || !available || !email.trim() || !count || rules.length > 64} onClick={() => {
         if (!window.confirm(action + " for " + email.trim() + "? They’ll see the title and all fields of allowed items." +
-          (broad ? " Collection defaults include new items." : " New items stay private."))) return
+          (broad ? " Collection defaults include new items." : " Only the selection and its nested items are shared."))) return
         void run(async () => {
-          if (link) await space.changeGuest(link.id, { resources: rules })
-          else if (team) await space.share(email.trim(), { resources: rules })
-          else await space.invite(email.trim(), { resources: rules, expiresIn })
+          await space.share(email.trim(), { resources: rules })
           close()
         })
-      }}>{action}</Button>
+      }}>{action}</Button>}
       <Button label="Cancel access changes" disabled={busy} onClick={close}>Cancel</Button>
       {rules.length > 64 && <span role="alert">Use up to 64 access rules.</span>}
     </div>

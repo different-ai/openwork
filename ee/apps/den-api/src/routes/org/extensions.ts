@@ -1,11 +1,13 @@
 import { MAX_REQUEST_BEHAVIORS } from "@openwork-ee/den-db/persistent-approval"
 import {
   CHANNEL_FRAME_TYPE, channelRequest, serviceInvocation, extensionAudienceChange, extensionCatalog, extensionChange, extensionInvocation, extensionPin,
-  extensionSnapshot, extensionSourceCatalog, extensionStatus, MAX_EXTENSION_BYTES, modelBehaviorCatalog,
+  extensionSessionRequest, extensionSessionResult, extensionSnapshot, extensionSourceCatalog, extensionStatus, MAX_EXTENSION_BYTES, modelBehaviorCatalog,
 } from "@openwork/types/extensions"
 import {
   guestOpen, guestRead, guestWrite, workspaceChange, workspaceGuestResponse, workspaceGuestView, workspaceRead, workspaceResult, workspaceTurn, type WorkspaceOperation,
 } from "@openwork/types/extension-workspace"
+import { requireFeature } from "../../features.js"
+import { assignmentSession } from "../../modules/extension-sessions.js"
 import { channelOperation, callShared } from "../../modules/extension-links.js"
 import { workspaceRequestFor } from "../../modules/workspaces.js"
 import { guestRequest, type GuestOperation } from "../../modules/workspace-guest.js"
@@ -132,7 +134,8 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
     "x-mcp": false, tags, security, summary: "Discover approved model behaviors",
     description: "List installed model behaviors and eligible Gateway routes for the current member. The engine checks direct provider access independently.",
     responses: { ...failures, 200: jsonResponse("Current member and approved routes.", modelBehaviorCatalog) },
-  }), orgMemberRoute(), directSession, enabled, c => respond(c, modelBehaviors))
+  }), orgMemberRoute(), directSession, c => respond(c, (principal, signal) =>
+    modelBehaviors(principal, signal, c.req.header("x-openwork-native-gateway") === "1")))
 
   app.get("/v1/org/extensions/source", describeRoute({
     "x-mcp": false, tags, security, summary: "List installed OpenWork extensions",
@@ -181,6 +184,19 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
   }), orgMemberRoute(), directSession, enabled, paramValidator(pinParams), c =>
     respond(c, (principal, signal) => readInstallation(principal, reference(c, c.req.valid("param")), signal)))
 
+  app.post("/v1/org/extensions/:id/:revision/:digest/sessions", describeRoute({
+    "x-mcp": false, tags, security, summary: "Manage a private assignment chat or list eligible Computers",
+    description: "A current member can start, reopen, send a follow-up to, stop, or read a status summary for a private Cloud chat for an assignment, or list eligible Computers. No operation returns a transcript.",
+    responses: { ...failures, ...bodyErrors, ...pinErrors, 200: jsonResponse("Assignment chat reference, navigation target, status summary, or eligible Computers, depending on the operation. No transcript is returned.", extensionSessionResult) },
+  }), orgMemberRoute(), directSession, enabled, requireFeature("cloudChats"), paramValidator(pinParams),
+  limitJson(640 * 1024), moduleJson(extensionSessionRequest), c => {
+    const body = c.req.valid("json")
+    const pin = reference(c, c.req.valid("param"))
+    addAuditRequestResource(c, { type: "extension_session_operation", id: body.op })
+    c.header("Cache-Control", "no-store")
+    return respond(c, (principal, signal) => assignmentSession(principal, pin, body, signal))
+  })
+
   app.post("/v1/org/extensions/:id/:revision/:digest/service", describeRoute({
     "x-mcp": false, tags, security, summary: "Call a shared extension function",
     description: "Require both installed releases, member assignment and an approved delegation.",
@@ -228,7 +244,7 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
 
   app.post("/v1/org/extensions/:id/:revision/:digest/workspaces/read", describeRoute({
     "x-mcp": false, tags, security, summary: "Read a shared extension workspace",
-    description: "List available workspaces and models, or sync visible records, presence and the conversation.",
+    description: "List workspaces and models, or sync visible records, presence and the conversation. Authorized owners can also check a member's access and preview guest permissions without changing a grant.",
     responses: workspaceResponses,
   }), orgMemberRoute(), directSession, enabled, paramValidator(pinParams), limitJson(64 * 1024), moduleJson(workspaceRead), c =>
     workspace(c, c.req.valid("param"), c.req.valid("json")))

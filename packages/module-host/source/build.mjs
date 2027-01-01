@@ -144,7 +144,8 @@ export async function review(file, { watch } = {}) {
     watch?.add(join(dir, "openwork.json"))
     entries.set(path, { dir, path, spec, watch })
   }
-  const servers = [...new Set([...config.services, ...paths.filter(path => entries.get(path).spec.server)])]
+  const paired = paths.filter(path => entries.get(path).spec.server)
+  const servers = [...new Set([...config.services, ...paired])]
   const services = await Promise.all(servers.map(path => prepare(entries.get(path), "server")))
   const blocked = services.flatMap(({ info }, index) => info.files
     .filter(file => !file.split(/[\\/]/).includes("node_modules"))
@@ -214,7 +215,8 @@ export async function review(file, { watch } = {}) {
     client: sha(client), server: sha(server),
   }
   const manifest = JSON.stringify(metadata, null, 2) + "\n"
-  return { metadata, digest: sha(manifest), manifest, client, server }
+  const clientServerModules = paired.map(path => entries.get(path).spec.id)
+  return { metadata, digest: sha(manifest), manifest, client, server, clientServerModules }
 }
 
 export async function publish(result, approval, output) {

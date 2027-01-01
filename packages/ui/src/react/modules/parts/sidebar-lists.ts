@@ -76,6 +76,10 @@ export type Parts = {
   /** @preserve */
   "sidebar.feed.history.loading": { label: string }
   /** @preserve */
+  "sidebar.feed.history.preview": { label: string; count: number; failed: boolean }
+  /** @preserve */
+  "sidebar.feed.history.preview.row": {}
+  /** @preserve */
   "sidebar.feed.history.failed": { label: string }
   /** @preserve */
   "sidebar.feed.history.retry": { label: string }

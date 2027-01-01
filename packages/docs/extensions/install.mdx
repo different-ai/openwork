@@ -63,6 +63,32 @@ node -p 'require(process.argv[1]).client.code' "$out/release.json"
 
 Read the generated code as well as the source, permissions, ID and version. The **release digest** covers the entire release including the optional backend. The client hash only covers JavaScript. A digest verifies content, so authenticate the publisher separately.
 
+### Start a Cloud chat for an assignment
+
+In [Swarm Office](https://github.com/different-ai/openwork/tree/dev/examples/modules/swarm-office), each brief opens a separate private conversation. Build and install that folder as above. Add a `sessions` purpose to `openwork.json`, for example `"sessions": "Send the selected brief as the first message."` Review it alongside the client code. The member needs Desktop or the OpenWork Web `/session` shell, the assigned release, Cloud chats enabled and OpenWork Web access.
+
+Call the optional `PageProps.sessions` to start and control chats. Save the returned reference **before** opening the chat:
+
+```tsx
+if (!sessions) return
+const { ref } = await sessions.create({
+  requestId: "interviews", title: "Interview guide",
+  prompt: "Draft five questions for an interview with a video editor."
+})
+localStorage.setItem(`office:${sessions.storageKey}:interviews`, ref)
+await sessions.open(ref)
+```
+
+`sessions.create({ requestId?, title, prompt?, computerId? })` starts a private Cloud chat and shows the title, optional first message and computer label for confirmation. Omit `prompt` to create an empty chat, or omit `requestId` to generate a one-off ID. When computer selection is enabled, `sessions.computers()` lists the member’s eligible Cloud chat computers (or `[]` when disabled); pass a selected `computerId` to `create`, or omit it to use the default.
+
+`sessions.open(ref)` reopens the native conversation, and `sessions.find(requestId)` recovers a previously created chat’s `ref` across devices or after cleared local storage. Save the opaque `ref` as the chat link in per-member state; if opening fails, surface the error rather than automatically creating a replacement. Request IDs are scoped to the organization, member and extension across release updates.
+
+Call `sessions.send(ref, { requestId?, prompt, delivery? })` to send a follow-up (pass `delivery: "queue"` or `"steer"` when a run is already active), or `sessions.stop(ref)` to stop an active run. Pass a stable `requestId` when you want retries to be idempotent.
+
+Use `sessions.get(ref)` to read a structured summary and `sessions.subscribe(ref, onState, { onError? })` to watch for live updates. The summary reports `status` (`idle`, `working`, `needs_input` or `error`), `waitingFor`, `latestStep`, `computerId`, optional `questionCount` and `errorCode`, never a transcript. Call the function returned by `subscribe` when the view no longer needs updates.
+
+Keep Goals, Missions or Kanban cards in extension state and let native Cloud chats own durable execution and conversation history. Tool permissions stay in native chat; no Personal Agent identity, agent-callable tool or local service is supplied. Removing access blocks the extension, not the member’s existing conversation. As with all installed React clients, approval is a user interaction, not a sandbox for untrusted code.
+
 ### Guide Mac permission setup
 
 Use `openwork:permissions` only to help the person set up OpenWork Computer Use on the local Mac. It does **not** give the extension a screenshot, accessibility tree, keyboard or pointer access. To request an actual video or audio track, use the media API instead. Never request Accessibility or Screen Recording just to record audio.

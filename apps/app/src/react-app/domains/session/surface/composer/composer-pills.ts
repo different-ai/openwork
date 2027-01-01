@@ -10,6 +10,7 @@ import {
   personalAgentMentionPrompt,
   personalAgentMentionText,
 } from "./personal-agent-token";
+import { encodeExtensionItemToken, extensionItemPrompt, extensionItemText, parseExtensionItemToken } from "./extension-item-token";
 import {
   encodeSessionReferenceToken,
   parseSessionReferenceToken,
@@ -23,13 +24,14 @@ export type ComposerPill =
   | { kind: "connector"; name: string }
   | { kind: "computer"; target: ComputerTarget }
   | { kind: "session"; workspaceId: string; sessionId: string; title: string }
-  | { kind: "personal-agent"; agentId: string; name: string };
+  | { kind: "personal-agent"; agentId: string; name: string }
+  | { kind: "extension-item"; extensionId: string; workspaceId: string; name: string };
 
-type ComposerPillPart = Extract<ComposerPart, { type: "skill" | "connect-skill" | "connector" | "computer" | "session" | "personal-agent" }>;
+type ComposerPillPart = Extract<ComposerPart, { type: "skill" | "connect-skill" | "connector" | "computer" | "session" | "personal-agent" | "extension-item" }>;
 
-export const COMPOSER_DRAFT_TOKEN_RE = /(\[attachment [^\]]+\]|\[pasted text [^\]]+\]|\[connect-skill [^\]]+\]|\[skill [^\]]+\]|\[connector [^\]]+\]|\[session [^\]\n]+\]|\[personal-agent [^\]\n]+\]|@[^\s@]+)/;
+export const COMPOSER_DRAFT_TOKEN_RE = /(\[attachment [^\]]+\]|\[pasted text [^\]]+\]|\[connect-skill [^\]]+\]|\[skill [^\]]+\]|\[connector [^\]]+\]|\[session [^\]\n]+\]|\[personal-agent [^\]\n]+\]|\[extension-item [^\]\n]+\]|@[^\s@]+)/;
 
-export const COMPOSER_PILL_TOKEN_GLOBAL_RE = /\[connect-skill [^\]]+\]|\[skill [^\]]+\]|\[connector [^\]]+\]|\[session [^\]\n]+\]|\[personal-agent [^\]\n]+\]/g;
+export const COMPOSER_PILL_TOKEN_GLOBAL_RE = /\[connect-skill [^\]]+\]|\[skill [^\]]+\]|\[connector [^\]]+\]|\[session [^\]\n]+\]|\[personal-agent [^\]\n]+\]|\[extension-item [^\]\n]+\]/g;
 
 const SKILL_TOKEN_RE = /^\[skill (.+)\]$/;
 
@@ -44,6 +46,8 @@ export function parseComposerPillToken(segment: string): ComposerPill | null {
   if (session) return { kind: "session", ...session };
   const personalAgent = parsePersonalAgentToken(segment);
   if (personalAgent) return { kind: "personal-agent", ...personalAgent };
+  const extensionItem = parseExtensionItemToken(segment);
+  if (extensionItem) return { kind: "extension-item", ...extensionItem };
   const skill = segment.match(SKILL_TOKEN_RE)?.[1];
   return skill ? { kind: "skill", name: skill } : null;
 }
@@ -62,6 +66,8 @@ export function composerPillFromPart(part: ComposerPillPart): ComposerPill {
       return { kind: "session", workspaceId: part.workspaceId, sessionId: part.sessionId, title: part.title };
     case "personal-agent":
       return { kind: "personal-agent", agentId: part.agentId, name: part.name };
+    case "extension-item":
+      return { kind: "extension-item", extensionId: part.extensionId, workspaceId: part.workspaceId, name: part.name };
   }
 }
 
@@ -79,6 +85,8 @@ export function composerPillToken(pill: ComposerPill): string {
       return encodeSessionReferenceToken(pill) ?? "";
     case "personal-agent":
       return encodePersonalAgentToken(pill) ?? "";
+    case "extension-item":
+      return encodeExtensionItemToken(pill) ?? "";
   }
 }
 
@@ -90,9 +98,19 @@ export function composerPillText(pill: ComposerPill): string {
       return sessionReferenceText(pill);
     case "personal-agent":
       return personalAgentMentionText(pill);
+    case "extension-item":
+      return extensionItemText(pill);
     default:
       return composerPillToken(pill);
   }
+}
+
+export function composerDraftTitle(draft: string): string {
+  return draft.replace(COMPOSER_PILL_TOKEN_GLOBAL_RE, (token) => {
+    const pill = parseComposerPillToken(token);
+    if (!pill) return token;
+    return pill.kind === "skill" ? `/${pill.name}` : pill.kind === "connector" ? pill.name : composerPillText(pill);
+  }).trim();
 }
 
 export function composerPillTitle(pill: ComposerPill): string {
@@ -109,6 +127,8 @@ export function composerPillTitle(pill: ComposerPill): string {
       return `Task: ${pill.title || pill.sessionId}`;
     case "personal-agent":
       return `Agent: ${pill.name}`;
+    case "extension-item":
+      return pill.name;
   }
 }
 
@@ -126,6 +146,8 @@ export function composerPillInstruction(pill: ComposerPill): string {
       return sessionReferencePrompt(pill);
     case "personal-agent":
       return personalAgentMentionPrompt(pill);
+    case "extension-item":
+      return extensionItemPrompt(pill);
   }
 }
 
@@ -137,7 +159,7 @@ export function composerPillTextMetadata(pill: ComposerPill): Record<string, unk
   return {
     openworkComposerPill: pill,
     ...(pill.kind === "connect-skill" ? { openworkComposerToken: encodeConnectSkillToken(pill) } : {}),
-    ...(pill.kind === "session" || pill.kind === "personal-agent" ? { openworkComposerToken: composerPillToken(pill) } : {}),
+    ...(pill.kind === "session" || pill.kind === "personal-agent" || pill.kind === "extension-item" ? { openworkComposerToken: composerPillToken(pill) } : {}),
   };
 }
 
@@ -194,6 +216,15 @@ export function readComposerPill(value: unknown): ComposerPill | null {
     const parsed = token ? parsePersonalAgentToken(token) : null;
     return parsed ? { kind, ...parsed } : null;
   }
+  if (kind === "extension-item") {
+    const extensionId = stringField(value, "extensionId");
+    const workspaceId = stringField(value, "workspaceId");
+    const name = stringField(value, "name");
+    if (!extensionId || !workspaceId || !name) return null;
+    const token = encodeExtensionItemToken({ extensionId, workspaceId, name });
+    const parsed = token ? parseExtensionItemToken(token) : null;
+    return parsed ? { kind, ...parsed } : null;
+  }
   return null;
 }
 
@@ -227,6 +258,7 @@ function getPillMatchers(): PillMatcher[] {
     { re: /\[skill [^\]\n]+\]/g, toPill: (match) => parseComposerPillToken(match[0]) },
     { re: /\[session [^\]\n]+\]/g, toPill: (match) => parseComposerPillToken(match[0]) },
     { re: /\[personal-agent [^\]\n]+\]/g, toPill: (match) => parseComposerPillToken(match[0]) },
+    { re: /\[extension-item [^\]\n]+\]/g, toPill: (match) => parseComposerPillToken(match[0]) },
     { re: templateRegExp(skillInstruction), toPill: (match) => match[1] ? { kind: "skill", name: match[1] } : null },
     ...CONNECTOR_PROMPT_HISTORY.map((render): PillMatcher => ({
       re: templateRegExp(render),

@@ -329,10 +329,13 @@ export function LibraryConnectorCatalogPage(props: {
 }
 
 export function LibraryConnectorSetupPage(props: {
+  dialog?: boolean;
+  onDismiss?: () => void;
   guided?: boolean;
   preset: DenExternalMcpPreset;
   canSetUpOrganizationApp: boolean;
   onSetUpInCloud?: () => void;
+  internalSetup?: boolean;
   onBack: () => void;
   onCatalog: () => void;
   onSubmit: (input: LibraryConnectorSetupInput) => Promise<void>;
@@ -383,8 +386,8 @@ export function LibraryConnectorSetupPage(props: {
       ? (
         <PublicPart path="library.setup.cloud" value={{ disabled: !props.onSetUpInCloud }}>
           <Button type="button" disabled={!props.onSetUpInCloud} onClick={() => props.onSetUpInCloud?.()}>
-            {t("extensions.connector_set_up_in_cloud")}
-            <ArrowUpRight size={14} aria-hidden="true" />
+            {props.internalSetup ? t("extensions.connector_set_up_admin") : t("extensions.connector_set_up_in_cloud")}
+            {props.internalSetup ? <ArrowRight size={14} aria-hidden="true" /> : <ArrowUpRight size={14} aria-hidden="true" />}
           </Button>
         </PublicPart>
       )
@@ -416,6 +419,8 @@ export function LibraryConnectorSetupPage(props: {
 
   return (
     <LibraryPage
+      dialog={props.dialog}
+      onDismiss={props.onDismiss}
       title={t("extensions.connector_setup_title", { name: preset.displayName })}
       subtitle={connectorSummary(preset)}
       icon={<ConnectorIcon preset={preset} size="md" guided={props.guided} />}
@@ -426,9 +431,9 @@ export function LibraryConnectorSetupPage(props: {
       footerNote={needsOrganizationApp ? undefined : t("extensions.add_page_just_me_note")}
       actions={(
         <>
-          <PublicPart path="library.setup.cancel" value={{ label: props.guided ? t("extensions.connector_go_back") : t("common.cancel"), disabled: busy }}>
+          <PublicPart path="library.setup.cancel" value={{ label: props.guided && !props.dialog ? t("extensions.connector_go_back") : t("common.cancel"), disabled: busy }}>
             {({ label }) => (
-              <Button type="button" variant="outline" disabled={busy} onClick={props.guided ? props.onCatalog : props.onBack}>{label}</Button>
+              <Button type="button" variant="outline" disabled={busy} onClick={props.onDismiss ?? (props.guided ? props.onCatalog : props.onBack)}>{label}</Button>
             )}
           </PublicPart>
           {primaryAction}

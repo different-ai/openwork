@@ -76,6 +76,26 @@ declare module "openwork:workspace" {
     path: Path
   }
   export type Person = { memberId: string; name: string; role: Role; resources?: readonly Rule[] }
+  export type Teammate = { memberId: string; name: string; email: string; assigned: boolean }
+  export type TeamOption = { teamId: string; name: string }
+  export type AccessReport = {
+    source: "direct" | "teams" | "blocked" | "none" | "unassigned" | "unavailable"
+    role?: Role
+    teams: readonly string[]
+    total: number
+    read: number
+    update: number
+    remove: number
+    ask: boolean
+    assistant: number
+    assistantPeople: boolean
+  }
+  export type SharingProps = {
+    space: Workspace
+    noun: string
+    items: readonly { id: string; label: string }[]
+    selected?: string
+  }
   export type GuestLink = {
     id: string
     url: string
@@ -92,6 +112,26 @@ declare module "openwork:workspace" {
     data: Fields
     canUpdate: boolean
     canDelete: boolean
+  }
+  export type GuestPreview = {
+    sponsor: { memberId: string; name: string }
+    email: string
+    mode: "collection" | "app"
+    revision: number
+    expiresAt: string
+    replace?: string
+    ended: number
+    page: Pick<GuestPageProps, "name" | "rows" | "creatable">
+    confirm(): Promise<void>
+  }
+  export type GuestReviewProps = {
+    space: Workspace
+    email: string
+    access: string | Invitation
+    linkId?: string
+    disabled?: boolean
+    onPendingChange?(busy: boolean): void
+    onSaved(): void
   }
   export type GuestPageProps = {
     name: string
@@ -119,14 +159,20 @@ declare module "openwork:workspace" {
     canInviteToApp: boolean
     canAsk: boolean
     can(path: Path, action: Action): boolean
+    reference(record?: RecordRef): { workspaceId: string; recordId?: string }
+    recordPath(recordId: string): Path | null
     refresh(): Promise<void>
     create(name: string): Promise<string>
+    people(): Promise<readonly Teammate[]>
+    teamOptions(): Promise<readonly TeamOption[] | null>
+    explain(memberId: string, recordId?: string): Promise<AccessReport>
     share(email: string, access: Exclude<Role, "admin" | "limited"> | Access): Promise<void>
     shareTeam(teamId: string, access: Access): Promise<void>
     revokeTeam(teamId: string): Promise<void>
     setAgentAccess(access: Access | null): Promise<void>
     revoke(memberId: string): Promise<void>
     invite(email: string, access: string | Invitation): Promise<void>
+    previewGuest(email: string, access: string | Invitation, linkId?: string): Promise<GuestPreview>
     changeGuest(id: string, access: Access): Promise<void>
     withdraw(id: string): Promise<void>
     delete(): Promise<void>
@@ -139,11 +185,19 @@ declare module "openwork:workspace" {
     update(row: Row<T>, data: T): Promise<void>
     remove(row: Row<T>): Promise<void>
   }
+  export type RecordRef = { id: string; revision: number }
+  export type QuestionOptions = { model: string; collect?: string }
+  export type PreparedQuestion = {
+    bytes: number
+    limit: number
+    send(options: QuestionOptions): Promise<void>
+  }
   export type SharedAgent = {
     turns: readonly (Turn & { reply: string })[]
     pending: (Turn & { expiresAt: string }) | null
     models(): Promise<readonly { id: string; name: string }[]>
-    send(message: string, options: { model: string; collect?: string }): Promise<void>
+    prepare(message: string, selection: { records: readonly RecordRef[] }): PreparedQuestion | null
+    send(message: string, options: QuestionOptions): Promise<void>
     stop(): Promise<void>
   }
   export type WorkspaceHooks = {
@@ -156,4 +210,6 @@ declare module "openwork:workspace" {
   export const useCollection: WorkspaceHooks["useCollection"]
   export const usePresence: WorkspaceHooks["usePresence"]
   export const useAgent: WorkspaceHooks["useAgent"]
+  export function WorkspaceSharing(props: SharingProps): import("react").ReactElement | null
+  export function GuestReview(props: GuestReviewProps): import("react").ReactElement | null
 }

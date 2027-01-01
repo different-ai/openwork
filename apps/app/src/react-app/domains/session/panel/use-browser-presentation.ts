@@ -1,7 +1,4 @@
 import * as React from "react";
-import { activeBrowserTabIdForSession, browserTabsForSession } from "@openwork/browser-tabs";
-
-import type { BrowserStatePayload } from "@/app/lib/desktop";
 
 import { useUiStateStore, type SidePanelItem } from "../../../shell/ui-state-store";
 import {
@@ -11,6 +8,7 @@ import {
   type BrowserPresentation,
   type BrowserPresentationMode,
 } from "./browser-presentation-store";
+import { subscribeBrowserSession } from "./browser-session-state";
 import { browserNeedsPerson, browserStatusLabel } from "./browser-status";
 import { useActivePanelTab, usePanelTabStore, useSessionPanelState, type BrowserPanelTab } from "./panel-tab-store";
 import { NO_SESSION_SIDE_PANEL_KEY, getSidePanelSessionKey } from "./side-panel-session";
@@ -81,17 +79,7 @@ export function useBrowserPresentationController({
     if (!enabled) return;
     const browser = getElectronBrowser();
     if (!browser) return;
-    let disposed = false;
-    const apply = (state: BrowserStatePayload) => {
-      if (disposed) return;
-      const sessionTabs = browserTabsForSession(state.tabs ?? [], sessionKey);
-      setNativeActiveTabId(activeBrowserTabIdForSession(state, sessionKey, sessionTabs));
-    };
-    const unsubscribe = browser.onStateChange?.(apply);
-    void browser.getState?.().then((state) => {
-      if (state) apply(state);
-    }).catch(() => undefined);
-    return () => { disposed = true; unsubscribe?.(); };
+    return subscribeBrowserSession(browser, sessionKey, (_tabs, activeId) => setNativeActiveTabId(activeId));
   }, [enabled, sessionKey]);
 
   const browserTabs = React.useMemo(

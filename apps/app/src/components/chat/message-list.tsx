@@ -110,7 +110,7 @@ import {
 } from "@/components/ui/message"
 import { Tool } from "@/components/ui/tool"
 import { CapabilityCallLine } from "@/components/chat/capability-call-line"
-import { CodeModeTool, isSilentCodeModePart } from "@/components/chat/code-mode-tool"
+import { CodeModeTool, isLookupScript } from "@/components/chat/code-mode-tool"
 import { CreatedSkillCard, CreatedSkillsContext, useCreatedSkills, type CreatedSkillsContextValue } from "@/components/chat/created-skill-card"
 import { readCreatedSkillAccess } from "@/components/chat/created-skill-access"
 import { collectCreatedSkills, type ConfirmedSkillAccess, type CreatedSkillsModel } from "@/lib/created-skill"
@@ -457,11 +457,60 @@ function ProposalCard({ part }: { part: DynamicToolUIPart }) {
 
 const isEmptyMessage = (message: UIMessage): boolean => message.parts.length === 0
 
-function isSilentAppLookup(part: DynamicToolUIPart): boolean {
-  if (part.state !== "output-available") return false
+function useUnchangedFor(value: string, delayMs: number): boolean {
+  const [store] = React.useState(() => ({ settled: "" }))
+  const subscribe = React.useCallback((notify: () => void) => {
+    const timer = window.setTimeout(() => {
+      store.settled = value
+      notify()
+    }, delayMs)
+    return () => window.clearTimeout(timer)
+  }, [store, value, delayMs])
+  return React.useSyncExternalStore(subscribe, () => store.settled === value)
+}
+
+const LOOKUP_ROW_DELAY_MS = 1_000
+
+type LookupRows = { quick: ReadonlySet<string>; kept: string | null }
+
+function isAppLookup(part: DynamicToolUIPart): boolean {
+  if (part.state !== "output-available" && !isToolPartInFlight(part)) return false
   if (part.toolName === "openwork_context") return true
   const catalogSearch = part.toolName === "search" || part.toolName.endsWith("search_capabilities")
   return catalogSearch && connectionFromChatToolPart(part, { allowDiscovery: true }) === null
+}
+
+function isLookup(part: DynamicToolUIPart): boolean {
+  return isLookupScript(part) || isAppLookup(part)
+}
+
+function isHiddenLookup(part: DynamicToolUIPart, rows: LookupRows): boolean {
+  if (!isLookup(part)) return false
+  return isToolPartInFlight(part) ? rows.quick.has(part.toolCallId) : rows.kept !== part.toolCallId
+}
+
+function currentTurnLookups(messages: UIMessage[]): { running: string; lastStep: string | null } {
+  const turn = messages.slice(messages.findLastIndex((message) => message.role === "user") + 1)
+    .flatMap((message) => message.role === "assistant" ? message.parts : [])
+  const last = turn.findLast((part) => isToolUIPart(part) || (part.type === "text" && part.text.trim().length > 0))
+  const running = new Set(turn.flatMap((part) => part.type === "dynamic-tool" && isToolPartInFlight(part) && isLookup(part) ? [part.toolCallId] : []))
+  return { running: [...running].join("\n"), lastStep: last?.type === "dynamic-tool" ? last.toolCallId : null }
+}
+
+const NO_TURN = { running: "", lastStep: null }
+
+function useLookupRows(messages: UIMessage[], live: boolean): LookupRows {
+  const { running, lastStep } = React.useMemo(() => live ? currentTurnLookups(messages) : NO_TURN, [messages, live])
+  const [slow, setSlow] = React.useState("")
+  const tookAMoment = useUnchangedFor(running, LOOKUP_ROW_DELAY_MS)
+  if (running && tookAMoment && slow !== running) setSlow(running)
+  return React.useMemo(() => {
+    const shown = new Set(slow.split("\n"))
+    return {
+      quick: new Set(running.split("\n").filter((id) => !shown.has(id))),
+      kept: lastStep && shown.has(lastStep) ? lastStep : null,
+    }
+  }, [running, lastStep, slow])
 }
 
 function isFailedStep(part: ToolUIPart | DynamicToolUIPart): boolean {
@@ -486,12 +535,12 @@ export function turnAnswered(proseItems: readonly UIMessageWithIndex[]): boolean
     && message.parts.some((part) => part.type === "text" && part.text.trim().length > 0))
 }
 
-function withoutSilentSteps(messages: UIMessage[]): UIMessage[] {
+function withoutSilentSteps(messages: UIMessage[], lookups: LookupRows): UIMessage[] {
   let changed = false
   const next = messages.flatMap((message) => {
     if (message.role !== "assistant") return [message]
     const parts = message.parts.filter((part) => !(part.type === "dynamic-tool"
-      && (part.toolName === "use_private_values" || isSilentCodeModePart(part) || isSilentAppLookup(part) || isRemoteThreadStatusCheck(part))))
+      && (part.toolName === "use_private_values" || isHiddenLookup(part, lookups) || isRemoteThreadStatusCheck(part))))
     if (parts.length === message.parts.length) return [message]
     changed = true
     return parts.length > 0 ? [{ ...message, parts }] : []
@@ -638,7 +687,7 @@ export function FileMessage({ part, tone }: FileMessageProps) {
           src={part.url}
           alt={title}
           loading="lazy"
-          decoding="async"
+          decoding="sync"
           previewMaxWidth={280}
           previewMaxHeight={160}
           className="rounded-xl border border-border/70"
@@ -1754,10 +1803,19 @@ function plainStepLabel(label: string, running: boolean): string {
 }
 
 const NO_IMAGES: ReadImage[] = []
+const RECAP_DELAY_MS = 3_000
 
-function StepRun({ label: recap, current, thought, progress, count, duration, children, compact = false, live = false, standaloneTask, opened, images = NO_IMAGES }: {
+function useSteadyLabel(label: string, step: string | null): string {
+  const [shown, setShown] = React.useState(label)
+  const settled = useUnchangedFor(step === null ? "" : `${step}: ${label}`, RECAP_DELAY_MS)
+  const next = step === null || settled ? label : shown
+  if (next !== shown) setShown(next)
+  return next
+}
+
+function StepRun({ label: recap, current, thought, progress, count, duration, children, compact = false, live = false, betweenSteps = false, standaloneTask, opened, images = NO_IMAGES }: {
   images?: ReadImage[]
-  label: string; current?: string; thought?: string; progress?: string; count?: string | null; duration?: string | null; children: React.ReactNode; compact?: boolean; live?: boolean
+  label: string; current?: string; thought?: string; progress?: string; count?: string | null; duration?: string | null; children: React.ReactNode; compact?: boolean; live?: boolean; betweenSteps?: boolean
   standaloneTask?: boolean; opened?: { key: string; rows: Set<string> }
 }) {
   const [open, setOpenState] = React.useState(() => Boolean(opened?.rows.has(opened.key)))
@@ -1767,9 +1825,12 @@ function StepRun({ label: recap, current, thought, progress, count, duration, ch
     setOpenState(next)
   }
   const [viewing, setViewing] = React.useState<number | null>(null)
-  if (compact && live && !count) return null
   const clock = compact && live && !standaloneTask ? React.use(LiveClockContext) : null
-  const label = compact && live ? current ?? (clock ? thought ?? progress ?? "Working" : recap) : recap
+  const label = useSteadyLabel(
+    compact && live ? current ?? (clock ? thought ?? progress ?? "Working" : recap) : recap,
+    clock && betweenSteps && count && !current && !thought ? count : null,
+  )
+  if (compact && live && !count) return null
   const summary = clock ? `${label}, in progress` : compact ? [label, count, duration].filter(Boolean).join(" · ") : label
 
   return (
@@ -2243,6 +2304,7 @@ function MessageGroup({
         <StepRun
           key="activity"
           compact live={isLiveGroup} standaloneTask={standaloneTask}
+          betweenSteps={Boolean(latestStep && isToolUIPart(latestStep))}
           images={liveBundle.steps.flatMap(readImagesOf)}
           opened={rowOpened}
           label={liveBundle.label ?? (currentNotices.length ? noticeUpdates(currentNotices.length) : "Working")}
@@ -2463,7 +2525,8 @@ export function MessageList({ messages: transcript, messageIdReplacements, statu
     return () => window.clearInterval(interval)
   }, [activityActive, runStartedAt, syncDegraded, runWaits])
   const latestUserMessageId = React.useMemo(() => messages.findLast((message) => message.role === "user")?.id, [messages])
-  const visibleMessages = React.useMemo(() => dedupeRenderedTurnErrors(joinRecoveredReplies(withoutSilentSteps(messages))), [messages]);
+  const lookups = useLookupRows(messages, runActive)
+  const visibleMessages = React.useMemo(() => dedupeRenderedTurnErrors(joinRecoveredReplies(withoutSilentSteps(messages, lookups))), [messages, lookups]);
   const retryable = React.useMemo(() => {
     const error = status === "ready" ? latestSessionErrorMessage(visibleMessages) : undefined
     return error ? { id: error.id, progress: failedTurnProgress(visibleMessages, error) } : undefined

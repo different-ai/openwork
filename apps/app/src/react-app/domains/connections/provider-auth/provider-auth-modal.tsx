@@ -1309,7 +1309,11 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
               <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
                 {props.organizationName ? <OrganizationMark name={props.organizationName} size="sm" /> : null}
                 <span className="truncate" title={`${props.organizationProviderCount === 1 ? "1 provider" : `${props.organizationProviderCount} providers`} already included by ${props.organizationName || "your organization"}`}>{props.organizationProviderCount} included by {props.organizationName || "your organization"}</span>
-                {props.onOpenDen ? <><span aria-hidden>·</span><button type="button" className="shrink-0 font-medium text-dls-text underline-offset-2 hover:underline" onClick={props.onOpenDen}>Manage in Den</button></> : null}
+                {props.onOpenDen ? (
+                  <PublicPart path="settings.providers.cloud.open" value={{ label: "Manage in AI Gateway" }}>
+                    {({ label }) => <><span aria-hidden>·</span><button type="button" className="shrink-0 font-medium text-dls-text underline-offset-2 hover:underline" onClick={props.onOpenDen}>{label}</button></>}
+                  </PublicPart>
+                ) : null}
               </div>
             ) : <span className="text-xs text-muted-foreground">{props.submitting ? submittingLabel() : "Keys stay on this device."}</span>}
             <PublicPart path="connections.provider.picker.shortcuts" value={{}}>

@@ -4,6 +4,7 @@ import { AudioLines, MapPinned, Mic, NotebookPen, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 export type SourceUI = {
+  invalidItemLink?: boolean;
   resolved: Composition;
   apps: readonly AppIdentity[];
   app: ClientApp;

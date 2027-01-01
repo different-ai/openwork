@@ -24,7 +24,7 @@ export function normalizeActor(actor: Actor) {
   }
 }
 
-async function activeMember(database: FeatureDatabase, actor: ReturnType<typeof normalizeActor>, lock?: "update") {
+export async function activeMember(database: FeatureDatabase, actor: ReturnType<typeof normalizeActor>, lock?: "update") {
   const query = database.select({ role: MemberTable.role }).from(MemberTable).where(and(
     eq(MemberTable.id, actor.memberId),
     eq(MemberTable.organizationId, actor.organizationId),

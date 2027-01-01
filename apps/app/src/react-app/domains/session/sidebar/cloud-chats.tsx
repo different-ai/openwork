@@ -27,7 +27,7 @@ import { RenameSessionModal } from "../modals/rename-session-modal"
 import { useCloudChatAccess } from "../status/use-desktop-feature"
 import { SidebarGlyphSlot, SIDEBAR_SECTION_LABEL } from "./sidebar-lanes"
 import { warmCloudChat } from "../remote-threads/cloud-chat-open"
-import { rememberRemoteHelperOrigin } from "../remote-threads/remote-helper-navigation"
+import { rememberCloudChat } from "../remote-threads/remote-helper-navigation"
 import { updateCloudThreadTitle } from "../remote-threads/remote-thread-store"
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope"
 import { snapshotKey } from "../sync/session-sync"
@@ -241,13 +241,7 @@ export function CloudChatSection({ client, org, scope, engine = null, activeId, 
     const store = useSessionManagementStore.getState()
     const row = cloudRowKey(scope, sessionId)
     if (store.unreadIds.includes(row)) store.clearUnread(row)
-    const key = `cloud:${sessionId}`
-    rememberRemoteHelperOrigin({
-      start: { cloudChat: true, key, target: "cloud", sessionId, title, ref: { sessionId },
-        toolCallId: key, prompt: null, computerId: null, workspaceId: null },
-      owner: { sessionId: "", workspaceId: "" }, parentTitle: null,
-    }, scope)
-    onOpen(key)
+    onOpen(rememberCloudChat(scope, sessionId, title))
   }
   const create = useMutation({
     mutationKey,

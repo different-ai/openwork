@@ -1,5 +1,6 @@
 /** @jsxImportSource react */
-import { CheckCircle2, ChevronLeft, ChevronRight, ExternalLink, Loader2, MessageCircle, Share2 } from "lucide-react";
+import { CheckCircle2, ChevronLeft, ChevronRight, Ellipsis, ExternalLink, Eye, EyeOff, Loader2, MessageCircle, Share2 } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
   Card,
   CardContent,
@@ -16,6 +17,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { ScrollArea, ScrollAreaViewport } from "@/components/ui/scroll-area";
 import {
   Table,
@@ -85,6 +87,7 @@ export type ExtensionDetailModalProps = {
   onHide?: () => void;
   onShow?: () => void;
   configSlot?: React.ReactNode;
+  managementAction?: React.ReactNode;
   showEnablementCard?: boolean;
   size?: "default" | "wide";
   presentation?: "dialog" | "page";
@@ -220,6 +223,7 @@ export function ExtensionDetailModal({
   onHide,
   onShow,
   configSlot,
+  managementAction,
   showEnablementCard = true,
   size = "default",
   presentation = "dialog",
@@ -267,6 +271,10 @@ export function ExtensionDetailModal({
     </span>
   );
 
+  const page = presentation === "page";
+  const setup = !connected && onConnect;
+  const visibilityAction = hidden ? onShow : onHide;
+  const more = page && (moreActions || managementAction || onShare || visibilityAction || (setup && onChat) || (connected && (onReconnect || onUninstall)));
   const header = (
     <div className="flex min-w-0 items-start gap-4">
       <div className="relative shrink-0">
@@ -302,16 +310,59 @@ export function ExtensionDetailModal({
           </>
         )}
       </div>
-      {onShare || onChat || moreActions ? (
+      {more || moreActions || onShare || onChat || (page && setup) ? (
         <div className="flex shrink-0 items-center gap-2">
-          {moreActions}
-          {onShare ? (
-            <Button variant="ghost" size="sm" onClick={onShare}>
+          {more ? (
+            <DropdownMenu>
+              <PublicPart path="library.detail.actions" value={{ label: t("extensions.more_library_actions"), Icon: Ellipsis }}>
+                {({ label, Icon }) => (
+                  <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={label} />}>
+                    <Icon />
+                  </DropdownMenuTrigger>
+                )}
+              </PublicPart>
+              <DropdownMenuContent align="end" className="min-w-44">
+                {managementAction}
+                {moreActions}
+                {onShare && <PublicPart path="library.detail.menuItem" value={{ kind: "share", label: t("extensions.detail_share") }}>
+                  {({ label }) => <DropdownMenuItem onClick={onShare}><Share2 />{label}</DropdownMenuItem>}
+                </PublicPart>}
+                {setup && onChat && <PublicPart path="library.detail.menuItem" value={{ kind: "chat", label: t("extensions.detail_chat") }}>
+                  {({ label }) => <DropdownMenuItem onClick={onChat}><MessageCircle />{label}</DropdownMenuItem>}
+                </PublicPart>}
+                {visibilityAction && <PublicPart path="library.detail.menuItem" value={{ kind: hidden ? "show" : "hide", label: hidden ? "Show" : "Hide" }}>
+                  {({ label }) => <DropdownMenuItem onClick={() => { visibilityAction(); onClose(); }}>
+                    {hidden ? <Eye /> : <EyeOff />}{label}
+                  </DropdownMenuItem>}
+                </PublicPart>}
+                {connected && onReconnect && <PublicPart path="library.detail.menuItem" value={{ kind: "reconnect", label: connecting ? connectingLabel : reconnectLabel }}>
+                  {({ label }) => <DropdownMenuItem disabled={connecting} onClick={onReconnect}>{label}</DropdownMenuItem>}
+                </PublicPart>}
+                {connected && onUninstall && <>
+                  {(managementAction || onShare || visibilityAction || onReconnect) && <DropdownMenuSeparator />}
+                  <PublicPart path="library.detail.menuItem" value={{ kind: "remove", label: uninstallLabel ?? (taxonomy === "connection" || taxonomy === "mcp" ? t("extensions.detail_disconnect") : t("extensions.detail_remove")) }}>
+                    {({ label }) => <DropdownMenuItem variant="destructive" disabled={connecting} onClick={() => { onUninstall(); if (closeOnUninstall) onClose(); }}>
+                      {label}
+                    </DropdownMenuItem>}
+                  </PublicPart>
+                </>}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
+          {!page && moreActions}
+          {!page && onShare ? (
+            <Button variant="outline" size="sm" onClick={onShare}>
               <Share2 data-icon="inline-start" />
               {t("extensions.detail_share")}
             </Button>
           ) : null}
-          {onChat ? (
+          {page && setup ? (
+            <PublicPart path="library.detail.connect" value={{ label: connecting ? connectingLabel : connectLabel, busy: Boolean(connecting) }}>
+              {({ label }) => <Button size="sm" onClick={setup} disabled={connecting}>
+                {connecting && <Loader2 className="animate-spin" />}{label}
+              </Button>}
+            </PublicPart>
+          ) : onChat ? (
             <Button size="sm" onClick={onChat}>
               <MessageCircle data-icon="inline-start" />
               {t("extensions.detail_chat")}
@@ -600,6 +651,7 @@ export function ExtensionDetailModal({
       ) : null}
 
       {configSlot}
+      {!page && managementAction}
     </div>
   );
 
@@ -631,11 +683,9 @@ export function ExtensionDetailModal({
         ) : null}
       </div>
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-        {presentation === "dialog" ? (
-          <DialogClose render={<Button variant="outline" />}>
-            Close
-          </DialogClose>
-        ) : null}
+        <DialogClose render={<Button variant="outline" />}>
+          Close
+        </DialogClose>
         {connected && onReconnect ? (
           <Button
             variant="outline"
@@ -704,9 +754,6 @@ export function ExtensionDetailModal({
         {header}
         <div className="min-h-0 flex-1">
           {body}
-        </div>
-        <div className="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          {footerActions}
         </div>
       </div>
     );

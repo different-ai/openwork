@@ -34,6 +34,12 @@ async function fixture(run: (proxy: (method: string, path: string, body?: unknow
   const engine = await serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
     const url = new URL(request.url);
     reads.push(`${request.method} ${url.pathname}`);
+    if (url.pathname === "/api/model") {
+      const variant = { id: "persistent", settings: { reasoningEffort: "disabled", apiKey: "private" } };
+      const astra = { id: "gpt-6.3-astra", providerID: "openai", variants: [variant] };
+      return Response.json({ data: [astra, { ...astra, providerID: "ipr_team" },
+        { ...astra, variants: [{ ...variant, disabled: true }] }] });
+    }
     if (url.pathname.startsWith("/auth/")) {
       assert.equal(request.method, "DELETE");
       assert.equal(request.headers.get("authorization"), `Basic ${Buffer.from("opencode:legacy").toString("base64")}`);
@@ -248,3 +254,12 @@ test("switch and rename a personal account after checking its provider and owner
     assert.deepEqual(reads.filter(item => !item.startsWith("GET")), ["POST /api/credential/cred_login/activate", "PATCH /api/credential/cred_login"]);
   });
 });
+
+test("the model proxy exposes only the native Astra effort marker and no provider settings", () => fixture(async proxy => {
+  const response = await proxy("GET", "/api/model");
+  assert.equal(response.status, 200);
+  const { data } = await response.json();
+  assert.deepEqual(data.map((model: { variants: unknown }) => model.variants), [
+    [{ id: "persistent", settings: { reasoningEffort: "disabled" } }], [], [],
+  ]);
+}));

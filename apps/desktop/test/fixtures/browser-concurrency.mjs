@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import path from "node:path";
-import { app, BrowserWindow, ipcMain, session } from "electron";
+import { app, BrowserWindow, ipcMain, nativeImage, session } from "electron";
 import { DRAFT_OWNER_KEY } from "@openwork/browser-tabs";
 import { createBrowserPanel } from "../../electron/browser-panel.mjs";
 
@@ -26,6 +26,10 @@ async function run() {
       referenceLoads++;
       if (offline) return response.destroy();
       response.end('<!doctype html><title>Reference</title><p>Reference page</p>');
+      return;
+    }
+    if (request.url === "/marks") {
+      response.end('<!doctype html><style>body{margin:0;background:#fff}i{position:absolute;left:420px;top:300px;width:60px;height:40px;background:#f00}</style><i onclick="document.title = [event.clientX, event.clientY]"></i>');
       return;
     }
     response.end('<!doctype html><label>Name<input></label><button onclick="this.textContent=document.querySelector(\'input\').value">Submit</button>');
@@ -70,6 +74,58 @@ async function run() {
       { type: "click", ref: page.elements.find(item => item.role === "button").ref },
     ],
   });
+
+  if (process.env.OPENWORK_BROWSER_SCENARIO === "scaled-screenshots") {
+    websiteRules = [];
+    assert.equal(await ui("refreshWebsiteRules()"), true);
+    await ui('selectSession("alpha")');
+    await ui('show("alpha")');
+    const opened = await task("alpha", "open", { url: url + "marks" });
+    const page = host.contentView.children[0].webContents;
+    const commands = [];
+    const send = page.debugger.sendCommand;
+    page.debugger.sendCommand = (method, ...rest) => { commands.push(method); return send.call(page.debugger, method, ...rest); };
+    const full = () => commands.splice(0).includes("Page.captureScreenshot");
+    const look = async (label) => {
+      const { image, observationId } = await capture("alpha", opened.tabId, label);
+      const picture = nativeImage.createFromBuffer(Buffer.from(image.data, "base64"));
+      const { width, height } = picture.getSize();
+      assert.deepEqual([width, height], [540, 400], label);
+      const pixels = picture.toBitmap();
+      const red = (x, y) => { const at = (y * width + x) * 4; return pixels[at + 2] > 200 && pixels[at + 1] < 60 && pixels[at] < 60; };
+      assert.deepEqual([[450, 320], [424, 304], [476, 336], [412, 320], [488, 320], [450, 290], [450, 350]].map(([x, y]) => red(x, y)),
+        [true, true, true, false, false, false, false], `${label}: the mark is where the page has it`);
+      return observationId;
+    };
+    await look("page at its own size");
+    assert.equal(full(), true, "an unscaled page is asked for in full");
+    await ui("resize(432)");
+    await delay(200);
+    await look("page drawn at 80%");
+    assert.equal(full(), false, "a scaled page on screen is copied as drawn");
+    await task("alpha", "act", { observationId: await look("page drawn at 80% again"), actions: [{ type: "click", x: 455, y: 325 }] });
+    assert.equal(full(), false);
+    assert.equal(page.getTitle(), "455,325", "a click placed from the screenshot lands there");
+    await ui("resize(150)");
+    await delay(200);
+    await look("page drawn too small to read");
+    assert.equal(full(), true, "a page drawn too small is asked for in full");
+    const hold = page.capturePage;
+    page.capturePage = () => new Promise(() => {});
+    await ui("resize(432)");
+    await delay(200);
+    await look("page that stopped drawing");
+    assert.equal(full(), true, "a page that is not drawing is asked for in full");
+    page.capturePage = hold;
+    await ui("hide()");
+    await look("page off screen");
+    assert.equal(full(), true, "a page off screen is asked for in full");
+    await ui('closeSession("alpha")');
+    panel.destroy();
+    server.close();
+    console.log("Scaled screenshots stayed still");
+    return;
+  }
 
   if (process.env.OPENWORK_BROWSER_SCENARIO === "phone-passkeys") {
     websiteRules = [];
