@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { useCollection, WorkspaceSharing, type Fields } from "openwork:workspace"
+import { GuestReview, useCollection, WorkspaceSharing, type Fields } from "openwork:workspace"
 import { type Props, useAction } from "./notebook"
 import { AppAccess } from "./app-access"
 
@@ -13,8 +13,10 @@ export function Access({ space, Button, items }: Props) {
     ...tasks.rows.map(row => ({ id: row.id, label: "Action · " + row.data.text.slice(0, 80) })),
   ]
   const [email, enter] = useState("")
+  const [reviewing, review] = useState(false)
   const { busy, run, issue } = useAction()
   const [copied, copy] = useState("")
+  const [notice, notify] = useState("")
   const [selected, select] = useState("")
   if (!space.canShare) return null
   const editing = selected === "new" || space.guests.some(link => link.id === selected)
@@ -26,15 +28,13 @@ export function Access({ space, Button, items }: Props) {
         {issue}
         {space.canInvite ? <div className="stack pad">
           <h2>Read-only guest link</h2>
-          <input type="email" aria-label="Guest email" placeholder="External email address" maxLength={255} disabled={busy}
+          <input type="email" aria-label="Guest email" placeholder="External email address" maxLength={255} disabled={busy || reviewing}
             value={email} onChange={event => enter(event.target.value)} />
           <p className="quiet">Guest links show the meeting title and all current and future notes to one verified external email for seven days. Copy the link to share it.</p>
-          <Button label="Create guest link" disabled={busy || !email.trim()} onClick={() => {
-            if (window.confirm("Share all notes, including future edits, with " + email.trim() + " for seven days?")) {
-              void run(async () => { await space.invite(email.trim(), "notes"); enter("") })
-            }
-          }}>Create guest link</Button>
+          <GuestReview space={space} email={email} access="notes" disabled={busy} onPendingChange={review}
+            onSaved={() => { enter(""); notify("Guest link ready. Copy it to share.") }} />
         </div> : <p className="quiet">External links require an eligible organization admin to own the meeting and an organization policy that allows sharing.</p>}
+        {notice && <p role="status">{notice}</p>}
         {space.guests.filter(link => !link.resources).map(link => <div className="line" key={link.id}>
           <span>{link.email} · expires {new Date(link.expiresAt).toLocaleDateString()}</span>
           <input aria-label="Guest link" readOnly value={link.url} onFocus={event => event.target.select()} />
@@ -42,7 +42,11 @@ export function Access({ space, Button, items }: Props) {
             await navigator.clipboard.writeText(link.url)
             copy(link.id)
           })}>{copied === link.id ? "Copied" : "Copy link"}</Button>
-          <Button label="Revoke link" disabled={busy} onClick={() => void run(() => space.withdraw(link.id))}>Revoke link</Button>
+          <Button label="Revoke link" disabled={busy} onClick={() => void run(async () => {
+            notify("")
+            await space.withdraw(link.id)
+            notify("Guest link revoked.")
+          })}>Revoke link</Button>
         </div>)}
       </>}
       <AppAccess space={space} Button={Button} selected={selected} select={select} />

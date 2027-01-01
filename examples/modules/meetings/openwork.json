@@ -1,7 +1,7 @@
 {
   "id": "shared-meetings",
   "name": "Meetings",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "guest": "guest.tsx",
   "client": "client.tsx",
   "permissions": [

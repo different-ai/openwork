@@ -158,6 +158,20 @@ test("an invited app and team can change only their own resources, without organ
   await amend({ ...group, resources: null })
 
   const invite = { op: "inviteApp", email: guest.email, resources: only, expiresIn: "30d" }
+  async function previewGuest(invitation: object) {
+    const result = await ok(owner, { op: "previewGuest", workspaceId, revision: (await open(owner)).revision, invitation })
+    assert.ok(result.kind === "guestPreview")
+    return result.preview
+  }
+  const preview = await previewGuest(invite)
+  assert.equal(preview.mode, "app")
+  assert.equal(preview.sponsor.memberId, owner.memberId)
+  assert.equal(preview.page.rows[0].canUpdate, true)
+  assert.equal(preview.page.rows[0].canDelete, false)
+  assert.equal(preview.page.rows.length, 1)
+  assert.equal((await open(owner)).guests.length, 0)
+  assert.equal(!!preview.replace, false)
+  assert.ok(!JSON.stringify(preview).includes("Confidential"))
   assert.equal((await call(editor, { ...invite, workspaceId, revision: (await open(owner)).revision })).status, 403)
   assert.equal((await call(owner, { ...invite, email: excluded.email, workspaceId, revision: (await open(owner)).revision })).status, 400)
   for (const resources of [[], [...only, ...only], [{ path: [], access: "editor" }],
@@ -184,6 +198,12 @@ test("an invited app and team can change only their own resources, without organ
   await verify(wrong.userId, true)
   assert.equal((await access("app", undefined, wrong.token)).status, 403)
   const program = await access("app")
+  assert.deepEqual(await read(), preview.page)
+  const replace = await previewGuest(invite)
+  assert.equal(replace.replace, link.id)
+  assert.equal((await call(owner, { ...invite, workspaceId, revision: replace.revision })).status, 409)
+  assert.equal((await call(owner, { ...invite, workspaceId, revision: replace.revision, replace: crypto.randomUUID() })).status, 409)
+  assert.equal((await access("read")).status, 200)
   assert.equal(program.status, 200, summary(program))
   assert.equal(guestOpen.parse(program.body).program.code, page)
   assert.ok(!program.text.includes(code) && !program.text.includes(owner.email))
@@ -214,15 +234,47 @@ test("an invited app and team can change only their own resources, without organ
   assert.equal(changed.origin, "guest")
   assert.ok(changed.by.startsWith("guest_") && !changed.by.includes(link.id))
   assert.deepEqual(changed.data, edit.data)
-  await amend({ op: "guestAccess", id, resources: [{ path: files, access: "viewer" }] })
+  const changedGrant = { op: "guestAccess", id, resources: [{ path: files, access: "viewer" }] }
+  const newScope = await previewGuest(changedGrant)
+  assert.equal(newScope.expiresAt, link.expiresAt)
+  assert.equal(newScope.page.rows.length, 2)
+  assert.equal((await read()).rows.length, 1)
+  await amend(changedGrant)
+  assert.deepEqual(await read(), newScope.page)
   assert.equal((await read()).rows.length, 2)
   assert.equal((await access("change", { ...edit, expected: changed.revision })).status, 403)
   await amend({ op: "guestAccess", id, resources: partial })
+  const broader = await previewGuest({ op: "guestAccess", id, resources: partial })
+  assert.deepEqual(await read(), broader.page)
+  assert.ok(broader.page.creatable.some(item => JSON.stringify(item) === JSON.stringify(files)))
   assert.equal((await access("change", create)).status, 200)
   const added = (await read()).rows.find(row => row.data.text === "Another file")
   assert.ok(added)
   assert.equal((await access("change", { op: "delete", id: added.id, expected: added.revision })).status, 200)
   assert.equal((await call(owner, { ...doc, id: added.id })).status, 409)
+  const note = { op: "put", workspaceId, id: crypto.randomUUID(), collection: "notes", expected: 0, data: { text: "Blue cover" } }
+  const task = { ...note, id: crypto.randomUUID(), collection: "tasks", data: { text: "Send the proof", assignedTo: null, done: false } }
+  await ok(owner, note)
+  await ok(owner, task)
+  const split = { op: "guestAccess", id, resources: [
+    { path: ["data", "notes", note.id], access: ["read", "update"] },
+    { path: ["data", "tasks", task.id], access: "viewer" },
+  ] }
+  const mixed = await previewGuest(split)
+  assert.deepEqual(mixed.page.rows.map(row => row.data), [note.data, task.data])
+  assert.deepEqual(mixed.page.rows.map(row => row.canUpdate), [true, false])
+  assert.deepEqual(mixed.page.creatable, [])
+  await amend(split)
+  assert.deepEqual(await read(), mixed.page)
+  const write = { op: "update", id: note.id, expected: mixed.page.rows[0].revision, data: { text: "Green cover" } }
+  assert.equal((await access("change", { ...write, id: task.id, expected: mixed.page.rows[1].revision })).status, 403)
+  assert.equal((await access("change", write)).status, 200)
+  await ok(owner, { ...note, id: crypto.randomUUID(), data: { text: "Private follow-up" } })
+  assert.deepEqual((await read()).rows.map(row => row.data), [write.data, task.data])
+  await amend({ ...split, resources: [{ path: ["data", "notes"], access: "viewer" }] })
+  assert.equal((await read()).rows.length, 2)
+  await ok(owner, { ...note, id: crypto.randomUUID(), data: { text: "New note" } })
+  assert.equal((await read()).rows.length, 3)
   await den.setFeature(orgId, "openworkModules", false)
   for (const path of ["app", "read", "change"]) assert.equal((await access(path, path === "change" ? edit : undefined)).status, 403)
   await den.setFeature(orgId, "openworkModules", true)
@@ -234,6 +286,13 @@ test("an invited app and team can change only their own resources, without organ
   assert.notEqual(next.id, id)
   assert.equal((await access("app")).status, 403)
   id = next.id
+  const renewed = await previewGuest(invite)
+  assert.equal(renewed.replace, id)
+  await amend({ ...invite, replace: renewed.replace })
+  assert.equal((await access("app")).status, 403)
+  id = (await open(owner)).guests[0].id
+  assert.notEqual(id, renewed.replace)
+  assert.equal((await access("app")).status, 200)
   await db.update(guests).set({ expiresAt: new Date(0x6000000000) }).where(eq(guests.id, id))
   assert.equal((await access("app")).status, 403)
   await amend(invite)
@@ -246,6 +305,18 @@ test("an invited app and team can change only their own resources, without organ
   assert.equal((await access("app")).status, 403)
   assert.equal((await select(2, audience.members)).status, 200)
   assert.equal((await access("app")).status, 200)
+  await amend({ ...invite, email: wrong.email })
+  const external = (await open(owner)).guests.find(entry => entry.email === wrong.email)
+  assert.ok(external)
+  const viewExternal = () => den.request(wrong.token, "POST", "/v1/me/extension-shares/" + external.id + "/read")
+  assert.equal((await viewExternal()).status, 200)
+  await den.join(owner, orgId, wrong)
+  assert.equal((await viewExternal()).status, 403)
+  const invitation = { op: "guestAccess", id: external.id, resources: only }
+  const current = { workspaceId, revision: (await open(owner)).revision }
+  assert.equal((await call(owner, { ...current, op: "previewGuest", invitation })).status, 400)
+  assert.equal((await call(owner, { ...current, ...invitation })).status, 400)
+  await amend({ op: "withdraw", id: external.id })
   await db.update(ExtensionInstallationsTable).set({ client: { ...release.client, guest: { ...release.client?.guest, code: "wrong" } } })
     .where(and(eq(ExtensionInstallationsTable.organizationId, normalizeDenTypeId("organization", orgId)),
       eq(ExtensionInstallationsTable.extensionId, release.id)))

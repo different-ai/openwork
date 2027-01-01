@@ -18,4 +18,13 @@ export type Parts = {
   "app.workspace.sharing.assistant": { label: string }
   /** @preserve */
   "app.workspace.sharing.limit": { disabled: boolean }
+  "app.workspace.guest.review": { label: string }
+  "app.workspace.guest.preview": { label: string; disabled: boolean }
+  /** @preserve */
+  "app.workspace.guest.summary": {}
+  /** @preserve */
+  "app.workspace.guest.record": {}
+  /** @preserve */
+  "app.workspace.guest.confirm": { disabled: boolean }
+  "app.workspace.guest.cancel": { label: string; disabled: boolean }
 }

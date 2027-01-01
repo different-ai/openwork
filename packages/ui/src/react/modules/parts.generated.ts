@@ -307,6 +307,15 @@ export type UI = {
     session?: PartChange<Parts["app.session"], true>
     workspace?: {
       when?: PartCondition
+      guest?: {
+        when?: PartCondition
+        cancel?: PartChange<Parts["app.workspace.guest.cancel"], false>
+        confirm?: PartChange<Parts["app.workspace.guest.confirm"], true>
+        preview?: PartChange<Parts["app.workspace.guest.preview"], false>
+        record?: PartChange<Parts["app.workspace.guest.record"], true>
+        review?: PartChange<Parts["app.workspace.guest.review"], false>
+        summary?: PartChange<Parts["app.workspace.guest.summary"], true>
+      }
       memberLink?: {
         when?: PartCondition
         back?: PartChange<Parts["app.workspace.memberLink.back"], false>
@@ -4395,6 +4404,12 @@ export const partDefinitions = {
   "app.workspace.sharing.remove": { fields: [], data: ["disabled"], preserve: true },
   "app.workspace.sharing.assistant": { fields: ["label","visible"], data: ["label"], preserve: false },
   "app.workspace.sharing.limit": { fields: [], data: ["disabled"], preserve: true },
+  "app.workspace.guest.review": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "app.workspace.guest.preview": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
+  "app.workspace.guest.summary": { fields: [], data: [], preserve: true },
+  "app.workspace.guest.record": { fields: [], data: [], preserve: true },
+  "app.workspace.guest.confirm": { fields: [], data: ["disabled"], preserve: true },
+  "app.workspace.guest.cancel": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
   "chat.message.documents": { fields: [], data: ["count"], preserve: true },
   "chat.message.documents.card": { fields: ["icon"], data: ["Icon","hasExcerpt"], preserve: true },
   "chat.message.documents.card.open": { fields: ["label"], data: ["label"], preserve: true },

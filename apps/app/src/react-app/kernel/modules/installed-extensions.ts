@@ -13,6 +13,7 @@ import { createExtensionHolds } from "./extension-holds";
 import { servicePeers } from "./extension-services";
 import { workspaceHooks } from "./workspace-hooks";
 import { WorkspaceSharing } from "./workspace-sharing";
+import { GuestReview } from "./workspace-guest-review";
 import { mediaAccess } from "./media-access";
 import { beginPermissionPrompt, confirmChat } from "./media-consent";
 import { savedConsent } from "./media-memory";
@@ -197,6 +198,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
               memberId, permissions: release.workspacePermissions, current, send, source: { id: pin.id, name: pin.name, signal },
             }),
             WorkspaceSharing,
+            GuestReview,
           } }),
           ...(release.servicePermissions && servicePeers({
             memberId, permissions: release.servicePermissions, signal, send,

@@ -100,6 +100,18 @@ async function signedInMeeting(seed: Seed, as: "editor" | "admin") {
     modelInput: () => witness.providerRequests.map(request => JSON.stringify(request)).findLast(body => body.includes(question)) ?? "",
     [Symbol.asyncDispose]: witness.dispose,
     home: app.webUrl + "/workspace/" + encodeURIComponent(workspace.workspaceId) + "/session",
+    shareForReview: async (email: string) => {
+      const task = crypto.randomUUID();
+      await owner({ op: "put", collection: "tasks", expected: 0, id: task,
+        data: { text: "Send the proof", assignedTo: null, done: false } });
+      await owner({ op: "put", collection: "notes", expected: 0, id: crypto.randomUUID(), data: { text: "Private follow-up" } });
+      await owner({
+        op: "inviteApp", email, expiresIn: "1d", revision: (await read()).revision, resources: [
+          { path: ["data", "notes", noteId], access: ["read", "update"] },
+          { path: ["data", "tasks", task], access: "viewer" },
+        ],
+      });
+    },
     share: async () => owner({ op: "share", role: "editor", email: editor.email, revision: (await read()).revision }),
     hideNotesFromAssistant: async () => owner({
       op: "agentAccess", resources: [{ path: ["data", "notes"], access: "none" }], revision: (await read()).revision,

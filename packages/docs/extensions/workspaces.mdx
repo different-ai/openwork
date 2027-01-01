@@ -193,7 +193,23 @@ await space.invite(email, {
 })
 ```
 
-In Meetings, open **Share meeting → Invite to app**. Enter the guest’s email and expiry, leave the collections private, then choose **Edit** on one note and **View** on one action item. **Create app invite** confirms what will be available. Collection defaults also cover new items. A guest can edit every field of an editable record. Use separate records for internal information.
+In Meetings, open **Share meeting → Invite to app**. Enter the guest’s email and expiry, leave the collections private, then choose **Edit** on one note and **View** on one action item. Choose **Preview guest access** and inspect all saved fields and future-item rules. **Create guest link** confirms the invitation. Collection defaults also cover new items. A guest can edit every field of an editable record. Use separate records for internal information.
+
+Use the host’s `GuestReview` to put the same preview and confirmation in your extension.
+
+```tsx
+import { GuestReview, type Workspace, type Invitation } from "openwork:workspace"
+
+function Invite({ space, email, access, close }: {
+  space: Workspace; email: string; access: Invitation; close(): void
+}) {
+  return <GuestReview space={space} email={email} access={access} onSaved={close} />
+}
+```
+
+Pass a collection name to preview a read-only collection link. Pass an existing app invitation’s `linkId` with the new rules to edit that link in place. The expiry stays unchanged. A new invitation to the same address and scope offers **Replace guest link**. Confirmation rotates the link in one transaction. A cancelled or stale preview leaves the old invitation intact.
+
+For a custom presentation, call `await space.previewGuest(email, access, linkId?)`. No link is created. The response gives the sponsor, recipient, expiry estimate, visible saved fields and available writes from the same projection the guest receives. The guest page can display a subset of those fields. Confirm with `await preview.confirm()` after review. If the workspace changes, get a new preview. The verified email check still runs on every guest request.
 
 ![Invitation form showing one editable note and a view-only action item](/images/extensions/app-access.png)
 

@@ -27,7 +27,7 @@ type Scope = {
 const messages = new Map([
   ["workspace_changed", "Someone changed this workspace. Check the latest version before trying again."],
   ["member_unavailable", "Use the email of another member assigned to this extension."],
-  ["external_email_required", "Guest links need an external email. Use Share with member for a teammate."],
+  ["external_email_required", "Guest links need an external email. Share with a teammate through member access."],
   ["workspace_full", "This workspace has reached its storage or sharing limit."],
   ["reauth_required", "Sign in again before creating an external link."],
   ["empty_collection", "Save a record before sharing this collection."],
@@ -188,6 +188,29 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
       revokeTeam: teamId => save({ op: "team", ...room(workspace), teamId, resources: null }),
       setAgentAccess: access => save({ op: "agentAccess", ...room(workspace), resources: access ? resourceRules.parse(access.resources) : null }),
       revoke: memberId => save({ op: "revoke", ...room(workspace), memberId }),
+      async previewGuest(email, access, linkId) {
+        checkAccess();
+        if (linkId && typeof access === "string") throw new Error("Only app invitations can be edited.");
+        const scope = room(workspace);
+        const invitation = typeof access === "string"
+          ? { op: "invite", email, collection: access } as const
+          : linkId ? { op: "guestAccess", id: linkId, resources: resourceRules.parse(access.resources) } as const
+          : { op: "inviteApp", email, resources: resourceRules.parse(access.resources), expiresIn: access.expiresIn ?? "7d" } as const;
+        const result = await request({ op: "previewGuest", ...scope, invitation }, AbortSignal.timeout(15_000));
+        if (result.kind !== "guestPreview") throw new AccessEnded();
+        const { preview } = result;
+        if (preview.sponsor.memberId !== memberId || preview.email !== email.trim().toLowerCase() ||
+          preview.mode !== (invitation.op === "invite" ? "collection" : "app") ||
+          scope.revision !== preview.revision || scope.revision !== checkAccess()?.revision) {
+          throw new Error("Check the latest guest preview.");
+        }
+        const mutation = invitation.op === "guestAccess" ? { ...scope, ...invitation }
+          : { ...scope, ...invitation, replace: preview.replace };
+        return { ...preview, confirm: async () => {
+          if (scope.revision !== checkAccess()?.revision) throw new Error("Check the latest guest preview.");
+          await save(mutation);
+        } };
+      },
       invite: (email, access) => typeof access === "string" ? save({ op: "invite", ...room(workspace), email, collection: access })
         : save({ op: "inviteApp", ...room(workspace), email, expiresIn: access.expiresIn ?? "7d", resources: resourceRules.parse(access.resources) }),
       changeGuest: (id, access) => save({ op: "guestAccess", ...room(workspace), id, resources: resourceRules.parse(access.resources) }),
