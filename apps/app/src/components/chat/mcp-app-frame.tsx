@@ -402,13 +402,14 @@ export type McpAppSandboxViewProps = {
   presentation?: "inline" | "dashboard"
   onError?: () => void
   onRetry?: () => void
+  onRetryLaunch?: () => void
   onAppToolResult?: (result: unknown) => void
   onFixChangedTool?: (tool: string) => Promise<void>
   onKeptRead?: (read: { name: string; arguments: Record<string, unknown> }, result: CallToolResult | null) => void
   openKey?: string
 }
 
-export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInPlace = false, liveReady = false, renewsLease = true, toolName, inputArguments, result, connectionController, updateMode = "replace", onReady, unavailableNotice, onRequestTeardown, initialHeight, onHeightChange, presentation = "inline", onError, onRetry, onAppToolResult, onFixChangedTool, onKeptRead, openKey }: McpAppSandboxViewProps) {
+export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInPlace = false, liveReady = false, renewsLease = true, toolName, inputArguments, result, connectionController, updateMode = "replace", onReady, unavailableNotice, onRequestTeardown, initialHeight, onHeightChange, presentation = "inline", onError, onRetry, onRetryLaunch, onAppToolResult, onFixChangedTool, onKeptRead, openKey }: McpAppSandboxViewProps) {
   const policy = useContext(McpAppDeviceContext)
   const storageKey = app.access && app.provider && app.launchId && !origin.readOnly
     ? policy?.storageKey(app.provider.connectionId ?? app.provider.id, Boolean(app.provider.connectionId)) : undefined
@@ -966,7 +967,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
     setError(null)
     setRetryAttempt((attempt) => attempt + 1)
   })
-  if (error) return <McpAppDiagnosticNotice error={error} notice={unavailableNotice} onRetry={reload} engine={origin.engine} />
+  if (error) return <McpAppDiagnosticNotice error={error} notice={unavailableNotice} onRetry={error.stage === "resource-resolution" && onRetryLaunch ? onRetryLaunch : reload} engine={origin.engine} />
   return (
     <>
       {policy && storageKey && app.provider && devices?.length ? <policy.Controls name={app.provider.name} state={media} storageKey={storageKey} devices={devices} /> : null}
@@ -1171,7 +1172,8 @@ function EmbeddedMcpAppFrame({ part, origin: surfaceOrigin, onReady }: { part: D
   }
   if (!result) return null
   if (!origin) return <p role="status">This artifact is missing its conversation origin. Reopen the conversation to use it.</p>
-  if (error) return <McpAppDiagnosticNotice error={error} notice={CHAT_MCP_APP_UNAVAILABLE_NOTICE} resolveView={() => setResolveToken((token) => token + 1)} engine={origin.engine} />
+  const retryLaunch = () => setResolveToken((token) => token + 1)
+  if (error) return <McpAppDiagnosticNotice error={error} notice={CHAT_MCP_APP_UNAVAILABLE_NOTICE} resolveView={retryLaunch} engine={origin.engine} />
   if (!app || resolvedFor.current !== resolution) return launch && resolvedFor.current !== resolution
     ? <McpAppLoading /> : null
   if (!app.html.trim()) return null
@@ -1184,6 +1186,7 @@ function EmbeddedMcpAppFrame({ part, origin: surfaceOrigin, onReady }: { part: D
       goesLiveInPlace={Boolean(previewActions)}
       liveReady={liveApp !== null}
       renewsLease={false}
+      onRetryLaunch={retryLaunch}
       app={app}
       toolName={part.toolName}
       inputArguments={inputArguments}
