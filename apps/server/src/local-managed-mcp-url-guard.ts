@@ -8,6 +8,8 @@ import {
 } from "undici/index.js";
 
 import { isActivatedEnterpriseDenOrigin } from "./enterprise-den-origin.js";
+import { isLoopbackHostname } from "./mcp-loopback.js";
+export { isLoopbackHostname };
 
 type AddressPolicy = "default" | "enterprise" | "public";
 
@@ -213,9 +215,6 @@ export async function assertLocalManagedMcpUrl(rawUrl: string, appHostOrigin?: s
 }
 
 type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
-export function isLoopbackHostname(hostname: string): boolean {
-  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]";
-}
 
 const loopbackDispatcher = new Agent({
   connect: {
