@@ -151,6 +151,7 @@ test("an identical attachment, agent, and model retain the first send IDs after 
   f.wrongReceipt(false)
   await f.run(prompt, "laptop", "member-a", { model: { modelId, providerId }, agent: "plan", files: [{ data, mime, name }] })
   expect(f.creates).toHaveLength(1)
+  expect(f.creates[0]).toMatchObject({ modelId })
   expect(f.sends).toEqual([
     { sessionId: f.creates[0]?.sessionId, cloudChat: true, messageId: expect.stringMatching(/^msg_[a-f0-9]{32}$/), prompt, ...extra, expectedBindingRevision: "revision-a" },
     f.sends[0],

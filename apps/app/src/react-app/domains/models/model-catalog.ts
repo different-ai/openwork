@@ -1,5 +1,5 @@
 import { AUTO_MODEL_ID, AUTO_PROVIDER_ID, isFreeAutoModel } from "@/react-app/kernel/model-routing";
-import { AUTO_ROUTER_PROVIDER_ID, autoRouterIdFromModel } from "@openwork/types/den/auto-router";
+import { displayProviderId, isAutoRouterModel, modelTitle } from "@/react-app/kernel/model-display";
 import { FAST_DEFAULT_VARIANT } from "@openwork/types/cloud-model-fast";
 import { getModelBehaviorControls, getModelBehaviorSelection } from "@/app/lib/model-behavior";
 import { DEFAULT_MODEL } from "@/app/constants";
@@ -49,28 +49,22 @@ export function modelTriggerSettings(input: {
 }
 
 export { AUTO_MODEL_ID, AUTO_PROVIDER_ID, isFreeAutoModel };
+export { EXPLICIT_MODEL_CHOICE_KEY, markExplicitModelChoice } from "@/react-app/kernel/model-routing";
+export { displayProviderId, isAutoRouterModel, modelTitle };
+export { FREE_MODEL_ENGINE_TITLE, SMART_MODEL_FALLBACK_NAME, fixedModelTitle, publicModelTitle, providerProblemLabel } from "@/react-app/kernel/model-display";
 export const FREE_MODEL_NAME = "OpenWork Free";
-export const FREE_MODEL_ENGINE_TITLE = "GPT-6 Luna";
 export const AUTO_ROUTER_GROUP = "Smart";
-export const SMART_MODEL_FALLBACK_NAME = "Smart";
-
-export function isAutoRouterModel(model: ModelRef | null | undefined) {
-  return model?.providerID === AUTO_ROUTER_PROVIDER_ID;
-}
+export const DEFAULT_MODEL_GROUP = "Default";
 
 export function managesOwnBehavior(model: ModelRef | null | undefined) {
   return isAutoModel(model) || isAutoRouterModel(model);
 }
-export const EXPLICIT_MODEL_CHOICE_KEY = "openwork.modelChoice.explicit";
 export function isRetiredStarterModel(model: ModelRef | null | undefined) {
   return model?.providerID === DEFAULT_MODEL.providerID && model.modelID === DEFAULT_MODEL.modelID;
 }
 export function shouldSelectInitialAuto(input: { available: readonly ModelRef[]; current: ModelRef | null; empty: boolean; explicit: boolean }) {
   return input.empty && !input.explicit && Boolean(starterModel(input.available))
     && (!input.current || isRetiredStarterModel(input.current));
-}
-export function markExplicitModelChoice() {
-  try { window.localStorage.setItem(EXPLICIT_MODEL_CHOICE_KEY, "1"); } catch {}
 }
 export type ModelSource = "gateway" | "local" | "organization";
 export const MODEL_SOURCE_LABELS: Record<ModelSource, string> = {
@@ -97,42 +91,10 @@ export function isAutoModel(model: ModelRef | null | undefined) {
   return isFreeAutoModel(model);
 }
 
-export function fixedModelTitle(model: ModelRef & { title?: string }): string | undefined {
-  if (isAutoModel(model)) return model.title?.trim() && model.title.trim() !== model.modelID ? undefined : FREE_MODEL_ENGINE_TITLE;
-  if (isAutoRouterModel(model)) {
-    const title = model.title?.trim();
-    return title && title !== model.modelID && autoRouterIdFromModel(title) === null ? title : undefined;
-  }
-  return undefined;
-}
-
 export function modelSource(model: ModelRef & { source?: ModelOption["source"] }): ModelSource {
   if (isAutoModel(model) || isAutoRouterModel(model) || model.providerID === "openwork" || model.source === "gateway" || model.providerID.startsWith("ipr_")) return "gateway";
   if (model.source === "cloud" || model.providerID.startsWith("lpr_")) return "organization";
   return "local";
-}
-
-function isOpaqueModelId(value: string) {
-  return /^(gwm|ipr)_/.test(value);
-}
-
-export function modelTitle(model: ModelRef & { title?: string; description?: string }) {
-  const fixed = fixedModelTitle(model);
-  if (fixed) return fixed;
-  if (isAutoRouterModel(model)) return SMART_MODEL_FALLBACK_NAME;
-  const name = model.title?.trim() || model.modelID;
-  if (!isOpaqueModelId(name)) return name;
-  const provider = model.description?.trim();
-  return provider ? `${provider} model` : "Model";
-}
-
-export function publicModelTitle(model: ModelRef & { title?: string }): string | undefined {
-  const fixed = fixedModelTitle(model);
-  if (fixed) return fixed;
-  if (isAutoRouterModel(model)) return SMART_MODEL_FALLBACK_NAME;
-  const title = model.title?.trim();
-  if (!title || title === model.modelID || isOpaqueModelId(title)) return undefined;
-  return title;
 }
 
 export function autoProviderSubtitle() {
@@ -144,9 +106,9 @@ const MODEL_MAKERS: readonly [RegExp, string][] = [
   [/\bgrok\b/, "xai"], [/\bllama\b/, "meta"], [/\b(mistral|codestral|devstral|magistral)\b/, "mistral"], [/\bdeepseek\b/, "deepseek"],
 ];
 
-export function modelMakerId(model: ModelRef & { title?: string }): string | null {
+export function modelMakerId(model: ModelRef & { title?: string; providerType?: string }): string | null {
   const text = `${model.title ?? ""} ${model.modelID}`.toLowerCase();
-  return MODEL_MAKERS.find(([pattern]) => pattern.test(text))?.[1] ?? null;
+  return MODEL_MAKERS.find(([pattern]) => pattern.test(text))?.[1] ?? model.providerType ?? null;
 }
 
 export function modelStateLabel(model: ModelOption): string | null {
@@ -199,11 +161,11 @@ export function orderedModelPins(options: readonly ModelCatalogOption[], persona
 }
 
 export function nextPinnedModel(options: readonly ModelOption[], personal: readonly ModelRef[], current: ModelRef | null) {
-  return nextFavoriteModel(orderedModelPins(options, personal), current);
+  return nextFavoriteModel(orderedModelPins(options, personal).filter(option => !option.problem && !option.gatewayAuthorization), current);
 }
 
 export function nextModelSource(options: readonly ModelOption[], pins: readonly ModelOption[], current: ModelRef | null) {
-  const available = [...pins, ...options].filter((option) => !option.disabled);
+  const available = [...pins, ...options].filter((option) => !option.disabled && !option.problem && !option.gatewayAuthorization);
   const sources = [...new Set(available.map(modelSource))];
   if (sources.length < 2) return null;
   const source = current ? modelSource(options.find((option) => modelRefKey(option) === modelRefKey(current)) ?? current) : null;
@@ -227,17 +189,18 @@ export function modelGroups(options: readonly ModelOption[], personal: readonly 
     });
     if (items.length) groups.push({ value, items });
   };
+  add(DEFAULT_MODEL_GROUP, available.filter(option => option.startsNewChats));
   add(AUTO_ROUTER_GROUP, available.filter(isAutoRouterModel)
     .sort((a, b) => modelTitle(a).localeCompare(modelTitle(b)) || a.modelID.localeCompare(b.modelID)));
   add("Pinned", orderedModelPins(available, personal));
   add("Recent", recent.flatMap((model) => available.filter((option) => modelRefKey(option) === modelRefKey(model))), false);
-  add("OpenWork Models", available.filter((option) => option.providerID === "openwork" || option.providerID === AUTO_PROVIDER_ID));
-  const providers = [...new Set(available.map((option) => option.providerID))].sort((a, b) => {
-    const name = (id: string) => available.find((option) => option.providerID === id)?.description || id;
-    return name(a).localeCompare(name(b));
+  add("OpenWork Models", available.filter((option) => displayProviderId(option) === "openwork" || displayProviderId(option) === AUTO_PROVIDER_ID));
+  const providers = [...new Set(available.map(displayProviderId))].sort((a, b) => {
+    const name = (id: string) => available.find((option) => displayProviderId(option) === id)?.description || id;
+    return name(a).localeCompare(name(b)) || a.localeCompare(b);
   });
   for (const id of providers) {
-    const models = available.filter((option) => option.providerID === id).sort((a, b) => modelTitle(a).localeCompare(modelTitle(b)));
+    const models = available.filter((option) => displayProviderId(option) === id).sort((a, b) => modelTitle(a).localeCompare(modelTitle(b)));
     add(models[0]?.description || id, models);
   }
   return groups;
@@ -252,7 +215,7 @@ export function nextAvailableModel(
 ): ModelOption | null {
   const skip = modelRefKey(unavailable);
   return modelGroups(options, personal, recent).flatMap((group) => group.items)
-    .find((option) => modelRefKey(option) !== skip && usable(option)) ?? null;
+    .find((option) => modelRefKey(option) !== skip && !option.problem && !option.gatewayAuthorization && usable(option)) ?? null;
 }
 
 export function isPinModelShortcut(event: { key: string; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey: boolean }) {

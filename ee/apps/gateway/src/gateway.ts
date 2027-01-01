@@ -12,7 +12,8 @@ import { validateInferenceUrl, createGcpServiceAccountTokenMinter, createAwsSsoR
 import { BEDROCK_MANTLE_DEFAULT_API_PATH, classifyLiteLlmAuthError, parseGatewayModelAlias, isLiteLlmProviderId, liteLlmEntraScope, liteLlmKeySource, liteLlmOidcSettings, liteLlmSpendTrackingEnabled, isTrueFoundryProviderId, trueFoundryTracksUsageCosts, trueFoundryBudgetAuthority, type LiteLlmAuthErrorReason, type LiteLlmKeySource } from "@openwork-ee/gateway-catalog"
 import { isGatewayCustomProviderId } from "@openwork/types/den/gateway-custom-providers"
 import { fixedModelPricing, readModelPrice, trueFoundryRequestPricing, type PricingCatalog } from "./pricing.js"
-import { GATEWAY_REQUEST_MODEL_HEADER, GATEWAY_GRANT_HEADER, gatewayModelProfileError, gatewayModelProfileSchema, type GatewayRequestOutcome, type GatewayRequestProtocol } from "@openwork/types/den/gateway"
+import { GATEWAY_MODEL_ERRORS, GATEWAY_REQUEST_MODEL_HEADER, GATEWAY_GRANT_HEADER, gatewayModelProfileError, gatewayModelProfileSchema, type GatewayRequestOutcome, type GatewayRequestProtocol } from "@openwork/types/den/gateway"
+import { classifyProviderFailure, failureCode, observeCredential, type Observation } from "./credential-health.js"
 import { HEADLESS_SESSION_HEADER, parseHeadlessSessionHeader } from "@openwork/types/den/workbot-usage"
 import type { Context, Hono } from "hono"
 import { sanitizeIncomingHeaders } from "./inference-reporting.js"
@@ -97,6 +98,7 @@ export type GatewayDependencies = {
   loadMemberGatewayAccess: LoadMemberGatewayAccess
   resolveGatewayModelProvider: ResolveGatewayModelProvider
   loadProviderCredential: LoadProviderCredential
+  observeCredential: typeof observeCredential
   refreshMemberToken: RefreshMemberToken
   mintGcpAccessToken: MintGcpAccessToken
   mintAwsRoleCredentials: MintAwsRoleCredentials
@@ -600,7 +602,8 @@ async function rejectUnreadableResponse(upstream: Response, requestId: string, r
   return response
 }
 
-async function relayErrorResponse(upstream: Response, protocol: GatewayRequestProtocol, headers: Headers, recorder: RequestLogRecorder, lifetime: ReturnType<typeof upstreamLifetime>, trueFoundry: boolean) {
+async function relayErrorResponse(upstream: Response, protocol: GatewayRequestProtocol, headers: Headers, recorder: RequestLogRecorder, lifetime: ReturnType<typeof upstreamLifetime>, trueFoundry: boolean,
+  providerFailure: (upstream: Response, body: unknown) => Promise<Response | null>) {
   if (!isIdentityContentEncoding(upstream.headers.get("content-encoding"))) {
     return rejectUntransformableResponse(upstream, upstream.status, headers.get("x-openwork-request-id"), recorder, lifetime)
   }
@@ -634,6 +637,10 @@ async function relayErrorResponse(upstream: Response, protocol: GatewayRequestPr
       return response
     }
     if (usage) recordUsage(recorder, usage, "json")
+    if (!noTransform) {
+      const rejection = await providerFailure(upstream, body)
+      if (rejection) return rejection
+    }
     const pending: unknown[] = [body]
     while (pending.length) {
       const value = pending.pop()
@@ -752,7 +759,7 @@ function relayStreamResponse(
   headers: Headers,
   recorder: RequestLogRecorder,
   lifetime: ReturnType<typeof upstreamLifetime>,
-  options: { trueFoundry: boolean; sseKeepaliveMs: number; leadingHeartbeatEmitted: () => boolean },
+  options: { trueFoundry: boolean; sseKeepaliveMs: number; leadingHeartbeatEmitted: () => boolean; onVerifiedSuccess?: () => void },
 ) {
   const resolvedModel = options.trueFoundry ? upstream.headers.get("x-tfy-resolved-model")?.trim() ?? null : null
   if (!upstream.body) {
@@ -774,7 +781,12 @@ function relayStreamResponse(
   let responseBytes = 0
   const finish = (status: number, outcome: GatewayRequestOutcome, errorCode?: string) => {
     try {
-      if (parser) recordUsage(recorder, parser.result(), isJsonContentType(contentType) ? "json" : "stream", parser.complete?.() ?? false)
+      if (parser) {
+        const usage = parser.result()
+        const complete = parser.complete?.() ?? false
+        recordUsage(recorder, usage, isJsonContentType(contentType) ? "json" : "stream", complete)
+        if (outcome === "ok" && complete && usage.found && !usage.streamError) options.onVerifiedSuccess?.()
+      }
     } catch {}
     void recorder.finish({
       status,
@@ -923,6 +935,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     loadMemberGatewayAccess: input.loadMemberGatewayAccess ?? loadMemberGatewayAccessFromDb,
     resolveGatewayModelProvider: input.resolveGatewayModelProvider ?? resolveGatewayModelProviderFromDb,
     loadProviderCredential: input.loadProviderCredential ?? loadProviderCredentialFromDb,
+    observeCredential: input.observeCredential ?? observeCredential,
     refreshMemberToken: input.refreshMemberToken ?? refreshMemberTokenWithDb(),
     mintGcpAccessToken: input.mintGcpAccessToken ?? createGcpServiceAccountTokenMinter(),
     mintAwsRoleCredentials: input.mintAwsRoleCredentials ?? createAwsSsoRoleCredentialMinter(),
@@ -1387,6 +1400,33 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         && await credential.isCurrent() && await persistentAllowed(refreshed.selection)
     }) : upstreamControl
     let committedEarly = false
+    const set = selection.row.credentialSet
+    const observe = async (problem: Observation["problem"]) => {
+      if (credential.secretRevision === undefined || !selection.upstreamModel || isFreeTokenCount(resolved.family, prepared.url.pathname)) return false
+      try {
+        return await dependencies.observeCredential({
+          identity, credentialId: credential.credentialId, providerId: provider.id, setId: set.id,
+          mode: set.credential_mode, revision: credential.secretRevision, startedAt, problem,
+        })
+      } catch {
+        gatewayLog.warn("Could not record provider health", { request_id: openworkRequestId })
+        return false
+      }
+    }
+    const providerFailure = async (upstream: Response, body: unknown) => {
+      if (upstream.status === 429 && upstream.headers.has("retry-after")) return null
+      const problem = classifyProviderFailure(upstream.status, body, credential.credentialKind, upstream.headers.get("x-amzn-errortype"))
+      if (!problem || !await observe(problem)) return null
+      const ownKey = set.credential_mode === "member" && !isTrueFoundryProviderId(provider.provider_id)
+        && !(isLiteLlmProviderId(provider.provider_id) && liteLlmKeySource(provider) === "issued")
+      const code = failureCode(problem, ownKey)
+      const response = gatewayError(upstream.status, code, GATEWAY_MODEL_ERRORS[code], { source: "openwork_gateway", provider_id: provider.id })
+      response.headers.set("x-openwork-request-id", openworkRequestId)
+      response.headers.set("x-openwork-error-code", code)
+      response.headers.set("x-should-retry", "false")
+      void recorder.finish({ status: upstream.status, outcome: "upstream_error", errorCode: code, upstreamRequestId: upstreamRequestId(upstream.headers) })
+      return response
+    }
     const relayKeepaliveMs = dependencies.relayKeepaliveMs ?? dependencies.responseHeartbeatMs ?? env.relayKeepaliveMs
     const dispatch = async (): Promise<Response> => {
       let upstream: Response
@@ -1480,6 +1520,19 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         return response
       }
 
+      let authSnippet: string | undefined
+      if (credential.secretRevision !== undefined && !transformationError && (upstream.status === 401 || upstream.status === 403)) {
+        const bytes = await readBoundedBody({ body: upstream.body, signal: lifetime.signal }, 65_536).catch(() => new Uint8Array())
+        authSnippet = new TextDecoder().decode(bytes)
+        let body: unknown
+        try { body = JSON.parse(authSnippet) } catch { body = null }
+        const rejection = await providerFailure(upstream, body)
+        if (rejection) {
+          lifetime.dispose()
+          return rejection
+        }
+      }
+
       if ((resolved.family === "google_vertex" || resolved.family === "google_vertex_anthropic") && (upstream.status === 401 || upstream.status === 403)) {
         const errorCode = upstream.status === 401 ? "provider_authentication_failed" : "provider_permission_denied"
         const message = upstream.status === 401
@@ -1535,9 +1588,9 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
 
       if (isLiteLlmProviderId(provider.provider_id) && (upstream.status === 401 || upstream.status === 403)) {
         if (!identityEncoding) await upstream.body?.cancel().catch(() => {})
-        const snippet = identityEncoding
+        const snippet = authSnippet?.slice(0, 4096) ?? (identityEncoding
           ? new TextDecoder().decode(await readBoundedBody({ body: upstream.body, signal: lifetime.signal }, 4096).catch(() => new Uint8Array()))
-          : ""
+          : "")
         const reason = classifyLiteLlmAuthError(snippet)
         const keySource = liteLlmKeySource(provider)
         gatewayLog.warn("litellm upstream auth or permission failure", {
@@ -1593,8 +1646,9 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         }
       }
       const responseHeaders = relayHeaders(upstream, openworkRequestId)
-      if (!upstream.ok) return relayErrorResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, isTrueFoundryProviderId(provider.provider_id))
+      if (!upstream.ok) return relayErrorResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, isTrueFoundryProviderId(provider.provider_id), providerFailure)
       return relayStreamResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, {
+        onVerifiedSuccess: credential.problem ? () => { void observe(null) } : undefined,
         trueFoundry: isTrueFoundryProviderId(provider.provider_id), sseKeepaliveMs: relayKeepaliveMs, leadingHeartbeatEmitted: () => committedEarly,
       })
     }

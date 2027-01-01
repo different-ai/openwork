@@ -1,7 +1,7 @@
 import { FAST_DEFAULT_VARIANT, fastVariantId } from "@openwork/types/cloud-model-fast";
 import type { ModelOption } from "@/app/types";
 import { nameWords, normalizeSearchText as normalize, wordScore } from "@/react-app/kernel/fuzzy-words";
-import { isAutoModel, modelTitle } from "./model-catalog";
+import { displayProviderId, isAutoModel, modelTitle } from "./model-catalog";
 
 export { nameWords, wordScore };
 
@@ -53,18 +53,22 @@ function providerIndex(options: readonly ModelOption[]): ProviderHint[] {
   };
   for (const [key, label] of Object.entries(KNOWN_PROVIDERS)) add(key, label, [key, ...nameWords(label)]);
   for (const option of options) {
-    const label = option.description?.trim() || option.providerID;
-    const words = [...nameWords(option.providerID), ...nameWords(label)];
+    const providerId = displayProviderId(option);
+    const label = option.description?.trim() || providerId;
+    const words = [...nameWords(providerId), ...nameWords(label), ...nameWords(option.providerType ?? "")];
     const known = Object.keys(KNOWN_PROVIDERS).filter((key) => words.includes(key)
       || normalize(KNOWN_PROVIDERS[key]) === normalize(label)
       || (key === "openwork" && isAutoModel(option)));
     if (known.length) {
-      for (const key of known) add(key, KNOWN_PROVIDERS[key], [], option.providerID);
+      for (const key of known) add(key, KNOWN_PROVIDERS[key], [], providerId);
+      if (option.providerInstanceId && !known.some(key => normalize(KNOWN_PROVIDERS[key]) === normalize(label))) {
+        add(normalize(label), label, nameWords(label), providerId);
+      }
       continue;
     }
-    const key = isAutoModel(option) || option.providerID === "openwork" ? "openwork"
+    const key = isAutoModel(option) || providerId === "openwork" ? "openwork"
       : Object.keys(KNOWN_PROVIDERS).find((known) => words.includes(known) || normalize(KNOWN_PROVIDERS[known]) === normalize(label)) ?? normalize(label);
-    add(key, KNOWN_PROVIDERS[key] ?? label, words, option.providerID);
+    add(key, KNOWN_PROVIDERS[key] ?? label, words, providerId);
   }
   return [...hints.values()];
 }
@@ -112,7 +116,7 @@ export function searchModels(options: readonly ModelOption[], query: string): Mo
   }
 
   const servedBy = (hint: ProviderHint, entry: (typeof indexed)[number]) =>
-    hint.ids.has(entry.option.providerID) || entry.words.has(hint.key)
+    hint.ids.has(displayProviderId(entry.option)) || entry.words.has(hint.key)
     || (FAMILIES[hint.key] ?? []).some((family) => entry.words.has(family));
   const matches: ModelSearchMatch[] = [];
   for (const entry of indexed) {

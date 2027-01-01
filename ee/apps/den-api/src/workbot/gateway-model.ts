@@ -13,7 +13,7 @@ export type CloudAgentGatewayProtocol = HeadlessModelAccess["protocol"]
 export type CloudAgentGatewayAccess = HeadlessModelAccess
 export type CloudChatGatewayProtocol = CloudAgentGatewayProtocol | "google"
 export type CloudChatGatewayAccess = Omit<CloudAgentGatewayAccess, "protocol"> & { protocol: CloudChatGatewayProtocol }
-export type CloudAgentGatewaySummary = Pick<GatewayProviderSummary, "id" | "providerId" | "status" | "providerConfig" | "models"> & Partial<Pick<GatewayProviderSummary, "authorizationRequests">>
+export type CloudAgentGatewaySummary = Pick<GatewayProviderSummary, "id" | "providerId" | "status" | "providerConfig" | "models"> & Partial<Pick<GatewayProviderSummary, "name" | "authorizationRequests">>
 export class CloudAgentGatewayAccessError extends Error {
   constructor(readonly reason: WorkbotAccessReason) {
     super("cloud_agent_gateway_model_unavailable")
@@ -26,6 +26,9 @@ type GatewayModel<Protocol extends CloudChatGatewayProtocol> = {
   name: string
   upstreamModelId: string
   provider: string
+  providerName?: string
+  problem?: "key_rejected" | "out_of_credit" | "sign_in_required"
+  credentialOwner?: "member" | "org"
   gatewayProviderId: string
   baseUrl: string
   protocol: Protocol
@@ -63,6 +66,8 @@ function projectGatewayModels<Protocol extends CloudChatGatewayProtocol>(
     for (const model of summary.models) {
       if (!parseGatewayModelAlias(model.id)) continue
       const row: GatewayModel<Protocol> = { id: model.id, name: model.name, upstreamModelId: model.upstreamModelId,
+        ...(summary.name ? { providerName: summary.name } : {}),
+        ...(model.problem ? { problem: model.problem, credentialOwner: model.credentialOwner } : {}),
         provider: summary.providerId, gatewayProviderId: summary.id, baseUrl, protocol }
       if (model.modelProfile) {
         row.modelProfile = true

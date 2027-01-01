@@ -4,6 +4,8 @@ import { useChatEngineClient } from "@/react-app/domains/models/use-chat-engine-
 import { cloudMcpModelContext } from "@/react-app/domains/connections/cloud-mcp-model-context";
 import { newChatDefaultModel, orgDefaultModelForEngine } from "@/react-app/domains/models/org-default-model";
 import { modelTitle } from "@/react-app/domains/models/model-catalog";
+import { ChatModelContext } from "@/react-app/kernel/chat-model-context";
+import { useChatModelSettingsValue } from "@/react-app/domains/cloud/use-chat-model-settings";
 import { useSessionModelStore } from "@/react-app/domains/session/surface/session-model-store";
 import { projectModelScope, setWorkspaceDefaultModel, useWorkspaceDefaultModel, workspaceModelScope } from "@/react-app/kernel/model-config";
 import { workspaceDefaultModelPayload } from "@/react-app/kernel/workspace-default-model-sync";
@@ -86,6 +88,7 @@ import {
   connectGatewayProvider,
   GATEWAY_CONNECT_TIMEOUT_MESSAGE,
   gatewayConnectProviderKey,
+  isLiveGatewaySetConnected,
   isPendingGatewaySignInConnected,
   type GatewayConnectProvider,
   resolveGatewayProviderIds,
@@ -536,6 +539,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const checkDesktopRestriction = useCheckDesktopRestriction();
   const signInToCloud = useCloudSignIn();
   const localConnectorSharing = useDesktopFeature("localConnectorSharing");
+  const credentialHealthEnabled = useDesktopFeature("modelCredentialHealth");
   const hostedRuntime = useHostedWebRuntime();
   const restrictionNotice = useRestrictionNotice();
   const desktopConfig = useDesktopConfig();
@@ -668,6 +672,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
 
   const routeStateRef = useRef({
     checkDesktopRestriction,
+    chatDefaultsEnabled: Boolean(desktopConfig.config.chatModelDefaults),
     activeClient: null as Client | null,
     providerClient: activeClient,
     providerBaseUrl: "",
@@ -767,6 +772,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
 
   routeStateRef.current = {
     checkDesktopRestriction,
+    chatDefaultsEnabled: Boolean(desktopConfig.config.chatModelDefaults),
     activeClient,
     providerClient: chatEngine.client,
     providerBaseUrl: chatEngine.baseUrl,
@@ -859,6 +865,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         providerConnectedIds: () => routeStateRef.current.providerConnectedIds,
         disabledProviders: () => routeStateRef.current.disabledProviders,
         checkDesktopAppRestriction: checkDesktopRestriction,
+        chatDefaultsEnabled: () => routeStateRef.current.chatDefaultsEnabled,
         providerBaseUrl: () => routeStateRef.current.providerBaseUrl,
         selectedWorkspaceDisplay: () => routeStateRef.current.selectedWorkspaceDisplay,
         selectedWorkspaceRoot: () => routeStateRef.current.selectedWorkspaceRoot,
@@ -923,6 +930,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const libraryAdd = cloudSession.isSignedIn && cloudSession.hasActiveOrg
     && (requestedAdd === "connection" || (onboardingImprovement && requestedAdd === "skill")) ? requestedAdd : undefined;
   const liveGatewayProviders = cloudSession.isSignedIn ? providerAuthSnapshot.liveGatewayProviders : null;
+  const chatModelSettings = useChatModelSettingsValue({ providers: liveGatewayProviders, allowLocal: useDesktopFeature("chatModelDefaults") });
   const settingsImportedCloudProviders = useMemo(
     () => liveGatewayProviders === null
       ? providerAuthSnapshot.importedCloudProviders
@@ -974,6 +982,34 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     let synced = false;
     setConnectingGatewayProviderId(gatewayConnectProviderKey(provider));
     try {
+      const orgId = cloudSession.activeOrganization?.id;
+      if (provider.repair) {
+        if (!cloudSession.isSignedIn || !orgId || !provider.credentialSetId) return false;
+        const client = cloudSession.client;
+        const connected = await connectGatewayProvider({
+          provider, signal,
+          startOAuth: (id, set, signal) => client.startGatewayProviderOAuth(orgId, id, set, signal),
+          openUrl: url => platform.openLink(url),
+          resync: async () => {
+            const inventory = await client.listOrgUsableGatewayProviders(orgId);
+            synced = isLiveGatewaySetConnected(provider, inventory);
+          },
+          isConnected: () => synced,
+        });
+        if (signal.aborted) return false;
+        if (!connected) {
+          toast.error("Couldn’t confirm the new connection. Check AI Providers and try again.");
+          return false;
+        }
+        const queryClient = getReactQueryClient();
+        await Promise.all([
+          !cloudEngine && providerAuthStore.runCloudProviderSync("manual", { refreshGatewayCatalog: true }),
+          desktopConfig.refreshFresh(),
+          refreshProviderListQueries(queryClient),
+          queryClient.invalidateQueries({ queryKey: ["den", "cloud-chat-composer"] }),
+        ]);
+        return !signal.aborted;
+      }
       const connected = await connectGatewayProvider({
         provider,
         signal,
@@ -1007,12 +1043,13 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     } finally {
       if (gatewayConnectAbort.current === controller) setConnectingGatewayProviderId(null);
     }
-  }, [platform, providerAuthStore]);
+  }, [platform, providerAuthStore, cloudEngine, cloudSession.activeOrganization?.id, cloudSession.isSignedIn, cloudSession.client, desktopConfig.refreshFresh]);
   const syncGatewayProvidersManually = useCallback(
     (reason: "manual") => providerAuthStore.runCloudProviderSync(reason, { refreshGatewayCatalog: true }),
     [providerAuthStore],
   );
   const cloudGatewayProps = {
+    credentialHealthEnabled,
     gatewayConnectProviders,
     connectingGatewayProviderId,
     onConnectGatewayProvider: (provider: GatewayConnectProvider) => { void handleConnectGatewayProvider(provider); },
@@ -1139,7 +1176,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     providerConnectedIds,
     providers,
   });
-  const showOpenWorkModelsSyncing = shouldShowOpenWorkModelsSyncing({
+  const showOpenWorkModelsSyncing = !chatModelSettings.save && shouldShowOpenWorkModelsSyncing({
     entitled: openWorkModelsEntitled,
     available: openWorkModelsAvailable,
     workspaceReady: Boolean(selectedWorkspaceId && activeClient),
@@ -1361,6 +1398,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const modelPicker = useModelPicker({
     client: chatEngine.client,
     baseUrl: chatEngine.baseUrl,
+    loadForSettings: route.tab === "shortcuts" || (route.tab === "preferences" && Boolean(chatModelSettings.save)),
+    keepFreeChoice: Boolean(chatModelSettings.save),
     workspaceRoot: selectedWorkspaceRoot,
     onOpen: handleModelPickerOpen,
     onLoadError: handleModelPickerLoadError,
@@ -1369,6 +1408,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     gatewayProviderIds,
     cloudProvidersEnabled: cloudSession.isSignedIn,
     importedProviders: providerAuthSnapshot.importedCloudProviders,
+    gatewayInventory: liveGatewayProviders,
   });
   const modelProfileId = useWorkspaceModelProfile();
   const workspaceDefaultScope = workspaceModelScope({
@@ -1759,7 +1799,17 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       appDefault: { model: local.prefs.defaultModel, variant: local.prefs.modelVariant ?? null } })
     : { model: local.prefs.defaultModel, variant: local.prefs.modelVariant ?? null };
   const changeDefaultModel = (model: ModelRef, behavior?: string | null) => {
+    if (desktopConfig.config.chatModelDefaults?.locked) return;
+    const option = modelPicker.actionOptions.find(item => item.providerID === model.providerID && item.modelID === model.modelID);
+    if (option?.problem || option?.disabled || option?.gatewayAuthorization || (chatModelSettings.save && !option)) {
+      toast.error("Choose an available model for your default.");
+      return;
+    }
     if (!project || route.tab !== "project") {
+      if (chatModelSettings.save) {
+        if (option) void chatModelSettings.save(option);
+        return;
+      }
       local.setPrefs((previous) => applyDefaultModelPreference(previous, model, behavior));
       return;
     }
@@ -2518,6 +2568,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             client={selectedWorkspaceEndpoint?.client ?? null}
             workspaceId={runtimeWorkspaceId}
             modelLabel={defaultModel.variant && behavior ? `${modelName} · ${behavior}` : modelName}
+            modelLocked={desktopConfig.config.chatModelDefaults?.locked}
             onRename={project.sharing === "chats" ? undefined : async (name) => {
               if (project.groupId) return project.renameGroup(name);
               if (!openworkClient) throw new Error(t("context_panel.server_disconnected"));
@@ -2568,7 +2619,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           </SettingsStack>
         );
       case "ai":
-        if (hostedRuntime !== "workspace") return <CloudModelSettings pending={hostedRuntime === "pending"} />;
+        if (hostedRuntime !== "workspace") return <CloudModelSettings pending={hostedRuntime === "pending"} repairs={cloudGatewayProps} />;
         return (
           <>
           {deviceShare.dialog}
@@ -2712,6 +2763,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         return (
           <PreferencesView
             scope={appScope}
+            modelOptions={modelPicker.actionOptions}
             busy={busy}
             linkOpenDestination={local.prefs.linkOpenDestination}
             onLinkOpenDestinationChange={(linkOpenDestination) => {
@@ -2976,7 +3028,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           <KeyboardShortcutsView
             client={chatEngine.client}
             baseUrl={chatEngine.baseUrl}
-            pickerOptions={modelPicker.options}
+            pickerOptions={modelPicker.actionOptions}
             directory={selectedWorkspaceRoot}
             pushToTalkEnabled={pushToTalkEnabled}
             onOpenProviders={() => navigateSettingsPath("ai")}
@@ -3050,6 +3102,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   })();
 
   return (
+    <ChatModelContext.Provider value={chatModelSettings}>
     <GatewayModelAccessProvider
       providers={gatewayConnectProviders}
       disabledProviders={disabledProviders}
@@ -3279,6 +3332,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         />
       </PublicPart>
     </GatewayModelAccessProvider>
+    </ChatModelContext.Provider>
   );
 }
 

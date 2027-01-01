@@ -751,6 +751,8 @@ export type UI = {
       waiting?: PartChange<Parts["chat.message.waiting"], true>
     }
     recovery?: PartChange<Parts["chat.recovery"], true> & {
+      check?: PartChange<Parts["chat.recovery.check"], false>
+      continue?: PartChange<Parts["chat.recovery.continue"], false>
       details?: PartChange<Parts["chat.recovery.details"], true> & {
         copy?: PartChange<Parts["chat.recovery.details.copy"], true>
       }
@@ -813,6 +815,7 @@ export type UI = {
       group?: PartChange<Parts["composer.attachments.group"], false>
       search?: PartChange<Parts["composer.attachments.search"], true>
     }
+    modelNotice?: PartChange<Parts["composer.modelNotice"], true>
     remoteAccess?: PartChange<Parts["composer.remoteAccess"], true> & {
       allow?: PartChange<Parts["composer.remoteAccess.allow"], true>
       decline?: PartChange<Parts["composer.remoteAccess.decline"], true>
@@ -1212,6 +1215,11 @@ export type UI = {
         retry?: PartChange<Parts["dashboard.gateway.catalog.retry"], true>
         search?: PartChange<Parts["dashboard.gateway.catalog.search"], true>
       }
+      custom?: {
+        when?: PartCondition
+        save?: PartChange<Parts["dashboard.gateway.custom.save"], true>
+        url?: PartChange<Parts["dashboard.gateway.custom.url"], true>
+      }
       editor?: {
         when?: PartCondition
         access?: {
@@ -1224,8 +1232,13 @@ export type UI = {
           when?: PartCondition
           heading?: PartChange<Parts["dashboard.gateway.editor.credentials.heading"], true>
           instructions?: PartChange<Parts["dashboard.gateway.editor.credentials.instructions"], true>
+          key?: PartChange<Parts["dashboard.gateway.editor.credentials.key"], true>
           persistent?: PartChange<Parts["dashboard.gateway.editor.credentials.persistent"], false>
+          replace?: PartChange<Parts["dashboard.gateway.editor.credentials.replace"], true>
+          result?: PartChange<Parts["dashboard.gateway.editor.credentials.result"], true>
           retry?: PartChange<Parts["dashboard.gateway.editor.credentials.retry"], true>
+          shared?: PartChange<Parts["dashboard.gateway.editor.credentials.shared"], true>
+          warning?: PartChange<Parts["dashboard.gateway.editor.credentials.warning"], true>
         }
         customModels?: {
           when?: PartCondition
@@ -1241,6 +1254,7 @@ export type UI = {
         name?: PartChange<Parts["dashboard.gateway.editor.name"], true>
         providers?: PartChange<Parts["dashboard.gateway.editor.providers"], true>
         retry?: PartChange<Parts["dashboard.gateway.editor.retry"], true>
+        save?: PartChange<Parts["dashboard.gateway.editor.save"], true>
         summary?: PartChange<Parts["dashboard.gateway.editor.summary"], true>
       }
       modelAccess?: {
@@ -1313,6 +1327,12 @@ export type UI = {
         create?: PartChange<Parts["dashboard.members.teams.create"], true>
         empty?: PartChange<Parts["dashboard.members.teams.empty"], false>
         membersHeading?: PartChange<Parts["dashboard.members.teams.membersHeading"], false>
+        models?: {
+          when?: PartCondition
+          default?: PartChange<Parts["dashboard.members.teams.models.default"], true>
+          inherit?: PartChange<Parts["dashboard.members.teams.models.inherit"], true>
+          lock?: PartChange<Parts["dashboard.members.teams.models.lock"], true>
+        }
         open?: PartChange<Parts["dashboard.members.teams.open"], true>
       }
       unavailable?: PartChange<Parts["dashboard.members.unavailable"], true>
@@ -1804,6 +1824,18 @@ export type UI = {
       earlier?: PartChange<Parts["notifications.panel.earlier"], false>
       heading?: PartChange<Parts["notifications.panel.heading"], true>
       viewAll?: PartChange<Parts["notifications.panel.viewAll"], true>
+    }
+  }
+  onboarding?: {
+    when?: PartCondition
+    resources?: {
+      when?: PartCondition
+      continue?: PartChange<Parts["onboarding.resources.continue"], true>
+      model?: {
+        when?: PartCondition
+        choose?: PartChange<Parts["onboarding.resources.model.choose"], true>
+        status?: PartChange<Parts["onboarding.resources.model.status"], true>
+      }
     }
   }
   palette?: {
@@ -2544,6 +2576,7 @@ export type UI = {
         model?: {
           when?: PartCondition
           compaction?: PartChange<Parts["settings.general.preferences.model.compaction"], true>
+          default?: PartChange<Parts["settings.general.preferences.model.default"], true>
           heading?: PartChange<Parts["settings.general.preferences.model.heading"], false>
           reasoning?: PartChange<Parts["settings.general.preferences.model.reasoning"], true>
         }
@@ -2729,7 +2762,9 @@ export type UI = {
       gateway?: {
         when?: PartCondition
         cancel?: PartChange<Parts["settings.providers.gateway.cancel"], true>
+        issue?: PartChange<Parts["settings.providers.gateway.issue"], true>
         modelCount?: PartChange<Parts["settings.providers.gateway.modelCount"], false>
+        repair?: PartChange<Parts["settings.providers.gateway.repair"], true>
         signIn?: PartChange<Parts["settings.providers.gateway.signIn"], true>
         status?: PartChange<Parts["settings.providers.gateway.status"], true>
       }
@@ -3667,6 +3702,8 @@ export const partDefinitions = {
   "catalog.dashboard.empty": { fields: ["label","visible"], data: ["label"], preserve: false },
   "catalog.dashboard.empty.add": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
   "catalog.dashboard.empty.readOnly": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "chat.recovery.continue": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "chat.recovery.check": { fields: ["visible"], data: ["disabled"], preserve: false },
   "chat.recovery.provider": { fields: ["visible"], data: ["canChange"], preserve: false },
   "chat.recovery.provider.test": { fields: ["label","visible"], data: ["label"], preserve: false },
   "chat.recovery.provider.change": { fields: ["label","visible"], data: ["label"], preserve: false },
@@ -3713,6 +3750,7 @@ export const partDefinitions = {
   "composer.toolbar.runMode": { fields: [], data: [], preserve: true },
   "composer.toolbar.agent": { fields: ["icon"], data: ["Icon","open"], preserve: true },
   "composer.toolbar.model": { fields: [], data: ["disabled","open"], preserve: true },
+  "composer.modelNotice": { fields: ["action","label"], data: ["invoke","label"], preserve: true },
   "composer.toolbar.context": { fields: [], data: [], preserve: true },
   "composer.toolbar.sandbox": { fields: [], data: [], preserve: true },
   "composer.toolbar.refresh": { fields: ["icon","label"], data: ["Icon","disabled","label"], preserve: true },
@@ -3849,6 +3887,8 @@ export const partDefinitions = {
   "settings.providers.loadError.retry": { fields: ["label"], data: ["disabled","label","loading"], preserve: true },
   "settings.providers.loading": { fields: [], data: ["scope"], preserve: true },
   "settings.providers.gateway.status": { fields: [], data: ["ready"], preserve: true },
+  "settings.providers.gateway.issue": { fields: [], data: ["member","problem"], preserve: true },
+  "settings.providers.gateway.repair": { fields: ["label"], data: ["busy","label"], preserve: true },
   "settings.providers.gateway.modelCount": { fields: ["visible"], data: ["count"], preserve: false },
   "settings.providers.gateway.signIn": { fields: [], data: ["busy","disabled"], preserve: true },
   "settings.providers.gateway.cancel": { fields: ["label"], data: ["label"], preserve: true },
@@ -4054,6 +4094,9 @@ export const partDefinitions = {
   "dashboard.drive.saved.list.row.remove": { fields: [], data: ["disabled"], preserve: true },
   "dashboard.drive.saved.more": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "dashboard.drive.saved.confirm": { fields: [], data: [], preserve: true },
+  "dashboard.members.teams.models.default": { fields: [], data: ["disabled","team"], preserve: true },
+  "dashboard.members.teams.models.inherit": { fields: [], data: ["disabled"], preserve: true },
+  "dashboard.members.teams.models.lock": { fields: [], data: ["checked","disabled"], preserve: true },
   "dashboard.members.loading": { fields: [], data: ["collection"], preserve: true },
   "dashboard.members.unavailable": { fields: [], data: ["collection"], preserve: true },
   "dashboard.members.heading": { fields: ["title"], data: ["collection","title"], preserve: true },
@@ -4071,6 +4114,14 @@ export const partDefinitions = {
   "dashboard.members.detail.edit": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "dashboard.members.detail.tabs": { fields: [], data: ["selected"], preserve: true },
   "dashboard.members.detail.empty": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "dashboard.gateway.editor.save": { fields: [], data: ["disabled","saving"], preserve: true },
+  "dashboard.gateway.custom.url": { fields: [], data: ["disabled"], preserve: true },
+  "dashboard.gateway.custom.save": { fields: [], data: ["disabled","saving"], preserve: true },
+  "dashboard.gateway.editor.credentials.shared": { fields: [], data: ["named"], preserve: true },
+  "dashboard.gateway.editor.credentials.key": { fields: [], data: ["disabled","editing"], preserve: true },
+  "dashboard.gateway.editor.credentials.warning": { fields: [], data: ["problem"], preserve: true },
+  "dashboard.gateway.editor.credentials.replace": { fields: [], data: ["disabled"], preserve: true },
+  "dashboard.gateway.editor.credentials.result": { fields: [], data: ["saved"], preserve: true },
   "dashboard.gateway.editor.credentials.persistent": { fields: ["visible"], data: [], preserve: false },
   "dashboard.gateway.editor.credentials.heading": { fields: ["label"], data: ["label"], preserve: true },
   "dashboard.gateway.editor.credentials.instructions": { fields: ["label"], data: ["label"], preserve: true },
@@ -4801,6 +4852,9 @@ export const partDefinitions = {
   "session.panel.browser.failure": { fields: [], data: ["kind"], preserve: true },
   "session.panel.browser.failure.dismiss": { fields: ["label"], data: ["label"], preserve: true },
   "session.panel.browser.retry": { fields: ["label"], data: ["disabled","label","suspended"], preserve: true },
+  "onboarding.resources.continue": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "onboarding.resources.model.choose": { fields: ["label"], data: ["label","selected"], preserve: true },
+  "onboarding.resources.model.status": { fields: [], data: ["locked"], preserve: true },
   "settings.general": { fields: [], data: ["slots"], preserve: false },
   "settings.general.workspace": { fields: ["label","visible"], data: ["label"], preserve: false },
   "settings.general.global": { fields: ["label","visible"], data: ["label"], preserve: false },
@@ -4811,6 +4865,7 @@ export const partDefinitions = {
   "settings.general.help.feedback": { fields: ["icon","label","visible"], data: ["Icon","label"], preserve: false },
   "settings.general.help.reportIssue": { fields: ["label","visible"], data: ["label"], preserve: false },
   "settings.general.preferences.model.heading": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "settings.general.preferences.model.default": { fields: ["label"], data: ["disabled","label","locked"], preserve: true },
   "settings.general.preferences.model.reasoning": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "settings.general.preferences.model.compaction": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "settings.general.preferences.followUp.heading": { fields: ["label","visible"], data: ["label"], preserve: false },

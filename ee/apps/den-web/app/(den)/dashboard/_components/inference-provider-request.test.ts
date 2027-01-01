@@ -3,7 +3,16 @@ import { test } from "node:test";
 import type { GatewayAccessGrantWrite, GatewayCredentialSet, GatewayModelGroup } from "@openwork/types/den/gateway";
 import { parseInferenceProviderSecret } from "@openwork/types/den/inference";
 import { asInferenceProvider, bedrockGuardrailPatch, readIssuedAwsExternalId,
-  buildInferenceProviderRequestBody, filterSupportedGatewayCatalogModels, readSavedGatewayResourceId, syncInferenceProviderMatrix, type GatewayResourceWrite } from "./inference-provider-request";
+  buildInferenceProviderRequestBody, filterSupportedGatewayCatalogModels, readSavedGatewayResourceId, replacementKeyRequest, syncInferenceProviderMatrix, type GatewayResourceWrite } from "./inference-provider-request";
+
+test("replacing a key sends only the credential, even if the provider form has other edits", () => {
+  const form = { name: "Renamed", status: "active", allMembers: true, modelIds: [], credentialMode: "org",
+    credential: { kind: "api_key" as const, secret: "  fixture-key  " } };
+  assert.deepEqual(replacementKeyRequest(form), {
+    resource: "credential-sets", body: { credential: { kind: "api_key", secret: "fixture-key" } },
+  });
+  assert.throws(() => replacementKeyRequest({ credential: { kind: "api_key", secret: "  " } }));
+});
 
 test("guardrail edits send paired values, explicit clears, and no settings while disabled or unchanged", () => {
   const saved = { guardrailIdentifier: "fixture123", guardrailVersion: "1" };

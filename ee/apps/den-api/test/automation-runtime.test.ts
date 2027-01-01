@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { after, test, type TestContext } from "node:test"
 import { createHeadlessRunnerClient } from "@openwork-ee/headless-protocol"
 import { AUTOMATION_CLOUD_DEFAULT_MODEL } from "@openwork/types/automations"
+import { GATEWAY_MODEL_ERRORS } from "@openwork/types/den/gateway"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { automationRunScope, personalAgentRunScope } from "../src/mcp/workbot-turn-limits.js"
 import type { CloudAgentExecutorInput } from "../src/automations/cloud-agent-executor.js"
@@ -226,6 +227,20 @@ test("a failed or unverified catalog lookup can retry without asking the owner t
   }
   assert.equal(runtime.mints(), 0)
 })
+
+for (const [code, message] of Object.entries(GATEWAY_MODEL_ERRORS)) {
+  test(`Automation pauses once and explains ${code} without replaying the run`, async (t) => {
+    const runtime = fixture(t, [1], ["failed"], code)
+    const result = await runtime.run()
+    assert.equal(result.ok, false)
+    if (result.ok) throw new Error("Expected the provider failure")
+    assert.equal(result.code, "provider_unavailable")
+    assert.equal(result.message, message)
+    assert.equal(result.retryable, false)
+    assert.equal(result.needsAttention, true)
+    assert.equal(runtime.mints(), 1)
+  })
+}
 
 test("a provider outage after selecting the default remains retryable", async (t) => {
   const runtime = fixture(t, [1], ["failed"], "model_http_503")

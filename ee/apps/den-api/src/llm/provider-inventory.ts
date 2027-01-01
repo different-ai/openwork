@@ -10,6 +10,7 @@ import { buildGatewayModelConfig, buildGatewayProviderConfig, gatewayConfigurati
 import { providerInventoryReadiness, providerInventoryRevision } from "./provider-inventory-revision.js"
 import { ProviderInventoryError } from "./provider-inventory-error.js"
 import { readLiteLlmSettings } from "./litellm-settings.js"
+import type { CredentialSnapshot } from "./credential-health-watch.js"
 
 export type ProviderInventoryPrincipal = {
   organizationId: typeof OrganizationTable.$inferSelect.id
@@ -25,7 +26,7 @@ export async function readProviderInventoryMarker(principal: ProviderInventoryPr
   return state?.generation ?? null
 }
 
-export async function readProviderInventoryRevision(principal: ProviderInventoryPrincipal): Promise<string> {
+export async function readProviderInventoryRevision(principal: ProviderInventoryPrincipal, onCredentials?: (snapshot: CredentialSnapshot) => void): Promise<string> {
   return db.transaction(async (tx) => {
     const now = new Date()
     const [session] = await tx.select({ id: AuthSessionTable.id }).from(AuthSessionTable)
@@ -73,6 +74,9 @@ export async function readProviderInventoryRevision(principal: ProviderInventory
     })
     const keys = visibleProviders.length ? await tx.select().from(GatewayKeyTable).where(and(eq(GatewayKeyTable.organization_id, principal.organizationId), eq(GatewayKeyTable.org_membership_id, principal.memberId))) : []
     const readiness = providerInventoryReadiness(visibleCredentials, now.getTime())
+    const health = (onCredentials ? visibleCredentials.length > 0 : visibleCredentials.some(row => row.health_problem))
+      && await organizationFeatureEnabled(principal.organizationId, "modelCredentialHealth", { database: tx, userId: principal.userId })
+    onCredentials?.(new Map(health ? visibleCredentials.filter(row => row.status === "active").map(row => [row.id, row.health_problem]) : []))
     return providerInventoryRevision({ organizationId: principal.organizationId, memberId: principal.memberId, gatewayBaseUrl: env.gatewayPublicBaseUrl,
       rows: {
         providers: visibleProviders.map((provider) => ({ id: provider.id, providerId: provider.provider_id, name: provider.name,
@@ -90,7 +94,8 @@ export async function readProviderInventoryRevision(principal: ProviderInventory
           oauthClientId: set.oauth_client_id, oauthClientSecret: set.oauth_client_secret, oauthTenantId: set.oauth_tenant_id, awsSso: set.aws_sso })),
         grants: grants.map((grant) => ({ providerId: grant.gateway_provider_id, groupId: grant.model_group_id, setId: grant.credential_set_id })),
         credentials: visibleCredentials.map((credential) => ({ id: credential.id, setId: credential.credential_set_id, kind: credential.kind,
-          status: credential.status, secret: credential.secret, expiresAt: credential.expires_at, lastError: credential.last_error })),
+          status: credential.status, secret: credential.secret, expiresAt: credential.expires_at, lastError: credential.last_error,
+          ...(health && credential.status === "active" && credential.health_problem ? { problem: credential.health_problem } : {}) })),
         keys: keys.map((key) => ({ id: key.id, key: key.encrypted_key, status: key.status })), readiness,
       } }, env.betterAuthSecret)
   }, { isolationLevel: "repeatable read", accessMode: "read only" })

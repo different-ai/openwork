@@ -96,7 +96,7 @@ import {
   type GatewayConnectTarget,
   resolveCloudProviderCredentials,
 } from "./cloud-provider-config";
-import { dispatchNewProviders, dispatchProviderCatalogChanged } from "../../../../app/lib/provider-events";
+import { dispatchNewProviders, dispatchProviderCatalogChanged, subscribeGatewayInventoryChanges, subscribeProviderCatalogChanges } from "../../../../app/lib/provider-events";
 import { hasPendingGatewayModelSelection } from "./pending-gateway-model-selection";
 import { readManagedDisabledProviders, updateManagedDisabledProviders } from "../managed-engine-config";
 import {
@@ -344,6 +344,7 @@ type CreateProviderAuthStoreOptions = {
   providerConnectedIds: () => string[];
   disabledProviders: () => string[];
   checkDesktopAppRestriction: DesktopAppRestrictionChecker;
+  chatDefaultsEnabled?: () => boolean;
   selectedWorkspaceDisplay: () => WorkspaceDisplay;
   providerBaseUrl: () => string;
   selectedWorkspaceRoot: () => string;
@@ -1423,7 +1424,9 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     return request;
   };
 
+  let liveInventoryRead = 0;
   const refreshLiveGatewayProviders = async (isCurrent: () => boolean, publishLive = true) => {
+    const read = publishLive ? ++liveInventoryRead : liveInventoryRead;
     const scope = readGatewayUsageScope();
     const settings = readDenSettings();
     const token = settings.authToken?.trim() ?? "";
@@ -1434,15 +1437,15 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     }
     try {
       const providers = await createDenClient({ baseUrl: settings.baseUrl, token }).listOrgUsableGatewayProviders(orgId);
-      if (isCurrent()) {
+      if (isCurrent() && read === liveInventoryRead) {
         rememberManagedGatewayProviders(scope, providers);
         if (publishLive) mutateState((current) => ({ ...current, liveGatewayProviders: providers, liveGatewaySyncedAt: Date.now() }));
         return true;
       }
     } catch (error) {
       console.warn("[cloud-provider-sync] Could not read AI Gateway providers for Settings.", error);
-      if (isCurrent()) {
-        rememberManagedGatewayProviders(scope, []);
+      if (isCurrent() && read === liveInventoryRead) {
+        if (!state.liveGatewayProviders) rememberManagedGatewayProviders(scope, []);
         if (publishLive && state.liveGatewayProviders === null) setStateField("liveGatewayProviders", []);
       }
     }
@@ -2634,6 +2637,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
   const preselectEntitledOrgDefaultModel = (
     providerList: ProviderListResponse | null | undefined,
   ) => {
+    if (options.chatDefaultsEnabled?.()) return;
     const replacement = resolveEntitledOrgDefaultModel(
       providerListModelEntitlementOptions(providerList),
       {
@@ -2803,7 +2807,9 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       ? isGatewayModelReady(provider, model, state)
       : Boolean(provider.credentialSetId) && model.providerID === provider.cloudProviderId
         && model.modelID.split("_")[2] === provider.credentialSetId?.slice(4)
-        && isLiveGatewaySetConnected(provider, state.liveGatewayProviders);
+        && isLiveGatewaySetConnected(provider, state.liveGatewayProviders)
+        && state.liveGatewayProviders.some(entry => entry.id === provider.cloudProviderId
+          && entry.models.some(item => item.id === model.modelID && !item.problem));
     return ready
       && isProviderAllowedByDesktopPolicy({ providerId: model.providerID,
         restrictToCloud: options.checkDesktopAppRestriction({ restriction: "allowCustomProviders" }),
@@ -3476,7 +3482,15 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
         denSettingsChangedEvent,
         handleDenSettingsChange,
       );
+      const unsubscribeCatalog = subscribeProviderCatalogChanges(scope => {
+        if (scope.baseUrl === options.providerBaseUrl() && scope.reason) void refreshLiveGatewaySignIns();
+      });
+      const unsubscribeInventory = subscribeGatewayInventoryChanges(organizationId => {
+        if (readDenSettings().activeOrgId === organizationId) void refreshLiveGatewaySignIns();
+      });
       denSessionCleanup = () => {
+        unsubscribeCatalog();
+        unsubscribeInventory();
         window.removeEventListener(
           denSessionUpdatedEvent,
           handleDenSessionUpdate as EventListener,
@@ -3541,6 +3555,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    liveInventoryRead += 1;
     invalidateDenSessionDelivery();
     started = false;
     denSessionCleanup?.();

@@ -70,8 +70,9 @@ export function ModelPickerModal(props: ModelPickerModalProps) {
   const choice = useModelChoice(JSON.stringify([props.open, props.current, props.currentBehaviorValue]));
   const restrictToCloud = props.restrictToCloud || checkRestriction({ restriction: "allowCustomProviders" });
   const catalogState = props.catalogState ?? { state: "ready", onRetry: props.onRefreshOrganizationModels } satisfies ModelPickerCatalogState;
-  const catalog = buildModelCatalog({ runtime: [...(props.knownOptions ?? props.options)], signedIn: auth.isSignedIn, restrictToCloud, checkRestriction,
-    disabledProviders: props.disabledProviders, gatewayProviderIds: props.gatewayProviderIds });
+  const offered = buildModelCatalog({ runtime: [...props.options], signedIn: auth.isSignedIn, restrictToCloud, checkRestriction,
+    disabledProviders: props.disabledProviders, gatewayProviderIds: props.gatewayProviderIds, keepFreeChoice: props.knownOptions !== undefined });
+  const catalog = props.knownOptions ? { known: [...props.knownOptions], options: offered.options } : offered;
   const retained = resolveRetainedSelection({ current: props.current, catalog, saved: props.retainedSelection, signedIn: auth.isSignedIn,
     restrictToCloud, checkRestriction, catalogState: catalogState.state, sessionScoped: props.target === "session" });
   const options = withoutBlockedSelection(catalog.options, retained);

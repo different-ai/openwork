@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { GATEWAY_MODEL_ERRORS } from "@openwork/types/den/gateway"
 import type { SlackSendAsBotDeps } from "../src/mcp/slack-send-as-bot.js"
 import type { SlackChoiceDeps, SlackChoiceInstallation } from "../src/slack-assistant/choice.js"
 import { desktopHandoffMessage, desktopHandoffRichMessages } from "../src/slack-assistant/desktop-handoff-messages.js"
@@ -27,6 +28,21 @@ const options = { places: { automations: "https://app.example.com/dashboard/auto
 const blocksOf = (body: Record<string, unknown> | undefined) => (Array.isArray(body?.blocks) ? body.blocks : [])
 const typesOf = (body: Record<string, unknown> | undefined) => blocksOf(body).map((block: { type?: unknown }) => block.type)
 const posts = (slack: ReturnType<typeof fakeSlack>) => slack.calls.filter((call) => call.method === "chat.postMessage").map((call) => call.body)
+
+test("Slack explains recognized Gateway failures without retrying the task or forwarding raw errors", async () => {
+  for (const [code, expected] of Object.entries({
+    ...GATEWAY_MODEL_ERRORS,
+    "private provider response": "This task couldn't finish. Try again, or ask in a different way.",
+  })) {
+    const slack = fakeSlack()
+    const { runner, sent } = fakeRunner([idle("", { terminalError: { code } })])
+    const checkpoint = checkpointSchema.parse({ phase: "read", channel: "C1", threadTs: "10.1", sessionId: "hs_1", live: true, startedAt: Date.now() })
+    await runToEnd({ checkpoint, runner, slack: slack.slack })
+    assert.equal(slack.text().split(expected).length, 2, "one safe explanation in the thread")
+    assert.equal(JSON.stringify(slack.calls).includes(code), false)
+    assert.equal(sent.length, 0)
+  }
+})
 
 const ANSWER = [
   "# Pipeline by stage",

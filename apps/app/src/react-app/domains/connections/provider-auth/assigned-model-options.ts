@@ -1,5 +1,6 @@
 import type { DenOrgLlmProvider, DenOrgUsableGatewayProvider } from "@/app/lib/den";
 import type { ModelOption } from "@/app/types";
+import { providerProblemLabel } from "@/react-app/kernel/model-display";
 import {
   getCloudManagedProviderId,
   getCloudProviderEnv,
@@ -61,6 +62,7 @@ export function assignedGatewayModelOptions(
   return providers.flatMap((provider) => provider.models.map((model) => ({
     providerID: provider.id,
     modelID: model.id,
+    ...(model.problem ? { problem: providerProblemLabel(model.problem), credentialOwner: model.credentialOwner } : {}),
     title: model.name,
     description: provider.name,
     behaviorTitle: "Reasoning",

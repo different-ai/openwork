@@ -1,3 +1,5 @@
+import { gatewayModelError } from "@openwork/types/den/gateway"
+
 const CODES = new Set([
   "aborted", "superseded", "runner_error", "turn_timeout", "max_steps_exceeded", "stuck_repeating", "output_limit",
   "model_credentials_missing", "mcp_unavailable", "model_unreachable", "model_failed", "model_bad_response",
@@ -8,6 +10,6 @@ const CODES = new Set([
 ])
 
 export function telemetryFailureCode(value: string): string {
-  if (CODES.has(value) || /^model_http_[1-5][0-9]{2}$/.test(value)) return value
+  if (CODES.has(value) || gatewayModelError(value) || /^model_http_[1-5][0-9]{2}$/.test(value)) return value
   return value.startsWith("model_stream_") ? "model_stream_error" : "runner_error"
 }

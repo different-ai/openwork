@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { Loader2, Lock } from "lucide-react";
-import { gatewayMemberSignInMethod } from "@openwork/types/den/inference";
+import { gatewaySignInLabel } from "@/react-app/kernel/gateway-connection";
 import type { ModelOption, ModelRef } from "@/app/types";
 import { ProviderIcon } from "@/react-app/design-system/provider-icon";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
@@ -13,14 +13,7 @@ import { markDisabledModelOptions } from "./assigned-model-options";
 
 const noDisabledProviders: readonly string[] = [];
 
-export function gatewaySignInLabel(provider: Pick<GatewayConnectProvider, "sourceProviderId">) {
-  switch (provider.sourceProviderId ? gatewayMemberSignInMethod(provider.sourceProviderId) : null) {
-    case "google": return "Sign in with Google";
-    case "microsoft": return "Sign in with Microsoft";
-    case "aws_sso": return "Sign in with AWS";
-    default: return "Sign in";
-  }
-}
+export { gatewaySignInLabel };
 
 export function gatewayProviderDisplayName(provider: Pick<GatewayConnectProvider, "name">) {
   return provider.name.split(" / ")[0]?.trim() || provider.name;

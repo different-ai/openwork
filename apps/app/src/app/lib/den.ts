@@ -19,7 +19,7 @@ import {
   cloudChatRunsSchema,
   cloudChatSchema,
   cloudChatSessionIdSchema,
-  type CloudChat,
+  type CreateCloudChat,
   type CloudChatLiveReply,
   type CloudChatRuns,
   memberSessionListResponseSchema,
@@ -99,6 +99,7 @@ import type { GatewayAuthorizationRequest, GatewayProviderSummary } from "@openw
 import { canAnswerTestPrompt, gatewayModelConfigurationError, sortModelsNewestFirst } from "@openwork/types/den/inference";
 import { claimNotificationResponseSchema, notificationListSchema, type Notification } from "@openwork/types/den/notifications";
 import { parseGatewayUsableModel } from "./gateway-usable-model";
+import { personalChatModelSchema, type DefaultModelChoice } from "@openwork/types/den/default-model";
 import type { DesktopStartupReport } from "@openwork/types/den/diagnostics";
 import {
   parseModelRemovalInventory,
@@ -1493,13 +1494,15 @@ export function readCachedDenDesktopConfig(key: string): DenDesktopConfig | null
 }
 
 export function writeCachedDenDesktopConfig(key: string, config: DenDesktopConfig) {
-  if (typeof window === "undefined" || !key) return;
+  if (typeof window === "undefined" || !key) return false;
   try {
     window.localStorage.setItem(
       key,
       JSON.stringify(normalizeDenDesktopConfig(config)),
     );
+    return true;
   } catch {
+    return false;
   }
 }
 
@@ -3276,6 +3279,53 @@ export function createDenClient(options: {
   const baseUrls = resolveDenClientBaseUrls(options);
   const token = options.token?.trim() ?? null;
 
+  async function readEvents(path: string, orgId: string, signal: AbortSignal, onEvent: (event: string, payload: unknown) => void) {
+    const headers = {
+      Accept: "text/event-stream",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      [ORG_SCOPE_HEADER]: orgId.trim(),
+      [ORG_PROXY_HEADER]: orgId.trim(),
+    };
+    const response = await fetch(`${resolveRequestBaseUrl(baseUrls, path)}${path}`, {
+      method: "GET", headers, signal, cache: "no-store", redirect: "error",
+    });
+    if (!response.ok || !response.body) {
+      throw new DenApiError(response.status, "stream_failed", `Event stream returned ${response.status}`);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let eventType = "";
+    let dataLines: string[] = [];
+    try {
+      while (!signal.aborted) {
+        const chunk = await reader.read();
+        if (chunk.done || signal.aborted) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        for (;;) {
+          const newline = buffer.indexOf("\n");
+          if (newline < 0) break;
+          const line = buffer.slice(0, newline).replace(/\r$/, "");
+          buffer = buffer.slice(newline + 1);
+          if (line === "") {
+            if (dataLines.length > 0) {
+              try { onEvent(eventType, JSON.parse(dataLines.join("\n"))); } catch {}
+            }
+            eventType = "";
+            dataLines = [];
+          } else if (line.startsWith("event:")) {
+            eventType = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).replace(/^ /, ""));
+          }
+        }
+      }
+    } finally {
+      void reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  }
+
   function verifyInventory(payload: unknown, key: string, parsedCount: number, accept?: (item: unknown) => boolean) {
     if (!options.requireCompleteInventory) return;
     const rows = isRecord(payload) ? payload[key] : null;
@@ -3434,6 +3484,12 @@ export function createDenClient(options: {
         throw new DenApiError(500, "invalid_app_version_payload", "App version response was missing version details.");
       }
       return appVersionMetadata;
+    },
+
+    async setPersonalChatModel(orgId: string, model: DefaultModelChoice | null) {
+      return personalChatModelSchema.parse(await requestJson<unknown>(baseUrls, "/v1/me/chat-model", {
+        method: "PUT", token, organizationId: orgId, body: { model },
+      }));
     },
 
     async getDesktopConfig(orgId?: string | null): Promise<DenDesktopConfig> {
@@ -4466,7 +4522,7 @@ export function createDenClient(options: {
       return cloudChatListSchema.parse(payload);
     },
 
-    async createCloudChat(orgId: string, input: CloudChat, signal?: AbortSignal) {
+    async createCloudChat(orgId: string, input: CreateCloudChat, signal?: AbortSignal) {
       const payload = await requestJson<unknown>(baseUrls, "/v1/cloud/chats", {
         method: "POST", token, organizationId: orgId, body: input, signal, timeoutMs: 35_000,
       });
@@ -4570,6 +4626,12 @@ export function createDenClient(options: {
       return remoteSessionTailResponseSchema.parse(payload);
     },
 
+    async openProviderInventoryStream(orgId: string, signal: AbortSignal, onRevision: (revision: string) => void) {
+      return readEvents("/v1/inference-providers/inventory/events", orgId, signal, (event, data) => {
+        if (event === "inventory.changed" && isRecord(data) && typeof data.revision === "string" && data.revision) onRevision(data.revision);
+      });
+    },
+
     async openRemoteSessionStream(
       orgId: string,
       options: {
@@ -4578,56 +4640,10 @@ export function createDenClient(options: {
         onUpdate: (event: RemoteSessionStreamUpdateEvent) => void;
       },
     ): Promise<void> {
-      const url = `${resolveRequestBaseUrl(baseUrls, "/v1/remote-sessions/stream")}/v1/remote-sessions/stream`;
-      const authToken = token?.trim() ?? "";
-      const headers: Record<string, string> = {
-        Accept: "text/event-stream",
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        [ORG_SCOPE_HEADER]: orgId.trim(),
-        [ORG_PROXY_HEADER]: orgId.trim(),
-      };
-      const response = await fetch(url, { method: "GET", headers, signal: options.signal, cache: "no-store" });
-      if (!response.ok || !response.body) {
-        throw new DenApiError(response.status, "stream_failed", `Remote session stream returned ${response.status}`);
-      }
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let eventType = "";
-      let dataLines: string[] = [];
-      try {
-        while (!options.signal.aborted) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          buffer += decoder.decode(chunk.value, { stream: true });
-          for (;;) {
-            const newline = buffer.indexOf("\n");
-            if (newline < 0) break;
-            const line = buffer.slice(0, newline).replace(/\r$/, "");
-            buffer = buffer.slice(newline + 1);
-            if (line === "") {
-              if (dataLines.length > 0) {
-                const raw = dataLines.join("\n");
-                try {
-                  const parsed: unknown = JSON.parse(raw);
-                  if (eventType === "snapshot") options.onSnapshot(remoteSessionStreamSnapshotEventSchema.parse(parsed));
-                  else if (eventType === "update") options.onUpdate(remoteSessionStreamUpdateEventSchema.parse(parsed));
-                } catch {
-                }
-              }
-              eventType = "";
-              dataLines = [];
-            } else if (line.startsWith("event:")) {
-              eventType = line.slice(6).trim();
-            } else if (line.startsWith("data:")) {
-              dataLines.push(line.slice(5).replace(/^ /, ""));
-            }
-          }
-        }
-      } finally {
-        void reader.cancel().catch(() => undefined);
-        reader.releaseLock();
-      }
+      return readEvents("/v1/remote-sessions/stream", orgId, options.signal, (event, payload) => {
+        if (event === "snapshot") options.onSnapshot(remoteSessionStreamSnapshotEventSchema.parse(payload));
+        else if (event === "update") options.onUpdate(remoteSessionStreamUpdateEventSchema.parse(payload));
+      });
     },
 
     async getDeploymentFeatures(options: { cache?: RequestCache } = {}): Promise<Record<string, boolean>> {

@@ -130,6 +130,9 @@ function checkedCatalog(catalog) {
         ...(persistent ? { persistent } : {}),
         ...(behaviors.length ? { behaviors } : {}),
         ...(provider === undefined ? {} : { provider }),
+        ...(typeof model.providerName === "string" && model.providerName.length <= 240 ? { providerName: model.providerName } : {}),
+        ...(["key_rejected", "out_of_credit", "sign_in_required"].includes(model.problem)
+          ? { problem: model.problem, credentialOwner: model.credentialOwner === "member" ? "member" : "org" } : {}),
         ...(gatewayProviderId === undefined ? {} : { gatewayProviderId }),
         ...(typeof supportsThinkingBlockBinding === "boolean" ? { compatibility: { supportsThinkingBlockBinding } } : {}),
         ...(limit === undefined ? {} : { limit: limits }),
@@ -141,7 +144,15 @@ function checkedCatalog(catalog) {
     }
   }
   if (!models.length) throw noModels()
-  return { modelId: ids.has(catalog.modelId) ? catalog.modelId : models[0].id, models }
+  if (!ids.has(catalog.modelId)) throw catalogUnavailable()
+  const start = catalog.start
+  const known = ["personal", "team", "organization", "deployment"]
+  return { modelId: catalog.modelId, models,
+    ...([...known, "fallback"].includes(start?.source) ? { start: {
+      source: start.source, ...(start.locked === true && { locked: true }),
+      ...(start.unavailable === true && { unavailable: true }), ...(known.includes(start.skipped) && { skipped: start.skipped }),
+    } } : {}),
+  }
 }
 
 export async function loadModelCatalog(env, owner, signal) {

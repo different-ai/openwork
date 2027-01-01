@@ -18,7 +18,7 @@ import { ProviderIcon } from "@/react-app/design-system/provider-icon";
 import { useCheckDesktopRestriction } from "@/react-app/domains/cloud/desktop-config-provider";
 import { modelRefKey, useModelCollectionsStore } from "@/react-app/domains/session/models/model-collections-store";
 import { ModelPickerList } from "@/react-app/domains/models/model-picker-list";
-import { runtimeModelOptions } from "@/react-app/domains/models/catalog";
+import { modelTitle } from "@/react-app/kernel/model-display";
 import {
   createShortcutId,
   shortcutForModel,
@@ -65,12 +65,14 @@ import { LayoutSection, LayoutStack } from "../settings-layout";
 type CatalogModel = ModelRef & {
   title: string;
   providerName: string;
+  providerType?: string;
+  problem?: string;
   behaviorOptions: Array<{ value: string | null; label: string }>;
 };
 
 export type KeyboardShortcutsViewProps = {
   client: Client | null;
-  pickerOptions?: readonly ModelOption[];
+  pickerOptions: readonly ModelOption[];
   baseUrl: string;
   directory: string;
   pushToTalkEnabled?: boolean;
@@ -277,7 +279,7 @@ function ShortcutEditor(props: {
               <Popover open={pickerOpen} onOpenChange={(open) => { setPickerOpen(open); if (!open) setPickerQuery(""); }}>
                 <PopoverTrigger render={<Button variant="outline" className="min-w-0 flex-1 justify-between font-normal" aria-label={label} />}>
                   <span className="flex min-w-0 items-center gap-2">
-                    {modelRef ? <ProviderIcon providerId={modelRef.providerID} providerName={model?.providerName} size={16} /> : null}
+                    {modelRef ? <ProviderIcon providerId={model?.providerType ?? modelRef.providerID} providerName={model?.providerName} size={16} /> : null}
                     <span className={cn("truncate", !modelLabel && "text-dls-secondary")}>{modelLabel ?? "Choose a model"}</span>
                   </span>
                   <ChevronDown className="size-4 shrink-0 text-dls-secondary" />
@@ -884,15 +886,27 @@ export function KeyboardShortcutsView(props: KeyboardShortcutsViewProps) {
   const catalog = catalogQuery.data;
   const rowCatalog = useMemo(() => (catalog ? { all: catalog.all ?? [], connected: getConnectedProviderItems(catalog) } : null), [catalog]);
 
-  const runtimeOptions = useMemo(() => (catalog ? runtimeModelOptions(catalog) : []), [catalog]);
-  const pickerOptions = props.pickerOptions?.length ? props.pickerOptions : runtimeOptions;
-  const models = useMemo<CatalogModel[]>(() => pickerOptions.filter((option) => !option.disabled).map((option) => ({
-    providerID: option.providerID,
-    modelID: option.modelID,
-    title: option.title,
-    providerName: option.description ?? option.providerID,
-    behaviorOptions: option.behaviorOptions ?? [],
-  })).sort((a, b) => a.title.localeCompare(b.title)), [pickerOptions]);
+  const pickerOptions = props.pickerOptions;
+  const models = useMemo<CatalogModel[]>(() => {
+    const choices = pickerOptions.filter(option => !option.disabled);
+    const titles = new Map<string, number>();
+    for (const option of choices) {
+      const title = modelTitle(option);
+      titles.set(title, (titles.get(title) ?? 0) + 1);
+    }
+    return choices.map(option => {
+      const title = modelTitle(option);
+      return {
+        providerID: option.providerID,
+        modelID: option.modelID,
+        title: option.description && titles.get(title) !== 1 ? `${title} (${option.description})` : title,
+        providerName: option.description ?? option.providerID,
+        providerType: option.providerType,
+        problem: option.problem,
+        behaviorOptions: option.behaviorOptions ?? [],
+      };
+    }).sort((a, b) => a.title.localeCompare(b.title));
+  }, [pickerOptions]);
   const modelsByKey = useMemo(() => new Map(models.map((model) => [modelRefKey(model), model])), [models]);
   const savedKeys = useMemo(() => new Set(favorites.map(modelRefKey)), [favorites]);
   const unassigned = favorites.filter((favorite) => !shortcutForModel(shortcuts, favorite) && modelsByKey.has(modelRefKey(favorite)));
@@ -984,7 +998,7 @@ export function KeyboardShortcutsView(props: KeyboardShortcutsViewProps) {
                     >
                       <PublicPart path="settings.shortcuts.models.row" value={{ shortcutId: shortcut.id, status: state.kind }}>
                         <span className={cn("flex w-6 shrink-0 justify-center", !available && "opacity-50")}>
-                          <ProviderIcon providerId={ref.providerID} providerName={model?.providerName ?? shortcut.action.providerName} size={16} />
+                          <ProviderIcon providerId={model?.providerType ?? ref.providerID} providerName={model?.providerName ?? shortcut.action.providerName} size={16} />
                         </span>
                         <span className="flex min-w-0 flex-1 items-center gap-2">
                           <PublicPart path="settings.shortcuts.models.row.name" value={{ shortcutId: shortcut.id, status: state.kind }}>
@@ -996,7 +1010,8 @@ export function KeyboardShortcutsView(props: KeyboardShortcutsViewProps) {
                           {shortcut.action.fast ? <FastTag offered={!model || offersFast(model)} /> : null}
                         </span>
                         <PublicPart path="settings.shortcuts.models.row.status" value={{ status: state.kind }}>
-                          <RowState state={state} onOpenProviders={props.onOpenProviders} />
+                          {available && model?.problem ? <span className="text-xs text-amber-11">{model.problem}</span>
+                            : <RowState state={state} onOpenProviders={props.onOpenProviders} />}
                         </PublicPart>
                         <span className="flex w-24 shrink-0 justify-start">
                           <Kbd scope="model" muted={!available}>{formatChord(shortcut.keys, os)}</Kbd>
@@ -1035,7 +1050,7 @@ export function KeyboardShortcutsView(props: KeyboardShortcutsViewProps) {
                     <li key={modelRefKey(favorite)} data-testid="model-shortcut-row" data-state="unassigned" className="flex min-h-[52px] items-center gap-3 border-b border-dls-border px-1">
                       <PublicPart path="settings.shortcuts.models.row" value={{ shortcutId: null, status: "unassigned" }}>
                         <span className="flex w-6 shrink-0 justify-center">
-                          <ProviderIcon providerId={favorite.providerID} providerName={model?.providerName} size={16} />
+                          <ProviderIcon providerId={model?.providerType ?? favorite.providerID} providerName={model?.providerName} size={16} />
                         </span>
                         <PublicPart path="settings.shortcuts.models.row.name" value={{ shortcutId: null, status: "unassigned" }}>
                           <span className="min-w-0 flex-1 truncate text-sm font-medium text-dls-text">{title}</span>

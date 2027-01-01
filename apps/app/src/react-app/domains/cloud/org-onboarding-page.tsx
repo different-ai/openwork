@@ -48,6 +48,8 @@ import { useBootState } from "../../shell/boot-state";
 import { resolveModelDisplayName, resolveProviderDisplayName } from "@/app/utils";
 import { ProviderIcon } from "../../design-system/provider-icon";
 import { writeStoredDefaultModel } from "../../kernel/model-config";
+import { useChatModelSettingsValue } from "./use-chat-model-settings";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { orgOnboardingVisibilityEvent } from "../../shell/reload-coordinator";
 import { setOrgOnboardingOnScreen } from "../../shell/org-onboarding-visibility";
 import {
@@ -631,20 +633,25 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
   autoContinue?: boolean;
   previousOrgId?: string;
 }) {
-  const display = useControlPlaneDisplay({ brandAppName: useDesktopConfig().config.brandAppName });
+  const { config, refreshFresh, freshConfigStatus } = useDesktopConfig();
+  const display = useControlPlaneDisplay({ brandAppName: config.brandAppName });
   const navigate = useNavigate();
   const platform = usePlatform();
   const { markRouteReady } = useBootState();
   const { authToken, denClient, orgId, orgName, settings } = useDenClient();
-  const { refreshFresh } = useDesktopConfig();
+  const chatModels = useChatModelSettingsValue({});
+  const mayChooseModel = freshConfigStatus === "ready" && !chatModels.locked && (!config.chatModelDefaults || Boolean(chatModels.save));
 
   const prepared = usePreparedBootstrap();
 
-  const [selectedDefault, setSelectedDefault] = useState<{
+  const [selection, setSelection] = useState<{
+    organizationId: string;
     providerId: string;
     modelId: string;
     label: string;
   } | null>(null);
+  const selectedDefault = selection?.organizationId === orgId && !chatModels.locked && freshConfigStatus !== "failed" ? selection : null;
+  if (selection && !selectedDefault) setSelection(null);
   const [preparingBranding, setPreparingBranding] = useState(false);
   const [brandingRestart, setBrandingRestart] = useState<BrandingRestartState | null>(null);
   const autoContinueAttemptedRef = useRef(false);
@@ -690,7 +697,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
 
   const finishOnboarding = useCallback((optionsArg?: { requestReload?: boolean }) => {
     captureOnboardingEvent("onboarding_resources_completed", { choice: autoContinue ? "automatic" : "manual", model_selected: Boolean(selectedDefault) });
-    if (selectedDefault) {
+    if (selectedDefault && mayChooseModel && !config.chatModelDefaults) {
       writeStoredDefaultModel({
         providerID: selectedDefault.providerId,
         modelID: selectedDefault.modelId,
@@ -707,9 +714,17 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
     }
     if (!completeSignInReturn(navigate)) navigate("/session", { replace: true });
     if (previousOrgId && previousOrgId !== orgId) window.location.reload();
-  }, [autoContinue, gatewayProviders, navigate, orgId, previousOrgId, providers, selectedDefault]);
+  }, [autoContinue, gatewayProviders, navigate, orgId, previousOrgId, providers, selectedDefault, mayChooseModel, config.chatModelDefaults]);
 
   const handleContinue = useCallback(async (optionsArg?: { requestReload?: boolean }) => {
+    if (selectedDefault && config.chatModelDefaults && !chatModels.locked) {
+      if (!mayChooseModel || !await chatModels.save?.({
+        providerID: selectedDefault.providerId, modelID: selectedDefault.modelId, title: selectedDefault.label,
+      })) {
+        setSelection(null);
+        return;
+      }
+    }
     if (!window.__OPENWORK_ELECTRON__?.shell?.relaunch) {
       finishOnboarding({ requestReload: optionsArg?.requestReload });
       return;
@@ -760,7 +775,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
     } finally {
       setPreparingBranding(false);
     }
-  }, [finishOnboarding, orgId, refreshFresh]);
+  }, [finishOnboarding, orgId, refreshFresh, selectedDefault, config.chatModelDefaults, chatModels.save, chatModels.locked, mayChooseModel]);
 
   useEffect(() => {
     if (!autoContinue || autoContinueAttemptedRef.current) return;
@@ -998,7 +1013,8 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
                           key={provider.id}
                           provider={provider}
                           selectedDefault={selectedDefault}
-                          onSelectDefault={setSelectedDefault}
+                          onSelectDefault={mayChooseModel && !chatModels.pending
+                            ? choice => setSelection(choice && { ...choice, organizationId: orgId }) : undefined}
                         />
                       ))}
                     </Section>
@@ -1020,12 +1036,16 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
                 </Accordion>
               </ScrollAreaViewport>
             </ScrollArea>
-            {selectedDefault ? (
-              <div className="rounded-xl border border-green-6/30 bg-green-2/30 px-4 py-3 text-center text-sm text-green-11">
-                <Check size={14} className="mr-1 inline" />
-                {selectedDefault.label} will be set as your default model.
-              </div>
-            ) : null}
+            <PublicPart path="onboarding.resources.model.status" active={chatModels.locked || Boolean(selectedDefault)} value={{ locked: chatModels.locked }}>
+              {chatModels.locked ? <p className="text-center text-sm text-muted-foreground">
+                Your organization sets the starting model. You can still change it in a chat.
+              </p> : selectedDefault ? (
+                <div className="rounded-xl border border-green-6/30 bg-green-2/30 px-4 py-3 text-center text-sm text-green-11">
+                  <Check size={14} className="mr-1 inline" />
+                  {selectedDefault.label} will be set as your default model.
+                </div>
+              ) : null}
+            </PublicPart>
           </PageContent>
         )}
 
@@ -1035,20 +1055,15 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
               {t("den.organization_dashboard_collections")}
             </p>
           ) : null}
-          <Button
-            className="w-fit"
-            type="button"
-            size="lg"
-            onClick={() => void handleContinue()}
-            disabled={loading || preparingBranding}
-          >
-            {preparingBranding
-              ? "Preparing workspace..."
-              : hasResources
-                ? "Continue to workspace"
-                : "Continue"}
-            <ArrowRight data-icon="inline-end" />
-          </Button>
+          <PublicPart path="onboarding.resources.continue" value={{
+            label: preparingBranding ? "Preparing workspace…" : chatModels.pending ? "Saving default…" : hasResources ? "Continue to workspace" : "Continue",
+            disabled: loading || preparingBranding || chatModels.pending || Boolean(selectedDefault && !mayChooseModel),
+          }}>
+            {({ label, disabled }) => <Button className="w-fit" type="button" size="lg"
+              onClick={() => void handleContinue()} disabled={disabled}>
+              {label}<ArrowRight data-icon="inline-end" />
+            </Button>}
+          </PublicPart>
         </PageFooter>
       </PageContainer>
     </Page>
@@ -1127,7 +1142,7 @@ function Section({ icon, title, description, count, children }: SectionProps) {
 interface ProviderCardProps {
   provider: DenOrgLlmProvider;
   selectedDefault: { providerId: string; modelId: string } | null;
-  onSelectDefault: (value: {
+  onSelectDefault?: (value: {
     providerId: string;
     modelId: string;
     label: string;
@@ -1140,7 +1155,7 @@ function ProviderCard({ provider, selectedDefault, onSelectDefault }: ProviderCa
   const isSelected = selectedDefault?.providerId === localProviderId;
 
   const handleUseAsDefault = () => {
-    if (!firstModel) return;
+    if (!firstModel || !onSelectDefault) return;
     if (isSelected) {
       onSelectDefault(null);
     } else {
@@ -1176,19 +1191,11 @@ function ProviderCard({ provider, selectedDefault, onSelectDefault }: ProviderCa
               : `${provider.models.length} models`}
           </div>
         </div>
-        {firstModel ? (
-          <button
-            type="button"
-            className={cn(
-              "shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-colors",
-              isSelected
-                ? "bg-green-3 text-green-11"
-                : "border border-border text-muted-foreground hover:bg-hover hover:text-foreground",
-            )}
-            onClick={handleUseAsDefault}
-          >
-            {isSelected ? "Default" : "Use as default"}
-          </button>
+        {firstModel && onSelectDefault ? (
+          <PublicPart path="onboarding.resources.model.choose" value={{ label: isSelected ? "Default" : "Make my default", selected: isSelected }}>
+            {({ label }) => <Button size="sm" type="button" variant={isSelected ? "secondary" : "outline"}
+              aria-pressed={isSelected} onClick={handleUseAsDefault}>{label}</Button>}
+          </PublicPart>
         ) : (
           <Check size={16} className="shrink-0 text-green-11" />
         )}

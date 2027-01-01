@@ -49,6 +49,7 @@ import type { ComposerSettingsSection } from "@/react-app/domains/settings/libra
 import { type CloudImportedPlugin } from "@/app/cloud/import-state";
 import { createDenClient, markFeatureUsed, readDenSettings } from "@/app/lib/den";
 import { denSettingsChangedEvent } from "@/app/lib/den-session-events";
+import { dispatchProviderCatalogChanged } from "@/app/lib/provider-events";
 import { hasMovedRejectedTurn, rejectedTurnOwner, useRejectedTurns, useSessionDraftState } from "@/react-app/domains/session/sync/draft-store";
 import { mergeRejectedTurns, retainRejectedTurn } from "@/react-app/domains/session/sync/rejected-turn";
 import { autoRoutesFromSession, useAutoRouteStore } from "@/react-app/domains/session/sync/auto-route-store";
@@ -128,12 +129,13 @@ import {
   resolveAdmissionOutcome,
 } from "./session-admission-outcome";
 import { describeOpencodeSessionError, interruptedTaskRecoveryPrompt, latestSessionErrorMessage, presentOpencodeSessionError, sessionErrorPresentationFromUIMessage } from "@/react-app/domains/session/sync/session-error";
-import { TaskRecovery } from "@/components/chat/task-recovery";
+import { ModelRecoveryContext, TaskRecovery } from "@/components/chat/task-recovery";
 import { SignInHandoffNotice } from "@/react-app/domains/cloud/sign-in-handoff-notice";
 import { RemoteAccessAsk } from "@/react-app/domains/devices/remote-access-ask";
 import { autoAccessRefreshEvent, autoAccessWallFromError, preflightAutoSubmission, type AutoAccessBlock } from "@/app/lib/inference-access";
 import { isAutoModel, isRetiredStarterModel } from "@/react-app/domains/models/model-catalog";
-import { modelRefKey } from "../models/model-collections-store";
+import { modelRefKey, useModelPickerCatalogStore } from "../models/model-collections-store";
+import { recoveryChoice, useModelContinuation } from "./model-recovery";
 import { useLocal } from "@/react-app/kernel/local-provider";
 import { useGatewayUsage } from "../../cloud/use-gateway-usage";
 import { SessionErrorCard, type SessionErrorCardError } from "./session-error-card";
@@ -465,10 +467,11 @@ function useSharedQueryState<T>(queryKey: readonly unknown[], fallback: T) {
   return query.data ?? fallback;
 }
 
-function AdmissionOutcomeUnknownCard(props: { resuming: boolean; onResume: () => void }) {
+function AdmissionOutcomeUnknownCard(props: { checking: boolean; onCheck: () => void }) {
   return (
     <TaskRecovery state="paused" testId="admission-outcome-unknown" title={t("session.admission_outcome_unknown")}
-      onRetry={props.onResume} retryDisabled={props.resuming} retryTestId="admission-outcome-resume" />
+      description="It may already be running. Checking won’t send it again."
+      onRetry={props.onCheck} retryLabel="Check status" retryDisabled={props.checking} retryTestId="admission-outcome-check" />
   );
 }
 
@@ -538,8 +541,10 @@ const STARTER_MODEL_WAIT_MS = 20_000;
 
 function parseSessionError(thrown: unknown, failedModel?: { providerID: string; modelID: string }): SessionError {
   const raw = thrown instanceof Error ? thrown.message : String(thrown);
+  let structured: unknown = thrown;
   try {
     const parsed = JSON.parse(raw);
+    structured = parsed;
     if (parsed?.name === "ProviderModelNotFoundError" && parsed?.data) {
       const { providerID, modelID, suggestions } = parsed.data;
       return {
@@ -550,12 +555,12 @@ function parseSessionError(thrown: unknown, failedModel?: { providerID: string; 
     }
   } catch {
   }
+  const presentation = presentOpencodeSessionError(structured, undefined, failedModel);
+  if (presentation.gatewayFailure) return { message: presentation.title, presentation };
   if (/ProviderModelNotFoundError/i.test(raw) || /model.*not found/i.test(raw)) {
     return { message: raw, kind: "model-not-found" };
   }
-  let structured: unknown = thrown;
-  try { structured = JSON.parse(raw); } catch { structured = thrown; }
-  return { message: raw || "Failed to send prompt.", presentation: presentOpencodeSessionError(structured, undefined, failedModel) };
+  return { message: raw || "Failed to send prompt.", presentation };
 }
 
 function RevertedMessagesBanner(props: { hiddenCount: number; restoring: boolean; onRestore: () => void }) {
@@ -1875,6 +1880,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       }
       dispatchQueuedDrain(props.sessionId, { type: "send_error", itemId });
       const parsed = parseSessionError(nextError, sessionModel.selectedModel);
+      if (parsed.presentation?.gatewayFailure) {
+        dispatchProviderCatalogChanged({ baseUrl: props.opencodeBaseUrl, directory: props.workspaceRoot, reason: "model_failure" });
+      }
       if (origin === "composer") {
         const modelNotFound = parsed.kind === "model-not-found";
         blockFirstSubmit(
@@ -2376,6 +2384,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (phase.kind !== "admission_unknown") return;
     try {
       const admission = await verifyPromptAdmission(opencodeClient, props.sessionId, phase.messageID);
+      const current = getQueuedDrainState(props.sessionId).phase;
+      if (activeSessionOwnerRef.current !== sessionOwner || current.kind !== "admission_unknown"
+        || current.itemId !== phase.itemId || current.messageID !== phase.messageID) return;
       const scope = taskTurnScope(props.opencodeBaseUrl, props.sessionId);
       if (admission === "accepted") {
         taskTurns.user(scope, phase.messageID);
@@ -2399,7 +2410,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             failedDrafts: { ...state.failedDrafts, [sessionOwner]: [...(state.failedDrafts[sessionOwner] ?? []), pending.composer] },
           });
         }
-        if (notify) toast.error("The message was not accepted. Your unsent message is saved.");
+        if (notify) toast.error(pending ? "The message was not accepted. Your unsent message is saved."
+          : "The message was not accepted. Nothing was resent.");
       } else if (notify) {
         toast.info("Acceptance is still unknown. The message has not been resent; check again later.");
       }
@@ -3026,17 +3038,50 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       }
     });
   }, [archived, archiveStateKnown, props.opencodeBaseUrl, props.sessionId, sendDraft, warnBeforeResend]);
-  const handleResumeUnknownOutcome = useCallback(() => {
-    void handleResumeInterrupted(interruptedTaskRecoveryPrompt);
-  }, [handleResumeInterrupted]);
-  const recoveryWritable = !archived && archiveStateKnown && !archiveHeld;
-  const canRetryFailedTurn = recoveryWritable && status === "ready" && !chatStreaming && !resuming
+  const checkOutcome = useCallback(async () => {
+    const startedAt = Date.now();
+    try {
+      const [result, statusResult] = await Promise.all([snapshotQuery.refetch(), opencodeClient.session.status()]);
+      if (activeSessionOwnerRef.current !== sessionOwner) return;
+      if (result.isError || result.data?.session.id !== props.sessionId) throw new Error("Missing history");
+      const probed = unwrap(statusResult)[props.sessionId] ?? IDLE_STATUS;
+      seedSessionStatus(props.workspaceId, props.sessionId, probed, {
+        snapshotStartedAt: startedAt, engine: isOpencodeV2BaseUrl(props.opencodeBaseUrl) ? "v2" : "v1",
+      });
+      if (probed.type === "idle") {
+        const last = result.data.messages.findLast(message => message.info.role === "user");
+        if (!last || !hasTerminalSessionReply(result.data.messages, props.sessionId, last.info.id)) {
+          toast.info("No reply yet. Nothing was resent.");
+        }
+      }
+    } catch {
+      if (activeSessionOwnerRef.current === sessionOwner) toast.error("Couldn’t check this chat. Nothing was resent.");
+    }
+  }, [snapshotQuery.refetch, opencodeClient, props.sessionId, props.workspaceId, props.opencodeBaseUrl, sessionOwner]);
+  const recoveryWritable = !childReadOnly && !archived && archiveStateKnown && !archiveHeld;
+  const canRetryFailedTurn = recoveryWritable && status === "ready" && !chatStreaming && !resuming && !sessionModelPending
+    && !admissionOutcomeUnresolved && !props.activePermission && !props.activeQuestion
     && queuedDrainState.phase.kind !== "admission_unknown";
   const retryDirect = canRetryFailedTurn && (retryOwner === "direct" || retryOwner === "gateway-direct") && directRetry
     ? directRetry.kind === "draft" ? () => { void handleSend(undefined, false, directRetry); }
       : () => { void handleResumeInterrupted(directRetry.prompt, directRetry.rejection, directRetry); }
     : undefined;
   const gatewayPrompt = usageError?.presentation?.recoveryPrompt;
+  const liveModelOptions = useModelPickerCatalogStore(state => state.bySession[props.sessionId]?.options);
+  const failed = retryOwner === "direct" ? error?.presentation : retryOwner === "transcript" ? usageError?.presentation : null;
+  const failedTurn = retryOwner === "direct" ? directRetry : usageError?.message.id;
+  const choice = canRetryFailedTurn && failed?.gatewayFailure && !directRetry?.rejection
+    && !(directRetry?.kind === "draft" && directRetry.persistent)
+    ? recoveryChoice(failed, liveModelOptions ?? props.modelOptions ?? [], sessionModel.selectedModel) : null;
+  const continueWith = useModelContinuation(choice && failedTurn && props.resolveModelAvailability?.(choice.model).status !== "unavailable"
+    ? {
+      owner: sessionOwner, turn: failedTurn, selected: sessionModel.selectedModel, target: choice.model, select: handleModelChange,
+      send: () => {
+        if (activeSessionOwnerRef.current !== sessionOwner || getQueuedDrainState(props.sessionId).phase.kind === "admission_unknown") return;
+        if (retryOwner === "direct") retryDirect?.();
+        else if (gatewayPrompt) void handleResumeInterrupted(gatewayPrompt, undefined, usageError?.message);
+      },
+    } : null);
   const retryGatewayError = retryOwner === "gateway-direct" ? retryDirect
     : canRetryFailedTurn && retryOwner === "gateway-transcript" && gatewayPrompt ? () => { void handleResumeInterrupted(gatewayPrompt, undefined, usageError?.message); } : undefined;
 
@@ -3401,13 +3446,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const openTest = useCallback(() => setTesting(testScope), [testScope]);
   const canTest = recoveryWritable && props.onTestProvider && !gatewaySelected && !isAutoModel(testTarget)
     && !/^(?:ipr_|lpr_|openwork(?:-|$)|claude-agent$)/i.test(testTarget.providerID);
-  const directErrorCard = error && !hideDirectGatewayError ? <SessionErrorCard
+  const directErrorCard = error && !hideDirectGatewayError && !admissionOutcomeUnresolved && queuedDrainState.phase.kind !== "admission_unknown" ? <SessionErrorCard
     developerMode={props.developerMode}
     error={error}
     onDismiss={handleDismissError}
     onRetry={retryDirect}
     retryLabel={directRetry?.rejection ? "Send anyway" : directRetry?.kind === "resume" ? "Retry task" : directRetry?.persistent ? "Retry with " + (directRetry.persistent.label ?? "Persistent") : "Retry sending"}
-    onChangeModel={handleModelChange}
+    onChangeModel={recoveryWritable ? handleModelChange : undefined}
     onOpenModelPicker={recoveryWritable ? handleOpenModelPicker : undefined}
     dispatchAction={recoveryWritable ? handleMessageListDispatchAction : undefined}
   /> : null;
@@ -3441,10 +3486,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             {queuedDrainState.phase.kind === "admission_unknown" ? (
               <TaskRecovery state="paused" title="Couldn’t confirm your message was received"
                 description="It may already be running. Check before sending again."
-                actions={<>
-                  <Button variant="ghost" size="xs" onClick={() => void checkUnknownAdmission(true)}>Check status</Button>
-                  <Button variant="ghost" size="xs" onClick={() => void handleAbort()}>Stop</Button>
-                </>} />
+                actions={<PublicPart path="chat.recovery.check" value={{ disabled: stopping }}>
+                  <Button variant="ghost" size="xs" disabled={stopping} onClick={() => void checkUnknownAdmission(true)}>Check status</Button>
+                </PublicPart>} />
             ) : null}
             {revertMessageId ? (
               <RevertedMessagesBanner
@@ -3569,8 +3613,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             {renderedMessages.length === 0 ? threadQuestionCard : null}
             {!archived && admissionOutcomeUnresolved && queuedDrainState.phase.kind !== "admission_unknown" && renderedMessages.length > 0 ? (
               <AdmissionOutcomeUnknownCard
-                resuming={resuming}
-                onResume={handleResumeUnknownOutcome}
+                checking={snapshotQuery.isFetching}
+                onCheck={() => void checkOutcome()}
               />
             ) : null}
           </div>
@@ -3822,6 +3866,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   return (
     <DevProfiler id="SessionSurface">
+    <ModelRecoveryContext.Provider value={choice && continueWith ? {
+      messageId: retryOwner === "transcript" ? usageError?.message.id : undefined, label: choice.label, ...continueWith,
+    } : null}>
     <ProviderTestContext.Provider value={canTest ? openTest : null}>
     {canTest && testing === testScope && props.onTestProvider && <PublicPart path="connections.provider.test.panel" value={{ source: "chat" }}>
         <PersonalProviderTestDialog provider={testTarget.providerID}
@@ -3876,6 +3923,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     </div>
     </MarkdownTableExpand>
     </ProviderTestContext.Provider>
+    </ModelRecoveryContext.Provider>
     </DevProfiler>
   );
 }

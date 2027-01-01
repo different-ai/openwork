@@ -1,4 +1,5 @@
 import { HEADLESS_SESSION_HEADER } from "@openwork/types/den/workbot-usage"
+import { GATEWAY_MODEL_ERRORS, gatewayModelFailure } from "@openwork/types/den/gateway"
 import { z } from "zod"
 import { observedFetch, type ModelAttemptObserver } from "./trace/model-observer.js"
 import type { DesktopView, HeadlessModelAccess, Message, ToolCall, ToolSpec } from "./types.js"
@@ -49,6 +50,11 @@ export class ModelError extends Error {
   ) {
     super(message)
   }
+}
+
+function throwGatewayFailure(value: unknown) {
+  const code = gatewayModelFailure(value)
+  if (code) throw new ModelError(code, GATEWAY_MODEL_ERRORS[code], false)
 }
 
 const errorBody = z
@@ -163,6 +169,7 @@ async function openResponse(input: {
       || (response.status === 429 && modelsRoute && response.headers.has("x-openwork-limit-bucket-id") && response.headers.has("x-openwork-limit-window-type"))
     const recoveryCode = freeLimit ? "model_free_allowance_exhausted" : usageLimit ? "model_usage_limit_exceeded"
       : modelsRoute && response.status === 402 ? "model_payment_required" : null
+    if (!recoveryCode) throwGatewayFailure(body)
     lastError = new ModelError(
       recoveryCode ?? `model_http_${response.status}`,
       `The AI gateway returned ${response.status}${body ? `: ${body.slice(0, 500)}` : ""}`,
@@ -520,6 +527,7 @@ async function readAnthropicStream(
       } else if (value.type === "message_stop") {
         stopped = true
       } else if (value.type === "error") {
+        throwGatewayFailure(raw)
         const kind = value.error?.type ?? "error"
         throw new ModelError(
           kind === "overloaded_error" || kind === "api_error" ? "model_stream_interrupted" : `model_stream_${kind}`,
@@ -734,6 +742,7 @@ const chatError = z.object({
 })
 
 function chatStreamError(error: unknown): ModelError {
+  throwGatewayFailure(error)
   const parsed = chatError.safeParse(error)
   const kind = String(parsed.data?.code ?? parsed.data?.type ?? "")
   if (kind === "upstream_incomplete" || kind === "upstream_interrupted") return streamInterrupted()
@@ -1030,6 +1039,7 @@ async function readResponsesStream(
         if (!parsed.success) throw new ModelError("model_bad_response", "Unexpected response from the AI gateway.", false)
         final = parsed.data
       } else if (type === "response.failed" || type === "error") {
+        throwGatewayFailure(raw)
         const failed = z.object({ error: responsesError.nullish() }).loose().safeParse(event.data.response)
         const error = (failed.success ? failed.data.error : undefined) ?? event.data.error
         const reason = error?.message ?? event.data.message ?? "unknown error"

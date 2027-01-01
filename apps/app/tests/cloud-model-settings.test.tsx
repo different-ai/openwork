@@ -44,6 +44,34 @@ test("hosted settings show the picker models from the registered organization wi
   }
 });
 
+test("only a live Cloud catalog supplies the provider, key warning and starting model", async () => {
+  const gatewayProviderId = `ipr_${"0".repeat(26)}`;
+  const display = { gatewayProviderId, provider: "openai", providerName: "North", problem: "key_rejected", credentialOwner: "org" };
+  const start = { source: "organization", locked: true };
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async input => {
+    if (new Request(input).url.endsWith("/api/model")) return Response.json({ data: [
+      { id: "gwm_one", name: "Shared model", providerID: "openwork", openworkDisplay: display, openworkStart: start },
+      { id: "gwm_two", name: "Other model", providerID: "openwork", openworkDisplay: { ...display, gatewayProviderId: "wrong" }, openworkStart: { source: "unknown" } },
+    ] });
+    return Response.json({ data: {} });
+  });
+  const dispose = registerCloudEngine({ baseUrl, orgId: "org-a", token: "fixture" });
+  try {
+    const data = await readCloudModels(baseUrl, new AbortController().signal);
+    const [first, second] = runtimeModelOptions(data, undefined, true);
+    expect(first).toMatchObject({ providerID: "openwork", providerInstanceId: gatewayProviderId, providerType: "openai",
+      description: "North", problem: "Key rejected", credentialOwner: "org", startsNewChats: true, start });
+    for (const model of [second, ...runtimeModelOptions(data)]) {
+      expect(model.providerInstanceId).toBeUndefined();
+      expect(model.problem).toBeUndefined();
+      expect(model.start).toBeUndefined();
+    }
+  } finally {
+    dispose();
+    fetch.mockRestore();
+  }
+});
+
 test("loading, missing access and temporary errors give different next steps", () => {
   const render = (status: ReturnType<typeof cloudCatalogStatus>) => renderToStaticMarkup(
     <CloudModelList status={status} options={[]} busy={false} retry={retry} />,

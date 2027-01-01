@@ -17,6 +17,7 @@ import type {
   AutomationRepository,
 } from "@openwork/automations"
 import { REMOTE_SESSION_ACCESS_RUNNER_CAPABILITY, REMOTE_SESSION_CHOICE_RUNNER_CAPABILITY, REMOTE_SESSION_ONLY_RUNNER_CAPABILITY } from "@openwork/types/automations"
+import { GATEWAY_MODEL_ERRORS } from "@openwork/types/den/gateway"
 import type {
   Automation,
   AutomationAction,
@@ -1955,7 +1956,11 @@ export class DenAutomationRepository implements AutomationRepository {
       eq(AutomationTable.current_revision_id, normalizeRevisionId(input.expectedRevisionId)),
       eq(AutomationTable.state, "active"),
     ))
-    return automationUpdateChangedRows(result)
+    const changed = automationUpdateChangedRows(result)
+    if (changed && (input.reason.code === "model_access_lost" || input.reason.code === "provider_unavailable")) {
+      await notifyModelPause(input).catch(() => appLogger.warn("automation_model_alert_failed", { automation_id: input.automationId }))
+    }
+    return changed
   }
 
   private async runById(runId: string): Promise<AutomationRun | null> {
@@ -1965,6 +1970,37 @@ export class DenAutomationRepository implements AutomationRepository {
 }
 
 export const automationRepository = new DenAutomationRepository()
+
+async function notifyModelPause(input: {
+  automationId: string
+  expectedRevisionId: string
+  reason: NonNullable<Automation["needsAttentionReason"]>
+}) {
+  const [row] = await db.$primary.select({
+    organizationId: AutomationTable.organization_id, memberId: AutomationTable.owner_member_id,
+    userId: MemberTable.userId, name: AutomationTable.name, agent: AutomationTable.agent_id,
+  }).from(AutomationTable).innerJoin(MemberTable, and(
+    eq(MemberTable.id, AutomationTable.owner_member_id), eq(MemberTable.organizationId, AutomationTable.organization_id),
+    isNull(MemberTable.removedAt), isNotNull(MemberTable.joinedAt), eq(MemberTable.isSetupAgent, false),
+  )).where(and(
+    eq(AutomationTable.id, normalizeAutomationId(input.automationId)),
+    eq(AutomationTable.current_revision_id, normalizeRevisionId(input.expectedRevisionId)),
+    eq(AutomationTable.state, "needs_attention"),
+  )).limit(1)
+  if (!row?.userId) return
+  const { organizationFeatureEnabled } = await import("../features.js")
+  if (!await organizationFeatureEnabled(row.organizationId, "modelCredentialHealth", { userId: row.userId })) return
+  if (!await organizationFeatureEnabled(row.organizationId, "notify", { userId: row.userId })) return
+  const reason = Object.values(GATEWAY_MODEL_ERRORS).find(copy => copy === input.reason.message)
+    ?? "The selected model is unavailable. Check access or change model."
+  const { sendMemberNotification } = await import("../notifications/service.js")
+  const delivery = await sendMemberNotification({ organizationId: row.organizationId, memberId: row.memberId, userId: row.userId }, "api", {
+    title: row.agent ? "Routine paused" : "Automation paused",
+    message: `“${row.name}” won’t run again until you fix its model. ${reason}`,
+    key: `model-pause:${input.automationId}:${input.expectedRevisionId}`, level: "interrupt", via: "auto",
+  })
+  if (!delivery.ok) appLogger.warn("automation_model_alert_limited", { automation_id: input.automationId })
+}
 
 type AutomationTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 

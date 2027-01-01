@@ -10,6 +10,7 @@ if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { createRoot } = await import("react-dom/client");
 const { GeneralSettingsView } = await import("../src/react-app/domains/settings/pages/general-view");
 const { PreferencesView } = await import("../src/react-app/domains/settings/pages/preferences-view");
+const { ChatModelContext } = await import("../src/react-app/kernel/chat-model-context");
 const { AppearanceView } = await import("../src/react-app/domains/settings/pages/appearance-view");
 const { UpdatesView } = await import("../src/react-app/domains/settings/pages/updates-view");
 
@@ -135,6 +136,46 @@ test("preference edits keep focused switches, host guards, accessible names and 
   await edit({});
   expect(control('[role="switch"]')).toBe(first);
   expect(first.getAttribute("aria-label")).toBe(original);
+});
+
+test("a missing or rejected personal model stays visible and can be cleared without choosing a broken replacement", async () => {
+  const save = mock(async () => true);
+  const personal = { providerID: "ipr_example", modelID: "gwm_example" };
+  const rejected = { ...personal, title: "Team model", description: "Example provider", problem: "Key rejected",
+    behaviorTitle: "", behaviorLabel: "", behaviorValue: null, behaviorDescription: "", isFree: false };
+  const noop = () => {};
+  const show = (available: boolean, locked: boolean) => mount(
+    <ChatModelContext.Provider value={{ save, personal, pending: false, locked, localOnly: false }}>
+      <PreferencesView modelOptions={available ? [rejected] : []} busy={false} showThinking onToggleShowThinking={noop}
+        autoCompactContext autoCompactContextBusy={false} onToggleAutoCompactContext={noop} analyticsEnabled={false} onToggleAnalytics={noop}
+        followUpDefault="queue" onFollowUpDefaultChange={noop} keepAwake={false} onToggleKeepAwake={noop}
+        desktopNotifications="important" onDesktopNotificationsChange={noop} linkOpenDestination="openwork" onLinkOpenDestinationChange={noop} />
+    </ChatModelContext.Provider>,
+  );
+  const picker = () => control('[aria-label="Default model"]');
+  await show(false, false);
+  expect(picker().textContent).toContain("Saved model unavailable");
+  expect(container.textContent).toContain("New chats use the next available default");
+  expect(picker().hasAttribute("data-disabled")).toBe(false);
+  await show(true, true);
+  expect(picker().textContent).toContain("Key rejected");
+  expect(picker().hasAttribute("data-disabled")).toBe(true);
+  expect(container.textContent).toContain("Everyone’s starting model is locked");
+  await show(true, false);
+  await act(async () => picker().click());
+  const choices = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
+  const warned = choices.find(item => item.textContent?.includes("Key rejected"));
+  expect(warned?.getAttribute("aria-disabled")).toBe("true");
+  const choose = async (item?: HTMLElement) => {
+    if (!item) throw new Error("Missing default model option");
+    await act(async () => item.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" })));
+    await act(async () => item.click());
+  };
+  await choose(warned);
+  expect(save).not.toHaveBeenCalled();
+  await choose(choices.find(item => item.textContent === "Use my team’s default"));
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledWith(null);
 });
 
 test("Appearance keeps the native language picker and gallery while respecting project availability", async () => {

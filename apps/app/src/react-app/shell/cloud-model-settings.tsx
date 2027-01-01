@@ -6,7 +6,7 @@ import { createClientV2 } from "@/app/lib/opencode-v2-adapter";
 import { Button } from "@/components/ui/button";
 import { useCheckDesktopRestriction } from "@/react-app/domains/cloud/desktop-config-provider";
 import { buildModelCatalog, runtimeModelOptions } from "@/react-app/domains/models/catalog";
-import type { ModelCatalogOption } from "@/react-app/domains/models/model-catalog";
+import { displayProviderId, type ModelCatalogOption } from "@/react-app/domains/models/model-catalog";
 import { providerListFromConnected, providerListQueryKey } from "@/react-app/infra/provider-list-query";
 import { cloudCatalogStatus } from "@/react-app/kernel/cloud-catalog-state";
 import { useCloudEngine } from "@/react-app/kernel/cloud-engine-registration";
@@ -16,13 +16,14 @@ import { LayoutStack } from "../domains/settings/settings-layout";
 import { SettingsPanel, SettingsPanelDescription, SettingsPanelHeading, SettingsPanelTitle } from "../domains/settings/shell/panel";
 import { getSettingsTabLabel } from "../domains/settings/shell/settings-page";
 import { cleanProviderSlug, ProviderHeading, ProviderList, ProviderRow } from "../domains/settings/pages/provider-rows";
+import { credentialIssues, GatewayCredentialIssues, type GatewayRepairActions } from "../domains/settings/pages/gateway-credential-issues";
 
 export async function readCloudModels(baseUrl: string, signal: AbortSignal) {
   const client = createClientV2(baseUrl, undefined, {});
   return providerListFromConnected(unwrap(await client.config.providers({}, { signal })));
 }
 
-export function CloudModelSettings({ pending }: { pending: boolean }) {
+export function CloudModelSettings({ pending, repairs }: { pending: boolean; repairs?: GatewayRepairActions }) {
   const engine = useCloudEngine();
   const auth = useDenAuth();
   const checkRestriction = useCheckDesktopRestriction();
@@ -47,11 +48,12 @@ export function CloudModelSettings({ pending }: { pending: boolean }) {
     error: disconnected ? true : models.error,
   });
   return <PublicPart path="settings.providers.section" value={{ scope: "organization", audience: true }}>
-    <CloudModelList status={status} options={options} busy={models.isFetching} retry={() => void (disconnected ? auth.refresh() : models.refetch())} />
+    <CloudModelList status={status} options={options} repairs={repairs} busy={models.isFetching} retry={() => void (disconnected ? auth.refresh() : models.refetch())} />
   </PublicPart>;
 }
 
-export function CloudModelList({ status, options, busy, retry }: {
+export function CloudModelList({ status, options, busy, retry, repairs }: {
+  repairs?: GatewayRepairActions;
   status: ReturnType<typeof cloudCatalogStatus>;
   options: readonly ModelCatalogOption[];
   busy: boolean;
@@ -59,9 +61,9 @@ export function CloudModelList({ status, options, busy, retry }: {
 }) {
   const groups = new Map<string, ModelCatalogOption[]>();
   for (const model of options) {
-    const group = groups.get(model.providerID);
+    const group = groups.get(displayProviderId(model));
     if (group) group.push(model);
-    else groups.set(model.providerID, [model]);
+    else groups.set(displayProviderId(model), [model]);
   }
   return <LayoutStack>
     <SettingsPanel>
@@ -83,17 +85,22 @@ export function CloudModelList({ status, options, busy, retry }: {
           const label = models[0]?.description?.trim();
           const name = label && cleanProviderSlug(label) ? label : cleanProviderSlug(id) ? id : "Organization provider";
           const count = t(models.length === 1 ? "model_picker.model_count_one" : "model_picker.model_count_other", { count: String(models.length) });
-          return <details key={id} className="group/provider">
+          const issues = credentialIssues(models);
+          return <div key={id}><details className="group/provider">
             <PublicPart path="settings.providers.cloud.disclosure" value={{ modelCount: models.length }}>
               <summary className="cursor-pointer list-none hover:bg-dls-hover/60 focus-visible:outline-offset-[-2px] [&::-webkit-details-marker]:hidden">
-                <ProviderRow audience providerId={id} scope="organization" name={name} modelCount={models.length}
+                <ProviderRow audience providerId={models[0]?.providerType ?? id} scope="organization" name={name} modelCount={models.length}
                   status={count} actions={<ChevronRight aria-hidden className="size-4 text-muted-foreground group-open/provider:rotate-90" />} />
               </summary>
             </PublicPart>
             <ul className="pb-2 pe-4 ps-12 text-sm text-muted-foreground">
-              {models.map(model => <li key={model.modelID} className="py-1 break-words">{model.title}</li>)}
+              {models.map(model => <li key={model.modelID} className="py-1 break-words">{model.title}
+                {model.problem && <span className="text-amber-11"> · {model.problem}</span>}
+              </li>)}
             </ul>
-          </details>;
+          </details>
+          {issues.length > 0 && <GatewayCredentialIssues providerId={id} providerType={models[0]?.providerType}
+            name={name} issues={issues} actions={repairs ?? {}} />}</div>;
         })}
       </ProviderList>
     </div> : <div className="flex items-center justify-between gap-3 text-sm">

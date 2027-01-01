@@ -160,13 +160,13 @@ test("loads only the configured owner's Den catalog and fails closed", async t =
   }
 })
 
-test("drops only invalid models, keeping the first valid entry for each ID and falling back to the first usable model", async t => {
+test("drops invalid entries but requires Den to choose a valid default", async t => {
   const model = catalog.models[0]
   const mixed = { ...catalog, models: [null, { ...model, name: "" }, model,
     { ...model, protocol: "anthropic" }, { ...catalog.models[2], limit: { context: -1 } }, catalog.models[4]] }
   const outbound = t.mock.method(globalThis, "fetch", async () => Response.json(mixed))
-  assert.deepEqual(await loadModelCatalog(den, owner), { modelId: model.id, models: [model, catalog.models[4]] })
-  assert.deepEqual(modelOptions(den, owner, mixed).config.model, { providerID: "openwork", model: model.id })
+  await assert.rejects(loadModelCatalog(den, owner), { code: "cloud_catalog_unavailable" })
+  assert.throws(() => modelOptions(den, owner, mixed), { code: "cloud_catalog_unavailable" })
   outbound.mock.mockImplementation(async () => Response.json({ ...mixed, models: [...mixed.models, catalog.models[2]] }))
   assert.equal((await loadModelCatalog(den, owner)).modelId, catalog.modelId)
 })

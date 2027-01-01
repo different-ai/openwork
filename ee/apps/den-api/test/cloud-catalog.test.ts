@@ -158,6 +158,34 @@ test("Free Auto fills an empty catalog but does not displace configured models o
   await assert.rejects(createCloudChatCatalog({ ...options, gatewayModels: async () => { throw new Error("outage") }, freeAvailable: async () => true })(actor), /cloud_catalog_unavailable/)
 })
 
+test("Cloud skips warned automatic choices, retains a warned lock, and never substitutes another model for a spend refusal", async () => {
+  const bad = { ...fixtureModel("Rejected"), problem: "key_rejected" as const, credentialOwner: "org" as const }
+  const good = fixtureModel("Available")
+  const models = provider("openai", "@ai-sdk/openai", [bad, good])
+  const { service } = fixture(bad.id, [models])
+  const options = { configuredModelId: () => bad.id, gatewayModels: service.catalogModels, gatewayModelConfigs: async () => new Map() }
+  const model = { providerId: models.id, modelId: bad.id }
+  const automatic = await createCloudChatCatalog({ ...options, policy: async () => ({
+    locked: false, candidates: [{ model, source: "personal" }, { model: { ...model, modelId: good.id }, source: "team" }],
+  }) })(actor)
+  assert.equal(automatic.modelId, good.id)
+  assert.deepEqual(automatic.start, { source: "team", skipped: "personal" })
+  assert.equal(automatic.models.find(item => item.id === bad.id)?.problem, "key_rejected")
+  const locked = await createCloudChatCatalog({ ...options, policy: async () => ({
+    locked: true, candidates: [{ model, source: "organization" }],
+  }) })(actor)
+  assert.equal(locked.modelId, bad.id)
+  assert.deepEqual(locked.start, { source: "organization", locked: true })
+  const blocked = await createCloudChatCatalog({ ...options, freeAvailable: async () => true, policy: async () => ({
+    locked: false, candidates: [{ model: { ...model, modelId: good.id }, source: "team", ordered: true }], checkSpend: async () => false,
+  }) })(actor)
+  assert.equal(blocked.modelId, good.id)
+  assert.deepEqual(blocked.start, { source: "team", unavailable: true })
+  assert.equal(blocked.models.find(item => item.id === "openwork-free-auto")?.name, "OpenWork Free")
+  const onlyRejected = fixture(bad.id, [{ ...models, models: [bad] }])
+  assert.deepEqual((await onlyRejected.catalog(actor)).start, { source: "deployment", unavailable: true })
+})
+
 test("local model fixtures mark model facts unknown without reading gateway state", async () => {
   const { reads, configReads, catalog } = fixture(" local-test ", [])
   assert.deepEqual(await catalog(actor), {
@@ -224,7 +252,7 @@ test("projects only catalog facts and allowlisted effort variants; composer rece
     variants: [{ id: "high", effort: "high" }, { id: "max", effort: "max" }, { id: "none", effort: "none" }, { id: "custom", effort: "medium" }],
   }] })
   const composer = cloudChatComposerSchema.parse({ ...result, agents: ["build", "plan"] })
-  assert.deepEqual(composer.models, [{ id: model.id, name: model.name, provider: "anthropic", protocol: "anthropic",
+  assert.deepEqual(composer.models, [{ id: model.id, name: model.name, provider: "anthropic", gatewayProviderId: anthropicProvider.id, protocol: "anthropic",
     variants: [{ id: "high" }, { id: "max" }, { id: "none" }, { id: "custom" }] }])
 
   for (const candidate of [

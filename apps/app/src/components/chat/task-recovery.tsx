@@ -7,6 +7,25 @@ import { cn } from "@/lib/utils";
 
 export const ProviderTestContext = createContext<(() => void) | null>(null);
 
+type ModelRecovery = {
+  messageId?: string;
+  label: string;
+  proceed: () => void;
+  attach: (button: HTMLButtonElement | null) => void;
+};
+export const ModelRecoveryContext = createContext<ModelRecovery | null>(null);
+
+export function useModelRecovery(messageId?: string) {
+  const recovery = useContext(ModelRecoveryContext);
+  return recovery && recovery.messageId === messageId ? recovery : null;
+}
+
+export function ContinueWithModel({ label, proceed, attach }: ModelRecovery) {
+  return <PublicPart path="chat.recovery.continue" value={{ label: `Continue with ${label}` }}>
+    {({ label }) => <Button ref={attach} type="button" size="sm" data-testid="session-error-continue" onClick={proceed}>{label}</Button>}
+  </PublicPart>;
+}
+
 export function useProviderTest(kind: string) {
   const open = useContext(ProviderTestContext);
   return ["provider-credentials", "provider-payment-required", "provider-access-denied", "model-unavailable"].includes(kind) ? open : null;
@@ -69,10 +88,10 @@ export function TaskRecovery(props: {
           <div className="flex min-w-0 flex-wrap items-center gap-1 text-foreground">
             {props.beforeRetry}
             {props.onRetry ? (
-              <PublicPart path="chat.recovery.retry" value={{ label: "Retry", state, disabled: Boolean(props.retryDisabled) }}>
+              <PublicPart path="chat.recovery.retry" value={{ label: props.retryLabel === "Check status" ? "Check status" : "Retry", state, disabled: Boolean(props.retryDisabled) }}>
                 {({ label }) => (
                   <Button type="button" variant="ghost" size="xs" title={retryIntent}
-                    aria-label={label === "Retry" ? retryIntent : `${label} (${retryIntent})`}
+                    aria-label={label === "Retry" || label === retryIntent ? retryIntent : `${label} (${retryIntent})`}
                     data-testid={props.retryTestId} disabled={props.retryDisabled} onClick={props.onRetry}>
                     {label}
                   </Button>

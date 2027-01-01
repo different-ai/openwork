@@ -9,6 +9,7 @@ import {
   getAiGatewayProvidersRoute,
   getNewAiGatewayLimitRoute,
   getOrgAccessFlags,
+  orgFeatureEnabled,
   type DenOrgContext,
 } from "../../_lib/den-org";
 import { canOpenGatewayArea, gatewayAreaLockedMessage } from "../_lib/gateway-dashboard-access";
@@ -50,7 +51,7 @@ export function ModelsPanel({ team }: { team: { id: string; name: string } | nul
   return (
     <div className="flex flex-col gap-8" data-testid="team-models">
       {access.defaultModel ? (
-        <ItemSection title="Default model">
+        <ItemSection title={orgFeatureEnabled(orgContext, "chatModelDefaults") ? "New chats" : "Default model"}>
           {team
             ? <TeamDefaultModelSection team={team} canManage={access.manageDefaultModel} embedded />
             : <OrgDefaultModelSection canManage={access.manageDefaultModel} embedded />}

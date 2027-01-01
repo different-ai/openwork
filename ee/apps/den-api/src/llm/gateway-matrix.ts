@@ -487,7 +487,9 @@ export async function writeGatewaySet(
   if (existing) await tx.update(GatewayCredentialSetTable).set(values).where(eq(GatewayCredentialSetTable.id, id))
   else await tx.insert(GatewayCredentialSetTable).values({ id, gateway_provider_id: provider.id, created_by_org_membership_id: creatorId, ...values })
   if (credential) {
-    const value = { kind: credential.kind, secret: credential.secret, aws_role_key: awsRole?.key ?? null, status: "active" as const, expires_at: null, refreshing_until: null, last_error: null, updated_at: new Date() }
+    const value = { kind: credential.kind, secret: credential.secret, aws_role_key: awsRole?.key ?? null, status: "active" as const, expires_at: null, refreshing_until: null, last_error: null, updated_at: new Date(),
+      ...(orgCredential?.secret !== credential.secret || orgCredential.kind !== credential.kind
+        ? { secretRevision: crypto.randomUUID(), health_problem: null, health_observed_at: null } : {}) }
     if (orgCredential) await tx.update(GatewayProviderCredentialTable).set(value).where(eq(GatewayProviderCredentialTable.id, orgCredential.id))
     else await tx.insert(GatewayProviderCredentialTable).values({ id: createDenTypeId("inferenceProviderCredential"), gateway_provider_id: provider.id, credential_set_id: id, organization_id: provider.organization_id, subject: "org", org_membership_id: null, ...value })
   }
@@ -570,6 +572,7 @@ type GatewaySummaryRows = {
 }
 
 export type GatewaySummaryReads = {
+  credentialHealth?: boolean
   creators: Array<{ id: GatewayMemberId; name: string | null; email: string | null }>
   identities: boolean
   manage: boolean
@@ -853,7 +856,7 @@ export async function readGatewaySummaries(input: { identities: boolean; manage:
         ),
       ])]
     : []
-  const [creators, statusPeople] = await Promise.all([
+  const [creators, statusPeople, credentialHealth] = await Promise.all([
     input.identities && creatorIds.length
       ? reader.select({ id: MemberTable.id, name: AuthUserTable.name, email: AuthUserTable.email }).from(MemberTable)
           .leftJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
@@ -864,6 +867,8 @@ export async function readGatewaySummaries(input: { identities: boolean; manage:
           .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
           .where(inArray(MemberTable.id, statusMemberIds))
       : [],
+    credentials.some(row => row.credential.health_problem)
+      && organizationFeatureEnabled(organizationId, "modelCredentialHealth", { userId: member.userId }),
   ])
   const modelsByProvider = rowsByProvider(catalogModels, (row) => row.gateway_provider_id)
   const groupsByProvider = rowsByProvider(groups, (row) => row.gateway_provider_id)
@@ -873,6 +878,7 @@ export async function readGatewaySummaries(input: { identities: boolean; manage:
   const credentialsByProvider = rowsByProvider(credentials, (row) => row.credential.gateway_provider_id)
   return {
     creators,
+    credentialHealth,
     identities: input.identities,
     manage,
     memberId,
@@ -936,8 +942,13 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
   const setSummaries: GatewayCredentialSet[] = sets.map((set) => {
     const creator = creators.find((member) => member.id === set.created_by_org_membership_id)
     const { configured, credentialStatus } = evaluateGatewayCredentialSetStatus(provider, set, memberId, credentialRows, vertexAiScope)
+    const owner = set.credential_mode === "member" ? memberId : null
+    const problem = summaryReads.credentialHealth && credentialRows.find(row =>
+      row.credential_set_id === set.id && row.status === "active" && row.organization_id === provider.organization_id
+      && row.subject === (owner ?? "org") && row.org_membership_id === owner)?.health_problem
     const awsSso = readAwsSsoSettings(set.aws_sso)
     return { id: set.id, name: set.name, credentialMode: set.credential_mode, status: set.status, configured,
+      ...(problem ? { problem } : {}),
       ...(manage ? { createdAt: set.created_at.toISOString() } : {}),
       ...(identities ? { createdBy: set.created_by_org_membership_id ? { id: set.created_by_org_membership_id, name: creator?.name ?? null, email: creator?.email ?? null } : null } : {}),
       credentialStatus,
@@ -945,7 +956,8 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
       ...(identities && set.oauth_tenant_id ? { oauthTenantId: set.oauth_tenant_id } : {}), ...(identities && awsSso ? { awsSso } : {}) }
   })
   const liteLlmSettings = isLiteLlmProviderId(provider.provider_id) ? readLiteLlmSettings(provider.settings) : null
-  const issuedReady = (isTrueFoundryProviderId(provider.provider_id) || liteLlmSettings?.mode === "member" && liteLlmSettings.keySource === "issued")
+  const issued = isTrueFoundryProviderId(provider.provider_id) || liteLlmSettings?.mode === "member" && liteLlmSettings.keySource === "issued"
+  const issuedReady = issued
     && credentials.some(({ credential }) => credential.org_membership_id === memberId && credential.status === "active")
   const authorizationRequests = setSummaries.filter((set) => !issuedReady && set.credentialMode === "member" && set.credentialStatus === "member_auth_required" && grants.some((grant) => grant.credential_set_id === set.id))
     .map((set) => {
@@ -974,7 +986,9 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
       const id = createGatewayModelAlias({ modelGroupId: group.id, credentialSetId: grant.credential_set_id, gatewayProviderModelId: model.id })
       const name = group.profile ? group.name : model.name
       const config = isTrueFoundryProviderId(provider.provider_id) ? publicTrueFoundryModelConfig(model.model_config) : gatewayModelProfileConfig(model.model_config, group.profile)
-      targetModels.push({ id, name, ...(group.profile ? { modelProfile: true } : {}), config: buildGatewayModelConfig({ id, name, config }), upstreamModelId: model.model_id, modelGroupId: group.id, modelGroupName: group.name, credentialSetId: set.id, credentialSetName: set.name })
+      targetModels.push({ id, name, ...(group.profile ? { modelProfile: true } : {}),
+        ...(set.problem ? { problem: set.problem, credentialOwner: issued ? "org" : set.credentialMode } : {}),
+        config: buildGatewayModelConfig({ id, name, config }), upstreamModelId: model.model_id, modelGroupId: group.id, modelGroupName: group.name, credentialSetId: set.id, credentialSetName: set.name })
     }
   }
   for (const request of authorizationRequests) request.models.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))

@@ -139,6 +139,7 @@ type ComposerProps = CloudCatalogControls & {
   preparingReasons?: readonly SendDiagnosticReason[];
   modelUnavailable?: boolean;
   modelUnavailableMessage?: string | null;
+  modelNotice?: string | null;
   modelRecoveryScope?: string;
   organizationModelsEmpty?: boolean;
   statusLabel: string;
@@ -332,7 +333,7 @@ function MentionSuggestionDisplay({ items, active, children }: {
 
 export const ReactSessionComposer = memo(function ReactSessionComposer(props: ComposerProps) {
   const engineCatalog = useContext(CloudEngineCatalogContext);
-  const catalog = props.cloudCatalogState ? props : engineCatalog;
+  const catalog = props.registeredSession ? null : props.cloudCatalogState ? props : engineCatalog;
   const catalogUnavailable = catalog?.cloudCatalogState === "empty" || catalog?.cloudCatalogState === "error";
   const latestProps = useRef(props);
   latestProps.current = props;
@@ -2080,6 +2081,14 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               }}
             />
 
+            {!props.registeredSession && props.modelNotice && !props.modelUnavailable && !catalogUnavailable && (
+              <PublicPart path="composer.modelNotice" value={{ label: "Change model", invoke: () => props.onModelPickerOpenChange(true) }}>
+                {({ label, invoke }) => <div className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground" role="status">
+                  <span>{props.modelNotice}</span>
+                  <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={invoke}>{label}</Button>
+                </div>}
+              </PublicPart>
+            )}
             <ModelRecoveryNote
               scope={props.modelRecoveryScope}
               sessionId={props.sessionId}

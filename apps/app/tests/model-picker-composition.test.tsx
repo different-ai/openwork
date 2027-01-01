@@ -11,6 +11,7 @@ const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { compose, createPartHost, PublicParts } = await import("@openwork/ui/modules");
 const { FAST_PRICING_WARNING } = await import("../src/app/lib/model-behavior");
 const { ModelSelect } = await import("../src/components/model-select");
@@ -267,6 +268,29 @@ test("empty search customization clears through the native input and never recei
   expect(document.activeElement).toBe(search());
   await apply();
   expect(clear.textContent).toBe("Clear search");
+});
+
+test("the full picker preserves the chosen default and only offers eligible Free models alongside paid ones", async () => {
+  const restriction = spyOn(config, "useCheckDesktopRestriction").mockReturnValue(() => false);
+  const client = new QueryClient();
+  cleanups.push(async () => { restriction.mockRestore(); client.clear(); });
+  const free = { ...local, providerID: "openwork-free", modelID: "openai/gpt-6-luna", title: "OpenWork Free", isFree: true };
+  const paid = { ...local, providerID: "openwork", modelID: "paid", title: "Paid model" };
+  const modal = (eligible: boolean) => <QueryClientProvider client={client}>
+    <DenAuthContext.Provider value={{
+      status: "signed_in", user: null, verifiedIdentity: null, error: null, isSignedIn: true, refresh: async () => {},
+    }}>
+      <ModelPickerModal open current={paid} target="session" query="" setQuery={() => {}}
+        knownOptions={[paid, free]} options={[{ ...paid, startsNewChats: true }, ...(eligible ? [free] : [])]}
+        onSelect={() => {}} onBehaviorChange={() => {}} onClose={() => {}} onOpenSettings={() => {}} />
+    </DenAuthContext.Provider>
+  </QueryClientProvider>;
+  const { draw } = await mount(modal(true));
+  expect(option(paid).getAttribute("aria-label")).toContain(", default");
+  expect(option(free).textContent).toContain("OpenWork Free");
+  await draw(modal(false));
+  expect(document.querySelector(`[data-testid="model-option-${free.providerID}-${free.modelID}"]`)).toBeNull();
+  expect(option(paid).getAttribute("aria-label")).toContain(", default");
 });
 
 test("dialog title and login copy leave authorization and disabled providers with the host", async () => {

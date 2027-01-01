@@ -40,6 +40,7 @@ import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { useCloudSession } from "./cloud-session-provider";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { AudienceRow, ProviderActions } from "../pages/audience-rows";
+import { GatewayCredentialIssues, type GatewayRepairActions, type credentialIssues } from "../pages/gateway-credential-issues";
 import { ArrowUpRight, Lock, RefreshCcw, Users } from "lucide-react";
 import { shareLockedLine, type OrganizationShareEmptyState } from "../provider-share/device-provider-share";
 import { OrganizationMark, ProviderHeading, ProviderList, ProviderMeta, ProviderRow, ProviderSection, ProviderStatus } from "../pages/provider-rows";
@@ -70,6 +71,7 @@ export type CloudProviderRow = {
   modelCountLabel?: string | null;
   access?: string | null;
   credentialReady?: boolean;
+  issues?: ReturnType<typeof credentialIssues>;
 };
 
 export type CloudPluginRow = {
@@ -254,7 +256,8 @@ function CloudProviderListItem({ actionId, row, onRetry, openWorkModelsToggle, o
   const turnedOff = toggle && !toggle.managed && toggle.turnedOff;
   const statusNode = (
     <PublicPart path="settings.providers.cloud.status" value={{ status: turnedOff ? "off" : status, audience: false }}>
-      {turnedOff ? <ProviderStatus tone="neutral">Turned off</ProviderStatus> : cloudProviderRowStatus(status)}
+      {turnedOff ? <ProviderStatus tone="neutral">Turned off</ProviderStatus> : row.issues?.length
+        ? <ProviderStatus tone="attention">Needs attention</ProviderStatus> : cloudProviderRowStatus(status)}
     </PublicPart>
   );
 
@@ -318,6 +321,7 @@ function CloudProviderListItem({ actionId, row, onRetry, openWorkModelsToggle, o
 }
 
 export interface CloudProvidersSectionProps {
+  repairs?: GatewayRepairActions;
   audience?: boolean;
   renderProviderQuota?: (connectionId: string) => React.ReactNode;
   shareEmptyState?: OrganizationShareEmptyState;
@@ -368,7 +372,7 @@ export function OrganizationShareEmpty({ state, organizationName, onOpenDen }: {
   );
 }
 
-export function CloudProvidersSection({ audience, renderProviderQuota, actionError, actionId, busy, rows, waitingRows = [], onRefresh, onRetry, onOpenDen, onManageGateway = onOpenDen, onManageProvider, onOpenModelConnections, lastVerifiedAt, additionalRows, additionalProviderIds = [], shareEmptyState, openWorkModelsToggle }: CloudProvidersSectionProps) {
+export function CloudProvidersSection({ audience, renderProviderQuota, actionError, actionId, busy, rows, waitingRows = [], onRefresh, onRetry, onOpenDen, onManageGateway = onOpenDen, onManageProvider, onOpenModelConnections, lastVerifiedAt, additionalRows, additionalProviderIds = [], shareEmptyState, openWorkModelsToggle, repairs }: CloudProvidersSectionProps) {
   const { hasActiveOrg, activeOrgName } = useCloudSession();
   const organizationName = activeOrgName || "your organization";
   const verified = lastVerifiedAt ? new Date(lastVerifiedAt) : null;
@@ -376,6 +380,10 @@ export function CloudProvidersSection({ audience, renderProviderQuota, actionErr
   const providerCount = new Set([...rows, ...waitingRows].map((row) => row.cloudProviderId).concat(additionalProviderIds)).size;
   const credentialCount = rows.filter((row) => row.credentialReady).length;
   const syncDisabled = busy || !hasActiveOrg;
+  const withIssues = (row: CloudProviderRow, content: React.ReactNode) => row.issues?.length
+    ? <div key={row.key}>{content}<GatewayCredentialIssues providerId={row.cloudProviderId} providerType={row.sourceProviderId ?? undefined}
+        name={row.name} issues={row.issues} actions={repairs ?? {}} /></div>
+    : content;
   const errorNotice = actionError ? (
     <PublicPart path="settings.providers.cloud.error" value={{ audience: Boolean(audience) }}>
       <SettingsNotice tone="error">{actionError}</SettingsNotice>
@@ -421,7 +429,7 @@ export function CloudProvidersSection({ audience, renderProviderQuota, actionErr
           const { providerId, ...identity } = cloudRowIdentity(row, renderProviderQuota);
           const access = row.provider?.access?.allMembers ? `Everyone at ${organizationName}` : row.access || `Managed by ${organizationName}`;
           const normal = row.status === "connected" || row.status === "credential_unverified";
-          return <AudienceRow key={row.key} team id={providerId} {...identity} name={row.name} state={(
+          return withIssues(row, <AudienceRow key={row.key} team id={providerId} {...identity} name={row.name} state={(
             <PublicPart path="settings.providers.cloud.status" value={{ status: row.status, audience: true }}>
               {normal ? access : cloudProviderStatusLabel(row.status)}
             </PublicPart>
@@ -442,13 +450,13 @@ export function CloudProvidersSection({ audience, renderProviderQuota, actionErr
                 </PublicPart>
               )}
             </ProviderActions> : null}
-          </AudienceRow>;
+          </AudienceRow>);
         })}
         {additionalRows}
       </ProviderList>}
     </ProviderSection>;
   }
-  const renderRow = (row: CloudProviderRow) => <CloudProviderListItem key={row.key} actionId={actionId} row={row} renderProviderQuota={renderProviderQuota} onRetry={onRetry} openWorkModelsToggle={openWorkModelsToggle} organizationName={activeOrgName} />;
+  const renderRow = (row: CloudProviderRow) => withIssues(row, <CloudProviderListItem key={row.key} actionId={actionId} row={row} renderProviderQuota={renderProviderQuota} onRetry={onRetry} openWorkModelsToggle={openWorkModelsToggle} organizationName={activeOrgName} />);
   return <ProviderSection scope="organization" className="flex flex-col gap-3" labelledBy="ai-providers-organization">
     <div className="space-y-1">
       <div className="flex items-start justify-between gap-3">

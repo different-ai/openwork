@@ -32,9 +32,65 @@ import {
   LayoutStack,
 } from "../settings-layout";
 import { DesktopIntegrationSection } from "../desktop-integration-section";
+import type { ModelOption } from "@/app/types";
+import { useChatModelSettings } from "@/react-app/kernel/chat-model-context";
+import { personalChoice, sameChatModel } from "@/react-app/kernel/chat-defaults";
+import { modelTitle } from "@/react-app/kernel/model-display";
+import { modelRefKey } from "@/react-app/kernel/model-ref-key";
+
+function PersonalDefaultModel({ options, busy }: { options: readonly ModelOption[]; busy: boolean }) {
+  const { save, personal, locked, pending, localOnly } = useChatModelSettings();
+  if (!save) return null;
+  const choices = options.filter(option => !option.disabled && !option.gatewayAuthorization && (isElectronRuntime() || personalChoice(option)));
+  const current = personal && choices.find(option => sameChatModel(option, personal));
+  const unavailable = personal && !current;
+  const disabled = locked || pending || busy || (!personal && !choices.length);
+  const items = [
+    { value: "inherit", label: localOnly ? "Choose automatically" : "Use my team’s default" },
+    ...(unavailable ? [{ value: "unavailable", label: "Saved model unavailable", disabled: true }] : []),
+    ...choices.map(option => ({
+      value: modelRefKey(option),
+      label: [option.description ? `${modelTitle(option)} (${option.description})` : modelTitle(option),
+        option.problem ?? (localOnly || !personalChoice(option) ? "This device" : null)].filter(Boolean).join(" — "),
+      disabled: Boolean(option.problem),
+    })),
+  ];
+  return <PublicPart path="settings.general.preferences.model.default" value={{ label: "Default model", locked, disabled }}>
+    {({ label }) => <LayoutSectionItem>
+      <LayoutSectionItemHeader>
+        <div className="min-w-0">
+          <LayoutSectionItemTitle>{label}</LayoutSectionItemTitle>
+          <LayoutSectionItemDescription>
+            {locked ? "Everyone’s starting model is locked. Your choice stays saved. You can still switch in a chat."
+              : unavailable || current?.problem ? "Your saved model is unavailable. New chats use the next available default."
+              : localOnly || (current && !personalChoice(current)) ? "Applies to new chats on this device."
+              : "Applies to new chats on web and desktop. Project and workspace defaults take priority."}
+          </LayoutSectionItemDescription>
+        </div>
+        <LayoutSectionItemHeaderActions>
+          <Select items={items} disabled={disabled} value={current ? modelRefKey(current) : unavailable ? "unavailable" : "inherit"}
+            onValueChange={value => {
+              if (!value || disabled) return;
+              const choice = choices.find(option => modelRefKey(option) === value);
+              if (value === "inherit" || (choice && !choice.problem)) void save(choice ?? null);
+            }}>
+            <SelectTrigger aria-label={label} className="max-w-[min(19rem,70vw)]">
+              <SelectValue className="min-w-0">{value => <span className="truncate">{items.find(item => item.value === value)?.label}</span>}</SelectValue>
+            </SelectTrigger>
+            <SelectContent align="end" className="w-max min-w-(--anchor-width) max-w-[min(26rem,calc(100vw-2rem))]"><SelectGroup>
+              {items.map(item => <SelectItem key={item.value} value={item.value} disabled={"disabled" in item && item.disabled}
+                className="[&>span:first-child]:min-w-0 [&>span:first-child]:shrink [&>span:first-child]:whitespace-normal [&>span:first-child]:wrap-anywhere">{item.label}</SelectItem>)}
+            </SelectGroup></SelectContent>
+          </Select>
+        </LayoutSectionItemHeaderActions>
+      </LayoutSectionItemHeader>
+    </LayoutSectionItem>}
+  </PublicPart>;
+}
 
 export type PreferencesViewProps = {
   scope?: string;
+  modelOptions?: readonly ModelOption[];
   busy: boolean;
   showThinking: boolean;
   onToggleShowThinking: () => void;
@@ -92,6 +148,7 @@ export function PreferencesView(props: PreferencesViewProps) {
           )}
         </PublicPart>
 
+        {props.modelOptions && <PersonalDefaultModel options={props.modelOptions} busy={props.busy} />}
         <PublicPart path="settings.general.preferences.model.reasoning" value={{ label: t("settings.show_model_reasoning"), disabled: props.busy }}>
           {({ label }) => (
             <LayoutSectionItem>

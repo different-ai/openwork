@@ -6,6 +6,8 @@ import { appLogger } from "../observability/logger.js"
 import { cloudChatGatewayAccess, type CloudChatGatewayProtocol } from "../workbot/gateway-model.js"
 import type { CloudActor } from "./cloud-actor.js"
 
+import { gatewayModelError, GATEWAY_MODEL_ERRORS } from "@openwork/types/den/gateway"
+
 function modelError(status: number, code: string, message: string, source?: "openwork_gateway") {
   return Response.json({ error: { code, message, source } }, { status, headers: { "Cache-Control": "no-store" } })
 }
@@ -205,6 +207,13 @@ export function createCloudChatModelProxy({ modelId, access, fetchGateway, freeA
       })
       const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
       if (!response.ok || !response.body || (contentType !== "application/json" && contentType !== "text/event-stream")) {
+        const code = response.headers.get("x-openwork-error-code")
+        if (!response.ok && gatewayModelError(code)) {
+          await response.body?.cancel().catch(() => {})
+          const rejection = modelError(response.status, code, GATEWAY_MODEL_ERRORS[code], "openwork_gateway")
+          rejection.headers.set("x-should-retry", "false")
+          return rejection
+        }
         if (response.status >= 400 && response.status < 500 && ![401, 403, 429].includes(response.status)) {
           await warnProviderRejection(response, route.protocol, actor.organizationId, (google?.stream ?? body.stream) === true).catch(() => {})
         }

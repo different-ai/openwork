@@ -5,7 +5,7 @@ import type { Client, ProviderListItem, WorkspaceDisplay } from "@/app/types";
 import { readDenSettings } from "@/app/lib/den";
 import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events";
 import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
-import { useCheckDesktopRestriction } from "@/react-app/domains/cloud/desktop-config-provider";
+import { useCheckDesktopRestriction, useOrgRestrictions } from "@/react-app/domains/cloud/desktop-config-provider";
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider";
 import { useCloudProviderAutoSync } from "@/react-app/domains/cloud/use-cloud-provider-auto-sync";
 import { useReloadCoordinator } from "@/react-app/shell/reload-coordinator";
@@ -76,6 +76,7 @@ export function useSessionProviderAuth(input: UseSessionProviderAuthInput) {
   const liveProviderSyncRef = useRef(liveProviderSync);
   liveProviderSyncRef.current = liveProviderSync;
   const checkDesktopRestriction = useCheckDesktopRestriction();
+  const chatDefaultsEnabled = Boolean(useOrgRestrictions().chatModelDefaults);
   const reloadCoordinator = useReloadCoordinator();
   const { markReloadRequired } = reloadCoordinator;
   const onboardingProviderAuthPendingRef = useRef(false);
@@ -83,6 +84,7 @@ export function useSessionProviderAuth(input: UseSessionProviderAuthInput) {
   const [denSettingsVersion, bumpDenSettingsVersion] = useReducer((value: number) => value + 1, 0);
 
   const stateRef = useRef({
+    chatDefaultsEnabled,
     opencodeClient,
     opencodeBaseUrl,
     providers,
@@ -97,6 +99,7 @@ export function useSessionProviderAuth(input: UseSessionProviderAuthInput) {
     localServerGeneration,
   });
   stateRef.current = {
+    chatDefaultsEnabled,
     opencodeClient,
     opencodeBaseUrl,
     providers,
@@ -122,6 +125,7 @@ export function useSessionProviderAuth(input: UseSessionProviderAuthInput) {
         providerConnectedIds: () => stateRef.current.providerConnectedIds,
         disabledProviders: () => stateRef.current.disabledProviderIds,
         checkDesktopAppRestriction: checkDesktopRestriction,
+        chatDefaultsEnabled: () => stateRef.current.chatDefaultsEnabled,
         providerBaseUrl: () => stateRef.current.opencodeBaseUrl,
         selectedWorkspaceDisplay: () =>
           stateRef.current.selectedWorkspace

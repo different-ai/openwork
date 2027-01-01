@@ -3,12 +3,17 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { initializeDenBootstrapConfig, setDenBootstrapConfig, writeDenSettings } from "../src/app/lib/den";
 import { createOpenworkServerClient } from "../src/app/lib/openwork-server";
 import { createClientV2 } from "../src/app/lib/opencode-v2-adapter";
+import { dispatchGatewayInventoryChanged } from "../src/app/lib/provider-events";
 import { createProviderAuthStore, forgetDeliveredDenSession } from "../src/react-app/domains/connections/provider-auth/store";
 import { getReactQueryClient } from "../src/react-app/infra/query-client";
 
+const ownsDom = !GlobalRegistrator.isRegistered;
+let previousStorage: Record<string, string>;
 beforeEach(async () => {
   forgetDeliveredDenSession();
-  GlobalRegistrator.register({ url: "http://localhost:5173/" });
+  if (ownsDom) GlobalRegistrator.register({ url: "http://localhost:5173/" });
+  previousStorage = Object.fromEntries(Object.keys(localStorage).map(key => [key, localStorage.getItem(key) ?? ""]));
+  localStorage.clear();
   await initializeDenBootstrapConfig();
   await setDenBootstrapConfig({ baseUrl: "https://den.example.test", apiBaseUrl: "https://den.example.test" });
   writeDenSettings({
@@ -18,7 +23,11 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   getReactQueryClient().clear();
-  await GlobalRegistrator.unregister();
+  if (ownsDom) await GlobalRegistrator.unregister();
+  else {
+    localStorage.clear();
+    for (const [key, value] of Object.entries(previousStorage)) localStorage.setItem(key, value);
+  }
 });
 
 test("live V2 delivers Den session before skipping legacy sync and provider reads", async () => {
@@ -122,6 +131,98 @@ test("ENG-994: disabling OpenCode Zen on mount keeps a provider another route di
     expect(writes).toEqual([["remote", "opencode"]]);
   } finally {
     chat.dispose();
+    fetch.mockRestore();
+  }
+});
+
+test("Den inventory changes refresh all open engines for the active organization and leave disposed stores alone", async () => {
+  let reads = 0;
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const { pathname, searchParams } = new URL(request.url);
+    if (pathname === "/experimental/engine-v2-preview/status") return Response.json({
+      enabled: true, running: true, chatRouting: true, liveProviderSync: true,
+      mirroredProviderIds: [], skippedProviderIds: [], catalogModelIds: [],
+    });
+    if (pathname.endsWith("/inference-providers")) {
+      if (searchParams.get("scope") === "usable") reads++;
+      return Response.json({ inferenceProviders: [] });
+    }
+    if (pathname === "/cloud-provider-sync/status") return Response.json({ hasSession: true, providers: [], reloadPending: false, skippedProviders: [] });
+    return Response.json({ ok: true, providers: [] });
+  });
+  const stores = [createLiveProviderStore(), createLiveProviderStore({
+    baseUrl: "http://localhost:8999", providerBaseUrl: () => "http://localhost:8999/opencode2",
+  })];
+  try {
+    for (const store of stores) {
+      store.start();
+      expect(await store.runCloudProviderSync("sign_in")).toEqual({ outcome: "handled_live" });
+      expect(store.getSnapshot().liveGatewayProviders).toEqual([]);
+    }
+    const initial = reads;
+    const notify = async (organization: string) => {
+      dispatchGatewayInventoryChanged(organization);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return reads - initial;
+    };
+    expect(await notify("another-org")).toBe(0);
+    expect(await notify("org-fixture")).toBe(2);
+    stores[0]!.dispose();
+    expect(await notify("org-fixture")).toBe(3);
+    stores[1]!.dispose();
+    expect(await notify("org-fixture")).toBe(3);
+  } finally {
+    for (const store of stores) store.dispose();
+    fetch.mockRestore();
+  }
+});
+
+test("a late inventory response cannot restore an older credential warning", async () => {
+  const started = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<Response>();
+  let sequence = 0;
+  const suffix = "0".repeat(26);
+  const id = `gwm_${suffix}_${suffix}_${suffix}`;
+  const inventory = (rejected: boolean) => Response.json({ inferenceProviders: [{
+    id: "ipr_example", providerId: "anthropic", name: "Team", source: "openwork_gateway", credentialStatus: "ready",
+    models: [{
+      id, config: { id }, name: "Model", upstreamModelId: "external", modelGroupId: `gmg_${suffix}`, modelGroupName: "Default",
+      credentialSetId: `gcs_${suffix}`, credentialSetName: "Shared", ...(rejected ? { problem: "key_rejected" } : {}),
+    }], authorizationRequests: [],
+  }] });
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const { pathname, searchParams } = new URL(request.url);
+    if (pathname === "/experimental/engine-v2-preview/status") return Response.json({
+      enabled: true, running: true, chatRouting: true, liveProviderSync: true,
+      mirroredProviderIds: [], skippedProviderIds: [], catalogModelIds: [],
+    });
+    if (pathname.endsWith("/inference-providers") && searchParams.get("scope") === "usable") {
+      if (++sequence === 2) {
+        started.resolve();
+        return delayed.promise;
+      }
+      return inventory(sequence === 1);
+    }
+    return Response.json({ ok: true });
+  });
+  const store = createLiveProviderStore();
+  try {
+    await store.runCloudProviderSync("sign_in");
+    const model = () => store.getSnapshot().liveGatewayProviders?.[0]?.models[0];
+    expect(model()?.problem).toBe("key_rejected");
+    const stale = store.refreshLiveGatewaySignIns();
+    await started.promise;
+    await store.refreshLiveGatewaySignIns();
+    expect(model()?.problem).toBeUndefined();
+    delayed.resolve(inventory(true));
+    await stale;
+    expect(model()?.id).toBe(id);
+    expect(model()?.problem).toBeUndefined();
+  } finally {
+    delayed.resolve(inventory(true));
+    store.dispose();
     fetch.mockRestore();
   }
 });

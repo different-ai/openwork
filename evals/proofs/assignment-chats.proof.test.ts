@@ -103,7 +103,7 @@ test("a member can start two assignments and reopen the original private chats",
     evidence.recordAssertionEvidence(
       "Swarm Office shows the assignment goal, sends to the original chat, and stops a running reply",
       `Interview guide: Goal · ${interviewStatus}. Launch checklist replied “Echo: Add a thumbnail check.”; the slow reply went ${idle} → ${working} → ${stopped} without finishing.`,
-      true,
+      interviewStatus === "Idle" && idle === "Idle" && working === "Working" && (stopped === "Idle" || stopped === "Stopped"),
     );
   });
   await step("after Cloud access is withdrawn, the open page cannot reopen a saved chat", async () => {

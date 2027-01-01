@@ -328,14 +328,25 @@ function threadClient(config: CellConfig, owner: string, scope: Scope, loadCatal
       return requestCell(config, owner, `${url.pathname.slice(ENGINE_PREFIX.length)}${url.search}`, init)
     },
   })
-  if (!managed) return client
   return {
     ...client,
     async createThread(input) {
-      if (input.model) return client.createThread(input)
       input.signal?.throwIfAborted()
-      const { modelId } = await loadCatalog(scope)
+      if (!managed) {
+        if (input.model && (input.model.providerId !== "openwork" || input.model.modelId !== config.modelId)) {
+          throw Object.assign(new Error(MODEL_NOT_AVAILABLE.message), { code: MODEL_NOT_AVAILABLE.error })
+        }
+        return client.createThread(input)
+      }
+      const { modelId, models, start } = await loadCatalog(scope)
       input.signal?.throwIfAborted()
+      if (input.model) {
+        if (input.model.providerId !== "openwork" || !models.some(model => model.id === input.model?.modelId)) {
+          throw Object.assign(new Error(MODEL_NOT_AVAILABLE.message), { code: MODEL_NOT_AVAILABLE.error })
+        }
+        return client.createThread(input)
+      }
+      if (start?.unavailable) throw Object.assign(new Error("Change model to start this chat."), { code: "model_not_available" })
       return client.createThread({ ...input, model: { providerId: "openwork", modelId } })
     },
   }

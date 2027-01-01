@@ -38,6 +38,7 @@ import {
   denSettingsChangedEvent,
 } from "../../../app/lib/den-session-events";
 import { isDesktopRuntime } from "../../../app/lib/runtime-env";
+import { dispatchChatDefaultsChanged } from "@/app/lib/provider-events";
 import { resolveOpenworkConnection } from "../../shell/openwork-connection";
 import {
   createConnectPolicyReconciler,
@@ -85,6 +86,7 @@ const DESKTOP_CONFIG_ITEMS = [
   "onboardingPromptDescriptions",
   "agentPermissions",
   "defaultModel",
+  "chatModelDefaults",
 ] as const satisfies readonly (keyof DenDesktopConfig)[];
 
 const CACHED_CONFIG_MEMBER_PREFIX = "openwork.den.desktopConfigMember:";
@@ -97,9 +99,18 @@ function cachedConfigFor(cacheKey: string, userId: string): boolean {
   }
 }
 
-function rememberCachedConfigMember(cacheKey: string, userId: string): void {
+export function cachedDesktopConfig(cacheKey: string, userId: string) {
+  const cached = readCachedDenDesktopConfig(cacheKey);
+  if (!cached || cachedConfigFor(cacheKey, userId)) return cached;
+  const { chatModelDefaults, defaultModel, ...shared } = cached;
+  return shared;
+}
+
+function cacheMemberConfig(cacheKey: string, userId: string, config: DenDesktopConfig): void {
   try {
-    if (userId) window.localStorage.setItem(`${CACHED_CONFIG_MEMBER_PREFIX}${cacheKey}`, userId);
+    const key = `${CACHED_CONFIG_MEMBER_PREFIX}${cacheKey}`;
+    window.localStorage.removeItem(key);
+    if (writeCachedDenDesktopConfig(cacheKey, config) && userId) window.localStorage.setItem(key, userId);
   } catch {
   }
 }
@@ -303,7 +314,10 @@ export function DesktopConfigProvider({ children }: DesktopConfigProviderProps) 
       syncBootstrapBranding(normalizedConfig);
     }
 
+    const defaultsChanged = (currentDesktopConfigRef.current.chatModelDefaults || normalizedConfig.chatModelDefaults)
+      && actions.some(action => action.item === "chatModelDefaults" || action.item === "defaultModel");
     currentDesktopConfigRef.current = normalizedConfig;
+    if (defaultsChanged) dispatchChatDefaultsChanged();
     setDesktopConfigState((current) => ({
       ...current,
       config: normalizedConfig,
@@ -339,7 +353,7 @@ export function DesktopConfigProvider({ children }: DesktopConfigProviderProps) 
     }
 
     const signIn = `${cacheKey}\u0000${userId}`;
-    const cached = readCachedDenDesktopConfig(cacheKey);
+    const cached = cachedDesktopConfig(cacheKey, userId);
     const cachedKnown = Boolean(cached) && cachedConfigFor(cacheKey, userId);
     if (cached) {
       applyDesktopConfigActions(cached);
@@ -358,8 +372,7 @@ export function DesktopConfigProvider({ children }: DesktopConfigProviderProps) 
 
       if (currentRun !== refreshRunRef.current) return nextConfig;
 
-      writeCachedDenDesktopConfig(cacheKey, nextConfig);
-      rememberCachedConfigMember(cacheKey, userId);
+      cacheMemberConfig(cacheKey, userId, nextConfig);
       answeredSignInRef.current = signIn;
       applyDesktopConfigActions(nextConfig);
       setDesktopConfigState((current) => ({ ...current, freshConfigStatus: "ready", known: true }));
@@ -414,6 +427,7 @@ export function DesktopConfigProvider({ children }: DesktopConfigProviderProps) 
 
   useEffect(() => {
     void settingsVersion;
+    refreshRunRef.current += 1;
 
     if (denAuth.status === "checking") {
       setDesktopConfigState((current) => ({
@@ -438,7 +452,7 @@ export function DesktopConfigProvider({ children }: DesktopConfigProviderProps) 
     }
 
     const cacheKey = getDenDesktopConfigCacheKey();
-    const cached = readCachedDenDesktopConfig(cacheKey);
+    const cached = cachedDesktopConfig(cacheKey, userId);
     const answered = Boolean(cached) && answeredSignInRef.current === `${cacheKey}\u0000${userId}`;
     applyDesktopConfigActions(cached ?? DEFAULT_DESKTOP_CONFIG);
     setDesktopConfigState((current) => ({

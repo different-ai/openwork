@@ -192,6 +192,7 @@ test("task deep links verify the command, open a remote thread, and survive back
 
 test("starting on a registered computer explains its limits and opens a task instead of a Cloud chat", async () => {
   const view = fixture()
+  view.cloudComposer.mockRejectedValue(new Error("Cloud catalog offline"))
   const draftKey = JSON.stringify(["new-cloud-chat", scope])
   const createChat = spyOn(view.client, "createCloudChat")
   const start = spyOn(view.client, "startRegisteredSession").mockResolvedValue({
@@ -207,11 +208,13 @@ test("starting on a registered computer explains its limits and opens a task ins
   try {
     await view.mount("/cloud-chats")
     await settle(() => Boolean(view.main()?.querySelector("header")?.textContent?.includes("Choose Studio tower")))
+    await settle(() => Boolean(view.main()?.querySelector('button[aria-label="Models unavailable"]')))
     await view.click("Choose Studio tower")
     expect(view.main()?.querySelector("[data-cloud-start-composer]")?.textContent).toContain(
       "Runs a new session on Studio tower with its default model. Text only.",
     )
     expect(view.main()?.querySelector('button[aria-label="Change model"]')).toBeNull()
+    expect(view.main()?.querySelector('button[aria-label="Models unavailable"]')).toBeNull()
     const sendLabel = t("composer.run_task")
     await settle(() => Boolean(view.main()?.querySelector(`button[aria-label="${sendLabel}"]:not([disabled])`)))
     await view.click(sendLabel)

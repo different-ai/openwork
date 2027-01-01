@@ -1,5 +1,5 @@
 import { PROVIDER_BUDGET_ERROR_CODE, GATEWAY_EARLY_BUDGET_HEADER, GATEWAY_EARLY_UPSTREAM_READY } from "@openwork/types/den/inference"
-import type { GatewayRequestProtocol } from "@openwork/types/den/gateway"
+import { gatewayModelError, type GatewayRequestProtocol } from "@openwork/types/den/gateway"
 import { isEventStreamContentType, readBoundedBody, responseTransformationError } from "./relay.js"
 
 export type EarlyStreamProtocol = Extract<GatewayRequestProtocol, "openai_chat" | "openai_responses" | "anthropic_messages" | "google_generate_content">
@@ -76,8 +76,9 @@ function heldStream(options: EarlyResponseOptions): ReadableStream<Uint8Array> {
         }
         const providerBudgetDenial = canTransform && response?.headers.get("x-openwork-error-code") === PROVIDER_BUDGET_ERROR_CODE
           && response.headers.get("x-openwork-usage-state") === "blocked"
-        controller.enqueue(encoder.encode(providerBudgetDenial
-          ? earlyBudgetErrorEvent(options.protocol, payload)
+        const providerFailure = canTransform && gatewayModelError(response?.headers.get("x-openwork-error-code"))
+        controller.enqueue(encoder.encode(providerBudgetDenial || providerFailure
+          ? earlyGatewayErrorEvent(options.protocol, payload)
           : earlyErrorEvent(options.protocol, status, payload)))
         controller.close()
       } catch {
@@ -113,7 +114,7 @@ async function readErrorPayload(response: Response): Promise<unknown> {
   }
 }
 
-function earlyBudgetErrorEvent(protocol: EarlyStreamProtocol, payload: unknown): string {
+function earlyGatewayErrorEvent(protocol: EarlyStreamProtocol, payload: unknown): string {
   const error = isRecord(payload) && isRecord(payload.error) ? payload.error : {}
   const event = protocol === "openai_responses"
     ? { type: "error", code: error.code, message: error.message, param: null, sequence_number: 0, error }

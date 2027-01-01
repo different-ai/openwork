@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
 import type { CloudChatTurn } from "@openwork/types/den/remote-sessions";
+import { chatStartMessage } from "@/react-app/kernel/chat-defaults";
 
 import { readDenSettings, type DenExternalMcpConnection } from "@/app/lib/den";
 import type { ModelRef, SlashCommandOption } from "@/app/types";
@@ -160,7 +161,9 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
   });
   const catalogMessage = accountUnavailable ? "Cloud chats aren’t available for this account." : modelCatalog.message;
   const error = catalogMessage ?? (historyFailed ? "Couldn’t verify this chat’s model. Retry or choose another model."
-    : choice.unavailable ? "This chat’s model is no longer available. Choose another model." : null);
+    : choice.unavailable ? catalog?.start?.locked && !sessionId && !explicitModelId
+      ? "The locked default is unavailable. Change model for this chat."
+      : "This chat’s model is unavailable. Change model for this chat." : null);
   const retryCatalog = accountActive && modelCatalog.retryable ? async () => {
     await options.refetch({ cancelRefetch: false });
   } : undefined;
@@ -226,6 +229,8 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
       },
       modelUnavailable: active && !ready && Boolean(error),
       modelUnavailableMessage: error,
+      modelNotice: chatStartMessage(!explicitModelId && !sessionId && catalog?.start
+        ? { ...catalog.start, model: choice.option ?? null, variant: null } : undefined, choice.option),
       onRefreshOrganizationModels: retryCatalog ?? (accountActive && historyFailed
         ? async () => { await history.refetch({ cancelRefetch: false }); }
         : undefined),

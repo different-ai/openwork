@@ -62,7 +62,7 @@ export function useDefaultModelOptions(orgId: string, enabled = true) {
   });
 }
 
-export type SaveDefaultModelInput = { teamId: string | null; model: DefaultModelChoice | null };
+export type SaveDefaultModelInput = { teamId: string | null; model: DefaultModelChoice | null; locked?: boolean };
 
 export function useSaveDefaultModel(orgId: string) {
   const queryClient = useQueryClient();
@@ -77,7 +77,7 @@ export function useSaveDefaultModel(orgId: string) {
       await runReauthableAction("save-default-model", async () => {
         const { response, payload } = await requestJson(
           path,
-          { method: "PUT", headers: { [ORG_SCOPE_HEADER]: orgId }, body: JSON.stringify({ model: input.model }) },
+          { method: "PUT", headers: { [ORG_SCOPE_HEADER]: orgId }, body: JSON.stringify({ model: input.model, locked: input.locked }) },
           20000,
         );
         if (!response.ok) throw getRequestError(payload, response, `Couldn't save the default model (${response.status}).`);

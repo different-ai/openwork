@@ -12,6 +12,7 @@ import { AUTO_ROUTER_PROVIDER_ID, autoRouterModelId, autoRouterModelName } from 
 import type { GatewayContext } from "./middleware/gateway-auth.js"
 import { modelProfilesEnabled, ssoModelSignInEnabled } from "./features.js"
 import { gatewayLog } from "./log.js"
+import { withCredentialHealth } from "./credential-health.js"
 
 export type GatewayAccessScope = GatewayContext & { gatewayProviderId: typeof GatewayProviderTable.$inferSelect.id }
 export type GatewayAccessRow = {
@@ -22,7 +23,7 @@ export type GatewayAccessRow = {
 }
 export type LoadGatewayAccess = (scope: GatewayAccessScope, consistency?: "primary") => Promise<GatewayAccessRow[]>
 export type GatewayAccessProvider = Pick<typeof GatewayProviderTable.$inferSelect, "id" | "provider_id" | "name"> & { litellmKeySource: string | null }
-export type GatewayMemberAccessRow = GatewayAccessRow & { provider: GatewayAccessProvider }
+export type GatewayMemberAccessRow = GatewayAccessRow & { provider: GatewayAccessProvider; problem?: GatewayUsableModel["problem"] }
 export type LoadMemberGatewayAccess = (scope: GatewayContext) => Promise<GatewayMemberAccessRow[]>
 type AccessDb = Pick<typeof import("./db.js").db, "select">
 
@@ -54,7 +55,10 @@ export async function withoutDisabledSignIn<T extends { provider: GatewayAccessP
   return kept
 }
 
-export const loadMemberGatewayAccessFromDb: LoadMemberGatewayAccess = async (scope) => loadMemberGatewayAccess(scope, (await import("./db.js")).db)
+export const loadMemberGatewayAccessFromDb: LoadMemberGatewayAccess = async (scope) => {
+  const rows = await loadMemberGatewayAccess(scope, (await import("./db.js")).db)
+  return withCredentialHealth(scope, rows).catch(() => rows)
+}
 
 function callerKeyActive(scope: GatewayContext) {
   if (scope.keySource === "api_key") {

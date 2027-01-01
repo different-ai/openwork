@@ -139,6 +139,19 @@ describe("Cloud model choices", () => {
   };
   const options = cloudModelOptions(catalog);
 
+  test("a missing locked start requires an explicit choice and distinguishes providers with identical models", () => {
+    const models = catalog.models.map((model, i) => ({
+      ...model, name: "Same name", provider: "openai", gatewayProviderId: `ipr_${String(i).repeat(26)}`, providerName: `Provider ${i}`,
+    }));
+    const selectable = cloudModelOptions({ ...catalog, models, start: { source: "organization", locked: true, unavailable: true } });
+    expect(selectable.map(item => [item.providerID, item.providerInstanceId, item.description])).toEqual(
+      models.map(item => ["openwork", item.gatewayProviderId, item.providerName]),
+    );
+    expect(cloudModelChoice(selectable, catalog.modelId, undefined, null).unavailable).toBe(true);
+    expect(cloudModelChoice(selectable, catalog.modelId, "gwm_alternative", null).option?.modelID).toBe("gwm_alternative");
+    expect(cloudModelChoice(selectable, catalog.modelId, undefined, "gwm_default").option?.modelID).toBe("gwm_default");
+  });
+
   test("shows names while keeping the public provider and model refs stable", () => {
     expect(options).toMatchObject([
       { providerID: "openwork", modelID: "gwm_default", title: "Everyday Model", description: "Example AI" },
@@ -163,11 +176,11 @@ describe("Cloud model choices", () => {
     empty?: boolean;
   }[] = [
     { name: "uses the advertised default even when it is not first", args: [options, "gwm_alternative", undefined, null], modelId: "gwm_alternative" },
-    { name: "uses the first model when the default is missing from the list", args: [options, "gwm_missing", undefined, null], modelId: "gwm_default" },
-    { name: "uses the first model when there is no default", args: [options, undefined, undefined, null], modelId: "gwm_default" },
+    { name: "does not guess when the default is missing from the list", args: [options, "gwm_missing", undefined, null], unavailable: true },
+    { name: "does not guess when there is no default", args: [options, undefined, undefined, null], unavailable: true },
     { name: "reports an explicitly empty model list", args: [cloudModelOptions({ ...catalog, models: [] }), catalog.modelId, undefined, null], empty: true },
     { name: "uses a valid explicit choice over the default", args: [options, catalog.modelId, "gwm_alternative", null], modelId: "gwm_alternative" },
-    { name: "uses the default after an explicit draft choice is revoked", args: [options, "gwm_alternative", "gwm_revoked", null], modelId: "gwm_alternative" },
+    { name: "requests a new choice after an explicit draft choice is revoked", args: [options, "gwm_alternative", "gwm_revoked", null], unavailable: true },
     { name: "uses the latest explicit run model on reopen", args: [options, catalog.modelId, undefined, historicalModel], modelId: "gwm_alternative" },
     { name: "uses a valid explicit choice over the stored model", args: [options, catalog.modelId, "gwm_default", historicalModel], modelId: "gwm_default" },
     { name: "does not substitute when history is unknown", args: [options, catalog.modelId, undefined, undefined] },

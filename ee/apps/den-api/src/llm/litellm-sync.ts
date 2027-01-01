@@ -494,7 +494,8 @@ export function emptySettings(mode: LiteLlmMode, credentialSetId: string, issue?
 export async function upsertKeyRow(tx: GatewayTx, provider: GatewayProvider, set: GatewaySet, subject: string, memberId: GatewayMemberId | null, apiKey: string) {
   const [existing] = await tx.select().from(GatewayProviderCredentialTable)
     .where(and(eq(GatewayProviderCredentialTable.credential_set_id, set.id), eq(GatewayProviderCredentialTable.subject, subject))).for("update")
-  const values = { kind: "api_key" as const, secret: apiKey, status: "active" as const, expires_at: null, refreshing_until: null, last_error: null, scopes: null, updated_at: new Date() }
+  const values = { kind: "api_key" as const, secret: apiKey, status: "active" as const, expires_at: null, refreshing_until: null, last_error: null, scopes: null, updated_at: new Date(),
+    ...(existing?.secret !== apiKey || existing.kind !== "api_key" ? { secretRevision: crypto.randomUUID(), health_problem: null, health_observed_at: null } : {}) }
   if (existing) {
     if (existing.gateway_provider_id !== provider.id || existing.organization_id !== provider.organization_id || existing.org_membership_id !== memberId) throw new GatewayWriteError(409, "credential_set_inconsistent")
     await tx.update(GatewayProviderCredentialTable).set(values).where(eq(GatewayProviderCredentialTable.id, existing.id))

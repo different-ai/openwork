@@ -34,11 +34,6 @@ export const cloudChatListSchema = z.object({
   chats: z.array(cloudChatSchema),
   nextCursor: z.string().nullable(),
 })
-export const createCloudChatSchema = z.object({
-  sessionId: z.string().regex(/^ses_[a-f0-9]{32}$/),
-  title: z.string().trim().min(1).max(120),
-}).strict()
-
 export const CLOUD_CHAT_MAX_FILES = 20
 export const CLOUD_CHAT_MAX_FILE_BYTES = 20 * 1024 * 1024
 export const CLOUD_CHAT_INLINE_BASE64_LIMIT = 5 * 1024 * 1024
@@ -123,6 +118,13 @@ export const cloudChatModelIdSchema = z.string()
   .regex(/^(?:[a-z0-9_][a-z0-9_.+-]*\/)*[a-z0-9_][a-z0-9_.+-]*(?::[a-z0-9_][a-z0-9_.+-]*)?$/i, "Expected a model ID, not a URL or path.")
   .refine(id => !Object.hasOwn(Object.prototype, id) && id !== "prototype", "Expected a usable model ID.")
 
+export const createCloudChatSchema = z.strictObject({
+  sessionId: z.string().regex(/^ses_[a-f0-9]{32}$/),
+  title: z.string().trim().min(1).max(120),
+  modelId: cloudChatModelIdSchema.optional(),
+})
+export type CreateCloudChat = z.infer<typeof createCloudChatSchema>
+
 const cloudChatModelLabelSchema = z.string()
   .refine(label => !cloudChatUnsafeText.test(label), "Expected a label without control characters or line breaks.")
   .trim()
@@ -141,10 +143,26 @@ export const persistentModelSchema = z.strictObject({
 })
 export type PersistentModel = z.infer<typeof persistentModelSchema>
 
-export const cloudChatModelSchema = z.object({
+export const cloudModelDisplaySchema = z.object({
+  gatewayProviderId: z.string().regex(/^ipr_[0-9a-z]{26}$/).optional(),
+  providerName: cloudChatModelLabelSchema.optional(),
+  provider: cloudChatModelLabelSchema.optional(),
+  problem: z.enum(["key_rejected", "out_of_credit", "sign_in_required"]).optional(),
+  credentialOwner: z.enum(["member", "org"]).optional(),
+})
+export type CloudModelDisplay = z.infer<typeof cloudModelDisplaySchema>
+
+export const chatModelStartSchema = z.object({
+  source: z.enum(["personal", "team", "organization", "deployment", "fallback"]),
+  locked: z.boolean().optional(),
+  unavailable: z.boolean().optional(),
+  skipped: z.enum(["personal", "team", "organization", "deployment"]).optional(),
+})
+export type ChatModelStart = z.infer<typeof chatModelStartSchema>
+
+export const cloudChatModelSchema = cloudModelDisplaySchema.extend({
   id: cloudChatModelIdSchema,
   name: cloudChatModelLabelSchema,
-  provider: cloudChatModelLabelSchema.optional(),
   protocol: z.enum(["openai", "openai-responses", "anthropic", "google"]),
   variants: z.array(z.object({ id: cloudChatVariantIdSchema })).max(40).optional(),
   persistent: persistentModelSchema.refine(item => item.variant.startsWith("ow_persist_")).optional(),
@@ -154,6 +172,7 @@ export type CloudChatModel = z.infer<typeof cloudChatModelSchema>
 
 export const cloudChatComposerSchema = z.object({
   modelId: cloudChatModelIdSchema,
+  start: chatModelStartSchema.optional(),
   agents: z.array(cloudChatAgentSchema).length(2).refine(agents => agents[0] === "build" && agents[1] === "plan"),
   models: z.array(cloudChatModelSchema).min(1).optional(),
 }).superRefine(({ modelId, models }, ctx) => {

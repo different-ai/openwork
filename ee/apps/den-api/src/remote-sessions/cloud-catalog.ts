@@ -1,7 +1,8 @@
 import { parseGatewayModelAlias, type GatewayModelSelection } from "@openwork-ee/gateway-catalog"
 import { catalogThinkingBlockBinding } from "@openwork/agent-rules/models/compatibility"
 import { catalogReasoning, catalogEffortVariants } from "@openwork/types/cloud-model-fast"
-import { cloudChatModelIdSchema, cloudChatModelSchema, persistentModelSchema, type CloudChatModel } from "@openwork/types/den/remote-sessions"
+import { cloudChatModelIdSchema, cloudChatModelSchema, persistentModelSchema, type ChatModelStart, type CloudChatModel } from "@openwork/types/den/remote-sessions"
+import type { ChatModelPolicy } from "@openwork/types/den/default-model"
 import { CLOUD_FREE_MODEL_ID } from "./cloud-free-id.js"
 import { cloudAgentGatewayCatalogModels, type CloudAgentGatewayActor } from "../workbot/gateway-model.js"
 
@@ -95,9 +96,12 @@ function projectCatalogModel(row: GatewayModel, config?: ModelConfig): CatalogMo
     const { scheduled, ...approval } = row.persistent ?? {}
     const persistent = persistentModelSchema.safeParse(approval)
     const metadata = modelMetadata(protocol, config, upstreamModelId)
+    const label = cloudChatModelSchema.shape.providerName.safeParse(row.providerName)
     const behaviors = row.behaviors?.filter(({ plan }) => !plan.effort || metadata.variants.some(v => v.effort === plan.effort))
     const model: CatalogModel = {
       id, name, provider, protocol,
+      ...(label.success && label.data ? { providerName: label.data } : {}),
+      ...(row.problem ? { problem: row.problem, credentialOwner: row.credentialOwner } : {}),
       ...(typeof gatewayProviderId === "string" && gatewayProviderIdPattern.test(gatewayProviderId) ? { gatewayProviderId } : {}),
       ...(persistent.success && !row.modelProfile && protocol === "openai-responses" && provider === "openai"
         && gatewayProviderIdPattern.test(gatewayProviderId) && upstreamModelId === "gpt-6.3-astra"
@@ -112,13 +116,18 @@ function projectCatalogModel(row: GatewayModel, config?: ModelConfig): CatalogMo
   }
 }
 
-export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatewayModelConfigs, freeAvailable }: {
+type Catalog = { modelId: string; models: CatalogModel[]; start?: ChatModelStart }
+
+export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatewayModelConfigs, freeAvailable, policy }: {
+  policy?: (scope: CloudAgentGatewayActor) => Promise<(ChatModelPolicy & {
+    checkSpend?: (choice: ChatModelPolicy["candidates"][number]) => Promise<boolean>
+  }) | null>
   freeAvailable?: (scope: CloudAgentGatewayActor) => Promise<boolean>
   configuredModelId: () => string | undefined
   gatewayModels: typeof cloudAgentGatewayCatalogModels
   gatewayModelConfigs: LoadModelConfigs
 }) {
-  return async (scope: CloudAgentGatewayActor): Promise<{ modelId: string; models: CatalogModel[] }> => {
+  return async (scope: CloudAgentGatewayActor): Promise<Catalog> => {
     try {
       const raw = configuredModelId()
       const selection = cloudChatModelIdSchema.safeParse(typeof raw === "string" ? raw.trim() : raw)
@@ -130,7 +139,8 @@ export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatew
 
       const target = parseGatewayModelAlias(configured)
       if (!target) throw new CloudChatCatalogError("cloud_model_not_configured")
-      const rows = (await gatewayModels(scope)).flatMap(model => {
+      const [gateway, preferences] = await Promise.all([gatewayModels(scope), policy?.(scope)])
+      const rows = gateway.flatMap(model => {
         const alias = parseGatewayModelAlias(model?.id)
         return alias ? [{ model, alias }] : []
       })
@@ -140,20 +150,53 @@ export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatew
       ])
       const available = rows.flatMap(({ model, alias }) => {
         const projected = projectCatalogModel(model, model.profileConfig ?? configs?.get(alias.gatewayProviderModelId))
-        return projected ? [{ model: projected, alias, profile: model.modelProfile }] : []
+        return projected ? [{ model: projected, alias, profile: model.modelProfile, upstreamId: model.upstreamModelId }] : []
       })
       const exact = available.find(({ model }) => model.id === configured)
       const ordinary = available.filter(({ profile }) => !profile)
       const sameGroup = ordinary.filter(({ alias }) => alias.modelGroupId === target.modelGroupId)
       const matches = sameGroup.filter(({ alias }) => alias.gatewayProviderModelId === target.gatewayProviderModelId)
-      const selected = exact ?? (matches.length === 1 ? matches[0] : undefined) ?? sameGroup[0] ?? ordinary[0]
+      const deployment = exact ?? (matches.length === 1 ? matches[0] : undefined)
       const models = available.map(({ model }) => model)
       if (free) models.push({
-        id: CLOUD_FREE_MODEL_ID, name: "Free Auto", provider: "OpenWork", protocol: "openai-responses",
+        id: CLOUD_FREE_MODEL_ID, name: preferences ? "OpenWork Free" : "Free Auto", provider: "OpenWork", protocol: "openai-responses",
         ...modelMetadata("openai-responses", { tool_call: true }),
       })
-      if (!selected && !free) throw new CloudChatCatalogError("no_models_available")
-      return { modelId: selected?.model.id ?? CLOUD_FREE_MODEL_ID, models }
+      if (!preferences && !models.some(model => model.problem)) {
+        const selected = deployment ?? sameGroup[0] ?? ordinary[0]
+        if (!selected && !free) throw new CloudChatCatalogError("no_models_available")
+        return { modelId: selected?.model.id ?? CLOUD_FREE_MODEL_ID, models: models.map(({ providerName, ...model }) => model) }
+      }
+      const stable = (a: CatalogModel, b: CatalogModel) => Number(Boolean(a.problem)) - Number(Boolean(b.problem))
+        || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+      let skipped: ChatModelStart["skipped"]
+      const choose = (modelId: string, start: ChatModelStart): Catalog => ({
+        modelId, models, start: { ...start, ...(skipped ? { skipped } : {}) },
+      })
+      for (const choice of preferences?.candidates ?? []) {
+        const { providerId, modelId } = choice.model
+        const match = providerId === "openwork" && modelId === CLOUD_FREE_MODEL_ID && free
+          ? models.find(model => model.id === CLOUD_FREE_MODEL_ID)
+          : available.filter(entry => entry.model.gatewayProviderId === providerId
+            && (entry.model.id === modelId || (!entry.profile && entry.upstreamId === modelId)))
+            .map(entry => entry.model).sort(stable)[0]
+        if (match && (!match.problem || preferences?.locked)) {
+          if (choice.ordered && preferences?.checkSpend && !await preferences.checkSpend(choice)) {
+            return choose(match.id, { source: choice.source, unavailable: true })
+          }
+          return choose(match.id, { source: choice.source, ...(preferences?.locked ? { locked: true } : {}) })
+        }
+        skipped ??= choice.source
+      }
+      const fallback = ordinary.map(entry => entry.model).sort(stable)
+      const automatic = deployment && !deployment.model.problem ? deployment.model
+        : fallback.find(model => !model.problem) ?? (free ? models.find(model => model.id === CLOUD_FREE_MODEL_ID) : undefined)
+      const selected = automatic ?? deployment?.model ?? fallback[0] ?? models[0]
+      if (!selected) throw new CloudChatCatalogError("no_models_available")
+      if (preferences?.locked) return { modelId: selected.id, models, start: { source: "organization", locked: true, unavailable: true } }
+      if (selected !== deployment?.model) skipped ??= "deployment"
+      return choose(selected.id, { source: selected === deployment?.model ? "deployment" : "fallback",
+        ...(!automatic ? { unavailable: true } : {}) })
     } catch (cause) {
       if (cause instanceof CloudChatCatalogError) throw cause
       throw new CloudChatCatalogError("cloud_catalog_unavailable", { cause })
@@ -162,6 +205,15 @@ export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatew
 }
 
 export const cloudChatCatalog = createCloudChatCatalog({
+  policy: async scope => {
+    const [{ organizationFeatureEnabled }, { normalizeDenTypeId }] = await Promise.all([
+      import("../features.js"), import("@openwork-ee/utils/typeid"),
+    ])
+    const enabled = await organizationFeatureEnabled(normalizeDenTypeId("organization", scope.organizationId), "chatModelDefaults", {
+      userId: normalizeDenTypeId("user", scope.userId),
+    })
+    return enabled ? (await import("../default-model.js")).readChatModelPolicy(scope) : null
+  },
   configuredModelId: () => process.env.OPENWORK_CHAT_MODEL_ID,
   gatewayModels: cloudAgentGatewayCatalogModels,
   freeAvailable: async scope => (await import("./cloud-free.js")).cloudFreeAvailable(scope),

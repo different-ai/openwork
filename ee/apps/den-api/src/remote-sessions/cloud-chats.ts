@@ -1,11 +1,11 @@
 import { HeadlessThreadError } from "@openwork/headless-threads"
-import { cloudChatListSchema, cloudChatSchema, type CloudChat } from "@openwork/types/den/remote-sessions"
+import { cloudChatListSchema, cloudChatSchema, type CloudChat, type CreateCloudChat } from "@openwork/types/den/remote-sessions"
 import type { RemoteSessionExecuteDeps, RemoteSessionExecuteInput } from "../mcp/remote-session-capabilities.js"
 import { OPENWORK_WEB_ACCESS_REQUIRED_CODE, OPENWORK_WEB_ACCESS_REQUIRED_MESSAGE } from "../openwork-web-access-error.js"
 
 type Dependencies = Pick<RemoteSessionExecuteDeps, "getOpenWorkWebAccess" | "resolveRuntime" | "createClient">
 type Scope = Pick<RemoteSessionExecuteInput, "organizationId" | "userId" | "signal">
-type Operation = { kind: "list"; cursor?: string } | { kind: "create"; chat: CloudChat }
+type Operation = { kind: "list"; cursor?: string } | { kind: "create"; chat: CreateCloudChat }
 
 type Result =
   | { status: 200; payload: CloudChat | { chats: CloudChat[]; nextCursor: string | null } }
@@ -28,8 +28,10 @@ export async function cloudChatOperation(scope: Scope, operation: Operation, dep
       if (page.nextCursor && page.nextCursor === operation.cursor) throw new Error("Cloud chat cursor did not advance")
       return { status: 200, payload: cloudChatListSchema.parse(page) }
     }
-    const { sessionId, title } = operation.chat
-    const thread = await client.createThread({ id: sessionId, title, signal })
+    const { sessionId, title, modelId } = operation.chat
+    const thread = await client.createThread({
+      id: sessionId, title, signal, ...(modelId ? { model: { providerId: "openwork", modelId } } : {}),
+    })
     if (thread.id !== sessionId || thread.workspaceId !== runtime.runtime.workspaceId) throw new Error("Cloud chat identity mismatch")
     return { status: 200, payload: cloudChatSchema.parse({ sessionId, title: thread.title || title }) }
   } catch (error) {
@@ -50,6 +52,8 @@ export async function cloudChatOperation(scope: Scope, operation: Operation, dep
 
 function cloudChatFailure(code: unknown): Result | undefined {
   switch (code) {
+    case "model_not_available":
+      return { status: 409, payload: { error: code, message: "This model is no longer available. Change model to start this chat." } }
     case "no_models_available":
       return { status: 409, payload: { error: code, message: "No models are available to you for Cloud chats. Ask an admin for model access." } }
     case "cloud_model_not_configured":

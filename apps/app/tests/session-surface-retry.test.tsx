@@ -2,15 +2,16 @@
 import { afterAll, afterEach, expect, mock, setSystemTime, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import type { UIMessage } from "ai";
-import type { ComposerDraft, ModelRef } from "../src/app/types";
+import type { ComposerDraft, ModelOption, ModelRef } from "../src/app/types";
 import type { OpenworkSessionHistory } from "../src/app/lib/openwork-server";
 import type { PartHost } from "@openwork/ui/modules";
 
 const runtimeQueueMicrotask = globalThis.queueMicrotask;
-GlobalRegistrator.register({ url: "https://web.example/" });
+const ownsDom = !GlobalRegistrator.isRegistered;
+if (ownsDom) GlobalRegistrator.register({ url: "https://web.example/" });
 globalThis.queueMicrotask = runtimeQueueMicrotask;
 const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
@@ -25,6 +26,7 @@ const { LocalProvider } = await import("../src/react-app/kernel/local-provider")
 const { ShellConfigProvider } = await import("../src/react-app/shell/shell-config");
 const { WorkspaceProvider } = await import("../src/react-app/shell/workspace-provider");
 const { DenAuthProvider } = await import("../src/react-app/domains/cloud/den-auth-provider");
+const { DenAuthContext } = await import("../src/react-app/kernel/den-auth-context");
 const { DesktopConfigProvider } = await import("../src/react-app/domains/cloud/desktop-config-provider");
 const { IDLE_CLOUD_MCP_SUBMISSION_GATE_STATE } = await import("../src/react-app/domains/connections/cloud-mcp-submit-readiness");
 const { useComposerStateStore } = await import("../src/react-app/domains/session/surface/composer-state-store");
@@ -76,7 +78,7 @@ notifyManager.setScheduler(queueMicrotask);
 afterAll(async () => {
   notifyManager.setScheduler((notify) => setTimeout(notify, 0));
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previousAct);
-  await GlobalRegistrator.unregister();
+  if (ownsDom) await GlobalRegistrator.unregister();
 });
 
 const draftText = "Retry this message exactly once";
@@ -85,9 +87,27 @@ const retrySelector = '[data-testid="session-error-card"] [data-testid="session-
 const sendSelector = 'button[aria-label="Run task"]';
 
 const fixtureModel: ModelRef = { providerID: "fixture", modelID: "fixture" };
+const gatewayModel = (title: string, credential: string, model = "1"): ModelOption => ({
+  providerID: `ipr_${"0".repeat(26)}`,
+  modelID: `gwm_${"0".repeat(26)}_${credential.repeat(26)}_${model.repeat(26)}`,
+  title, source: "gateway", isFree: false, behaviorTitle: "", behaviorLabel: "", behaviorDescription: "", behaviorValue: null,
+});
+const rejected = gatewayModel("Rejected", "1");
+const alternative = gatewayModel("Healthy", "2");
+const rejection = new Error(JSON.stringify({
+  error: { source: "openwork_gateway", code: "openwork_gateway_key_rejected", message: "private upstream details" },
+}));
+const continueSelector = '[data-testid="session-error-continue"]';
+function SignedInMember({ children }: { children: ReactNode }) {
+  return <DenAuthContext.Provider value={{
+    status: "signed_in", isSignedIn: true, verifiedIdentity: { principalId: "member", organizationId: "org" },
+    user: null, error: null, refresh: async () => {},
+  }}>{children}</DenAuthContext.Provider>;
+}
 
 async function openSurface(
   initialModel = fixtureModel, retired: "pending" | "unavailable" = "pending", layout?: { host: PartHost; approval?: boolean }, track = false,
+  modelOptions?: ModelOption[],
 ) {
   globalThis.fetch = async () => Response.json({ pendingChanges: false });
   const sessionId = `ses_retry_surface_${++nextSession}`;
@@ -101,24 +121,27 @@ async function openSurface(
   const root = createRoot(host);
   mounted = { root, host, queries };
   const attempts: ComposerDraft[] = [];
+  const submittedModels: ModelRef[] = [];
   type Sent = { outcome: "sent"; bypassed: boolean };
   const submissions: ReturnType<typeof Promise.withResolvers<Sent>>[] = [];
   const environment = layout ? { host: layout.host } : null;
+  const Auth = modelOptions ? SignedInMember : DenAuthProvider;
   const respond = mock(noop);
   const render = (archived: boolean, selectedModel = initialModel, shownSession = sessionId) => act(async () => root.render(<MemoryRouter><QueryClientProvider client={queries}>
-    <PlatformProvider value={platform}><DenAuthProvider><DesktopConfigProvider><LocalProvider><ShellConfigProvider><TooltipProvider>
+    <PlatformProvider value={platform}><Auth><DesktopConfigProvider><LocalProvider><ShellConfigProvider><TooltipProvider>
     <WorkspaceProvider client={null} workspaceId="workspace_fixture" selectedWorkspaceRoot="/fixture" openworkServerClient={client}>
       <PublicParts environment={environment}>
       <SessionSurface key={shownSession} client={client} workspaceId="workspace_fixture" workspaceType="local" workspaceRoot="/fixture" sessionId={shownSession} draftScope="fixture-scope"
         activePermission={layout?.approval ? { id: "per_fixture", sessionID: shownSession, permission: "read", patterns: ["notes.md"], always: [], metadata: {}, receivedAt: 1, protocol: "v2" } : undefined}
         respondPermission={respond}
         isControlTarget={false} archived={archived} opencodeBaseUrl={opencodeBaseUrl} openworkToken={openworkToken}
-        developerMode={false} modelLabel="Fixture model" modelPickerOpen={false} selectedModel={selectedModel}
+        developerMode={false} modelLabel="Fixture model" modelPickerOpen={false} selectedModel={selectedModel} modelOptions={modelOptions}
         resolveModelAvailability={(model) => model?.providerID !== DEFAULT_MODEL.providerID ? { status: "available" }
           : retired === "pending" ? { status: "pending" } : { status: "unavailable", reason: "provider_blocked" }}
         onModelClick={noop} onModelPickerOpenChange={noop} onModelChange={noop} onOpenConnect={noop} onDraftChange={noop}
         onSendDraft={async (draft, id, _prepared, _agent, origin, onTurnStarted) => {
           attempts.push(draft);
+          submittedModels.push(useSessionModelStore.getState().bySessionId[id]?.model ?? selectedModel);
           const request = Promise.withResolvers<Sent>();
           submissions.push(request);
           if (!track) return request.promise;
@@ -136,7 +159,7 @@ async function openSurface(
         listAgents={async () => []} onSelectAgent={noop} listCommands={async () => []} recentFiles={[]} searchFiles={async () => []} />
       </PublicParts>
     </WorkspaceProvider>
-    </TooltipProvider></ShellConfigProvider></LocalProvider></DesktopConfigProvider></DenAuthProvider></PlatformProvider>
+    </TooltipProvider></ShellConfigProvider></LocalProvider></DesktopConfigProvider></Auth></PlatformProvider>
   </QueryClientProvider></MemoryRouter>));
   await render(false);
   const jobsKey = [...sessionJobsKey("workspace_fixture", sessionId), sessionHistoryIdentity({
@@ -163,11 +186,20 @@ async function openSurface(
       else request.reject(failure);
     });
   };
-  const seedFailedTurn = async (previousTurn?: string) => {
+  const seedFailedTurn = async (previousTurn?: string, failure?: Error, includeLiveError = false) => {
     const user: UIMessage = { id: "msg_original", role: "user", parts: [{ type: "text", text: draftText }] };
-    const failed = createSessionErrorUIMessage("msg_failed", presentOpencodeSessionError({ name: "TimeoutError" }));
+    const failed = createSessionErrorUIMessage("msg_failed", presentOpencodeSessionError(failure ?? { name: "TimeoutError" }, undefined, initialModel));
     if (previousTurn) rememberFailedTurn(failed, previousTurn);
-    await act(async () => { queries.setQueryData(transcriptKey("workspace_fixture", sessionId), [user, failed]); });
+    const live = createSessionErrorUIMessage(`${sessionId}:${user.id}`, presentOpencodeSessionError(failure, undefined, initialModel), { parentID: user.id });
+    await act(async () => { queries.setQueryData(transcriptKey("workspace_fixture", sessionId), [user, failed, ...(includeLiveError ? [live] : [])]); });
+    return async () => act(async () => {
+      queries.setQueryData(transcriptKey("workspace_fixture", sessionId), [
+        user, failed,
+        { id: "msg_continue", role: "user", parts: [{ type: "text", text: interruptedTaskRecoveryPrompt }] },
+        { id: "msg_answer", role: "assistant", parts: [{ type: "text", text: "Finished the task." }] },
+        live,
+      ] satisfies UIMessage[]);
+    });
   };
   const state = () => {
     const value = useComposerStateStore.getState();
@@ -177,8 +209,80 @@ async function openSurface(
   const waitForFirstSend = (persistent?: ComposerDraft["persistent"]) => act(async () => markComposerAutoSend(sessionId, { scopeKey: owner, persistent, composer: {
     draft: draftText, plainTextOnly: true, attachments: [], mentions: {}, pasteParts: [], revertMessageId: null,
   } }));
-  return { sessionId, waitForFirstSend, host, attempts, edit, click, finish, state, seedFailedTurn, seedRunningJob, render, respond, cachedJobs: () => queries.getQueryData(jobsKey) };
+  return { sessionId, waitForFirstSend, host, attempts, submittedModels, edit, click, finish, state, seedFailedTurn, seedRunningJob, render, respond, cachedJobs: () => queries.getQueryData(jobsKey) };
 }
+
+for (const source of ["direct", "transcript"] as const) {
+  test(`${source}: Continue with switches credentials and submits only the failed turn once`, async () => {
+    const surface = await openSurface(rejected, "pending", undefined, false, [
+      rejected, gatewayModel("Same key", "1", "2"), { ...gatewayModel("No credit", "3"), problem: "Out of credit" }, alternative,
+    ]);
+    if (source === "direct") {
+      await surface.edit(draftText);
+      await surface.click(sendSelector);
+      await surface.edit(otherText);
+      await surface.finish(false, rejection);
+    } else {
+      await surface.seedFailedTurn(undefined, rejection);
+      await surface.edit(otherText);
+    }
+    expect(surface.host.textContent).toContain("Key rejected");
+    expect(surface.host.textContent).not.toContain("private upstream details");
+    expect(surface.host.querySelectorAll(continueSelector)).toHaveLength(1);
+    expect(surface.host.querySelector(retrySelector)).toBeNull();
+    const button = surface.host.querySelector<HTMLButtonElement>(continueSelector)!;
+    expect(button.textContent).toBe("Continue with Healthy");
+    await act(async () => { button.click(); button.click(); });
+    expect(surface.attempts.map(item => item.text)).toEqual(source === "direct"
+      ? [draftText, draftText] : [interruptedTaskRecoveryPrompt]);
+    expect(surface.submittedModels.at(-1)?.modelID).toBe(alternative.modelID);
+    await surface.finish(true);
+    expect(surface.state()).toEqual({ composer: otherText, failed: [] });
+  });
+}
+
+test("a late session error and a saved assistant error share one continuation after switching models", async () => {
+  const surface = await openSurface(rejected, "pending", undefined, false, [rejected, alternative]);
+  const receiveReply = await surface.seedFailedTurn(undefined, rejection, true);
+  expect(surface.host.querySelectorAll(continueSelector)).toHaveLength(1);
+  await act(async () => useSessionModelStore.getState().setModel(surface.sessionId, alternative));
+  expect(surface.attempts).toHaveLength(0);
+  expect(surface.host.querySelector(continueSelector)?.textContent).toBe("Continue with Healthy");
+  await surface.click(continueSelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([interruptedTaskRecoveryPrompt]);
+  expect(surface.submittedModels.at(-1)?.modelID).toBe(alternative.modelID);
+  await surface.finish(true);
+  await receiveReply();
+  expect(surface.host.textContent).toContain("Finished the task.");
+  expect(surface.host.textContent?.match(/Key rejected/g)).toHaveLength(1);
+  expect(surface.host.querySelector(continueSelector)).toBeNull();
+});
+
+test("changing models never retries by itself and the choice is scoped to the latest writable turn", async () => {
+  const third = gatewayModel("Chosen", "3");
+  const surface = await openSurface(rejected, "pending", undefined, false, [rejected, alternative, third]);
+  await surface.seedFailedTurn(undefined, rejection);
+  expect(surface.host.querySelector(continueSelector)?.textContent).toBe("Continue with Healthy");
+  await act(async () => useSessionModelStore.getState().setModel(surface.sessionId, third));
+  expect(surface.host.querySelector(continueSelector)?.textContent).toBe("Continue with Chosen");
+  const old = surface.host.querySelector<HTMLButtonElement>(continueSelector)!;
+  await surface.render(true);
+  expect(surface.host.querySelector(continueSelector)).toBeNull();
+  await surface.render(false, rejected, "ses_other");
+  await act(async () => old.click());
+  expect(surface.host.querySelector(continueSelector)).toBeNull();
+  expect(surface.attempts).toHaveLength(0);
+});
+
+test("a failed key with no healthy alternative cannot offer a misleading switch", async () => {
+  const surface = await openSurface(rejected, "pending", undefined, false, [
+    rejected, gatewayModel("Same key", "1", "3"), { ...alternative, disabled: true },
+  ]);
+  await surface.seedFailedTurn(undefined, rejection);
+  expect(surface.host.textContent).toContain("Change model");
+  expect(surface.host.querySelector(continueSelector)).toBeNull();
+  expect(surface.attempts).toHaveLength(0);
+});
 
 test("a rejected provider keeps the draft until the user explicitly sends anyway", async () => {
   const surface = await openSurface();
@@ -551,6 +655,10 @@ test("an uncertain submission during sandbox transition cannot restore a second 
     cause: new Error(JSON.stringify({ code: "engine_v2_preview_not_running" })) }));
   expect(surface.state()).toEqual({ composer: "", failed: [] });
   expect(surface.host.querySelector(retrySelector)).toBeNull();
+  const check = [...surface.host.querySelectorAll("button")].find(button => button.textContent === "Check status");
+  if (!check) throw new Error("Expected a read-only status check");
+  expect(surface.host.querySelector(continueSelector)).toBeNull();
+  await act(async () => { check.click(); check.click(); });
   expect(surface.attempts).toHaveLength(1);
 });
 

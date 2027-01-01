@@ -170,11 +170,8 @@ test("catalog lists the valid model and drops the entry with an empty name", opt
   assert.deepEqual(await modelIds(await boot()), [model.id])
 })
 
-test("catalog with an unknown default uses its first model", options, async t => {
-  const { boot } = await fixture(t, () => [200, { modelId: "gwm_fixture_missing", models: [secondModel, model] }])
-  const request = await boot()
-  assert.equal(ok(await request("/api/model/default")).data.id, secondModel.id)
-  assert.deepEqual(await modelIds(request), [model.id, secondModel.id])
+test("catalog with an unknown default waits for a verified choice", options, async t => {
+  await assertDegraded(t, [200, { modelId: "gwm_fixture_missing", models: [secondModel, model] }], 503, "cloud_catalog_unavailable")
 })
 
 test("member projects and instructions survive a restart without a model or Computer", options, async t => {
@@ -222,6 +219,34 @@ test("healthy catalog lists both models and uses its configured default for crea
   assert.deepEqual(await modelIds(request), [model.id, secondModel.id])
   assert.equal(ok(await request("/api/model/default")).data.id, secondModel.id)
   assert.equal(ok(await request("/api/session", session)).data.model.id, secondModel.id)
+})
+
+test("a warm Cloud chat shows the current default and provider warnings while keeping existing chats on their model", options, async t => {
+  const primary = { ...model, provider: "openai", providerName: "First provider", gatewayProviderId: `ipr_${"0".repeat(26)}` }
+  const alternate = { ...secondModel, provider: "openai", providerName: "Second provider", gatewayProviderId: `ipr_${"1".repeat(26)}` }
+  let catalog = { modelId: primary.id, start: { source: "personal" }, models: [primary, alternate] }
+  const { boot } = await fixture(t, () => [200, catalog])
+  const request = await boot()
+  const current = async () => ok(await request("/api/model")).data.find(item => item.openworkStart)
+  assert.equal((await current()).id, primary.id)
+  assert.equal(ok(await request("/api/session", session)).data.model.id, primary.id)
+  catalog = { modelId: alternate.id, start: { source: "organization", locked: true },
+    models: [primary, { ...alternate, problem: "key_rejected", credentialOwner: "org" }] }
+  const next = await current()
+  assert.equal(next.providerID, "openwork")
+  assert.equal(next.id, alternate.id)
+  assert.deepEqual(next.openworkStart, catalog.start)
+  assert.deepEqual(next.openworkDisplay, { provider: "openai", providerName: alternate.providerName,
+    gatewayProviderId: alternate.gatewayProviderId, problem: "key_rejected", credentialOwner: "org" })
+  assert.equal(ok(await request("/api/model/default")).data.id, alternate.id)
+  assert.equal(ok(await request(`/api/session/${session.id}`)).data.model.id, primary.id)
+  catalog = { ...catalog, start: { ...catalog.start, unavailable: true }, models: [primary, alternate] }
+  assert.equal((await current()).openworkDisplay.problem, undefined)
+  const draft = { ...session, id: "ses_anotherFixture" }
+  const blocked = await request("/api/session", draft)
+  assert.equal(blocked.status, 400)
+  assert.equal(blocked.body.error, "model_not_available")
+  assert.equal(ok(await request("/api/session", { ...draft, model: { providerID: "openwork", id: primary.id } })).data.model.id, primary.id)
 })
 
 test("side chats survive a restart and promotion without copying parent context or accepting arbitrary metadata", options, async t => {

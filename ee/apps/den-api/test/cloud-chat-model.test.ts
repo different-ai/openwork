@@ -426,3 +426,25 @@ test("managed inference preserves access refusals and throttling without exposin
   }
   assert.equal(warn.mock.callCount(), 0)
 })
+
+test("Cloud forwards only recognized Gateway health signals and never the provider response", async () => {
+  for (const [status, code] of [
+    [401, "openwork_gateway_key_rejected"], [429, "openwork_gateway_out_of_credit"],
+    [403, "openwork_gateway_sign_in_required"], [404, "openwork_gateway_model_denied"],
+  ] as const) {
+    const proxy = createCloudChatModelProxy({
+      modelId: () => id,
+      access: async () => ({ protocol: "openai", apiKey: "fixture-member-key", baseUrl }),
+      fetchGateway: async () => new Response("fixture-sensitive-body", { status,
+        headers: { "x-openwork-error-code": code, "x-provider": "fixture-sensitive-header" } }),
+    })
+    const response = await proxy(actor, request())
+    assert.equal(response.status, status)
+    assert.equal(response.headers.get("x-should-retry"), "false")
+    assert.equal(response.headers.get("x-provider"), null)
+    const payload = await response.json()
+    assert.equal(payload.error.code, code)
+    assert.equal(payload.error.source, "openwork_gateway")
+    assert.doesNotMatch(JSON.stringify(payload), /fixture-sensitive/)
+  }
+})

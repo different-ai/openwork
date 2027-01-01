@@ -19,6 +19,10 @@ export type Parts = {
   "settings.providers.loading": { scope: "device" | "organization" }
   /** @preserve */
   "settings.providers.gateway.status": { ready: boolean }
+  /** @preserve */
+  "settings.providers.gateway.issue": { problem: string; member: boolean }
+  /** @preserve */
+  "settings.providers.gateway.repair": { label: string; busy: boolean }
   "settings.providers.gateway.modelCount": { count: number }
   /** @preserve */
   "settings.providers.gateway.signIn": { busy: boolean; disabled: boolean }

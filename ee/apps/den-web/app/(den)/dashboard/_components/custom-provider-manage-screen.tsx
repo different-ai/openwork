@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { RefreshCw } from "lucide-react";
+import { PublicPart } from "@openwork/ui/modules";
+import { GatewayKeyReplacement } from "./gateway-key-replacement";
 import { createAuditOperationContext } from "@openwork/types/den/audit";
 import { gatewayCustomDiscoverySourceSchema, type GatewayCustomDiscoverySource, normalizeGatewayCustomBaseUrl, type GatewayCustomDiscoveryStatus, type GatewayCustomTestResponse, type GatewayCustomUpdateRequest } from "@openwork/types/den/gateway-custom-providers";
 import { CustomProviderDiscoveryFields } from "./custom-provider-discovery-fields";
@@ -15,7 +17,7 @@ import { DenNotice } from "../../_components/ui/notice";
 import { DenSecretInput } from "../../_components/ui/secret-input";
 import { DenSelect } from "../../_components/ui/select";
 import { DenStickyActionBar } from "../../_components/ui/sticky-action-bar";
-import { getAiGatewayProvidersRoute } from "../../_lib/den-org";
+import { getAiGatewayProvidersRoute, orgFeatureEnabled } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { discoverCustomProviderModels, syncCustomProviderAccess, testCustomProvider, testRequestFailure, updateCustomProvider } from "./custom-provider-data";
 import { CustomProviderModelList, useModelTemplates, type ModelListHighlight, type ModelTemplate } from "./custom-provider-model-list";
@@ -56,6 +58,7 @@ export function CustomProviderManageScreen({ provider, reload, embedded = false 
   const [baseUrl, setBaseUrl] = useState(custom?.baseUrl ?? "");
   const [apiKey, setApiKey] = useState("");
   const [replacingKey, setReplacingKey] = useState(false);
+  const [editingSavedKey, setEditingSavedKey] = useState(false);
   const [drafts, setDrafts] = useState<ModelDraft[]>(() => savedDrafts(provider));
   const nextKey = useRef(1);
   const draftsRef = useRef(drafts);
@@ -92,6 +95,8 @@ export function CustomProviderManageScreen({ provider, reload, embedded = false 
   const modelsChanged = custom !== null && (!check.ok || JSON.stringify(check.models) !== JSON.stringify(custom.models));
   const accessChanged = JSON.stringify(access) !== JSON.stringify(initialAccess);
   const normalizedBaseUrl = normalizeGatewayCustomBaseUrl(baseUrl);
+  const savedSet = custom?.hasKey && normalizedBaseUrl === custom.baseUrl && orgFeatureEnabled(orgContext, "modelCredentialHealth")
+    ? provider.credentialSets.find(set => set.credentialMode === "org" && set.configured && set.status === "active") : null;
   const dirty = sourceChanged || name.trim() !== provider.name || (normalizedBaseUrl ?? baseUrl) !== (custom?.baseUrl ?? "") || Boolean(apiKey.trim()) || modelsChanged || accessChanged;
   const selected = drafts.filter((draft) => draft.selected);
   const endpoint = chatCompletionsUrl(baseUrl);
@@ -258,20 +263,25 @@ export function CustomProviderManageScreen({ provider, reload, embedded = false 
                 onChange={(event) => { setName(event.target.value); if (fieldInvalid("name")) setFieldError(null); }} />
             </label>
             {fieldInvalid("name") ? <p className="mt-1.5 text-[12px] text-red-700" role="alert">{fieldError?.message}</p> : null}
-            <label className={LABEL}>API URL
-              <DenInput className={`mt-1.5 font-mono text-[12px] ${fieldInvalid("baseUrl") ? INVALID : ""}`} value={baseUrl} disabled={!editable || busy} inputMode="url" autoComplete="off" aria-invalid={fieldInvalid("baseUrl")} data-testid="custom-provider-base-url"
-                onChange={(event) => { setBaseUrl(event.target.value); if (fieldInvalid("baseUrl")) setFieldError(null); }} />
-            </label>
+            <PublicPart path="dashboard.gateway.custom.url" value={{ disabled: !editable || busy || editingSavedKey }}>
+              <label className={LABEL}>API URL
+                <DenInput className={`mt-1.5 font-mono text-[12px] ${fieldInvalid("baseUrl") ? INVALID : ""}`} value={baseUrl} disabled={!editable || busy || editingSavedKey} inputMode="url" autoComplete="off" aria-invalid={fieldInvalid("baseUrl")} data-testid="custom-provider-base-url"
+                  onChange={(event) => { setBaseUrl(event.target.value); setApiKey(""); if (fieldInvalid("baseUrl")) setFieldError(null); }} />
+              </label>
+            </PublicPart>
             {fieldInvalid("baseUrl") ? <p className="mt-1.5 text-[12px] text-red-700" role="alert" data-testid="custom-provider-base-url-error">{fieldError?.message}</p> : null}
             <p className="mt-1.5 text-[12px] text-gray-500" data-testid="custom-provider-endpoint">
               {endpoint ? <>Requests go to <span className="break-all font-mono text-gray-700">{endpoint}</span>. </> : null}Public HTTPS addresses only; private networks such as localhost or 10.x need your OpenWork operator&apos;s approval.
             </p>
             <CustomProviderDiscoveryFields value={discoverySource} onChange={(source) => { setDiscoverySource(source); setDiscoveryStatus(null); setRefetchNotice(null); }} disabled={!editable || busy} />
-            <label className={LABEL}>API key
+            {savedSet ? <PublicPart path="dashboard.gateway.editor.credentials.shared" value={{ named: false }}>
+              <GatewayKeyReplacement key={savedSet.id} providerId={provider.id} set={savedSet} named={false} disabled={!editable || busy}
+                reload={reload} onEditingChange={setEditingSavedKey} />
+            </PublicPart> : <label className={LABEL}>API key
               <DenSecretInput className={`mt-1.5 font-mono text-[12px] ${fieldInvalid("apiKey") ? INVALID : ""}`} value={apiKey} disabled={!editable || busy} autoComplete="new-password" placeholder="Paste the new key"
                 saved={custom.hasKey} replacing={replacingKey} onReplacingChange={setReplacingKey} replaceTestId="custom-provider-replace-key" aria-invalid={fieldInvalid("apiKey")} data-testid="custom-provider-api-key"
                 onChange={(value) => { setApiKey(value); if (fieldInvalid("apiKey")) setFieldError(null); }} />
-            </label>
+            </label>}
             {fieldInvalid("apiKey") ? <p className="mt-1.5 text-[12px] text-red-700" role="alert" data-testid="custom-provider-api-key-error">{fieldError?.message}</p> : null}
           </section>
 
@@ -334,7 +344,9 @@ export function CustomProviderManageScreen({ provider, reload, embedded = false 
           </AlertDialog.Portal>
         </AlertDialog.Root>
         {editable ? (
-          <DenButton data-testid="custom-provider-save" loading={saving} disabled={!dirty || (busy && !saving) || (needsTest && !passed)} onClick={() => void save()}>Save changes</DenButton>
+          <PublicPart path="dashboard.gateway.custom.save" value={{ saving, disabled: editingSavedKey || !dirty || busy || (needsTest && !passed) }}>
+            <DenButton data-testid="custom-provider-save" loading={saving} disabled={editingSavedKey || !dirty || (busy && !saving) || (needsTest && !passed)} onClick={() => void save()}>Save changes</DenButton>
+          </PublicPart>
         ) : null}
       </DenStickyActionBar>
     </div>

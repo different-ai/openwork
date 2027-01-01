@@ -2,6 +2,7 @@ import { buildManagedProviderConfig, readProviderEnvNames, selectPrimaryCredenti
 import { applyEdits, modify } from "jsonc-parser";
 import type { ProviderConfig } from "@opencode-ai/sdk/v2/client";
 import type { GatewayUsableModel } from "@openwork/types/den/gateway";
+import { gatewayConnectProviderKey, type GatewayConnectProvider, type GatewayConnectTarget } from "@/react-app/kernel/gateway-connection";
 export { isCloudManagedProviderKey } from "@/react-app/kernel/model-routing";
 import type { ModelOption, ModelRef } from "@/app/types";
 import { catalogModelVariants, CLOUD_MODEL_CONFIG_VERSION } from "@openwork/types/cloud-model-fast";
@@ -71,20 +72,7 @@ export const getCloudManagedProviderId = (
 export const OPENWORK_GATEWAY_PROVIDER_SOURCE = "openwork_gateway";
 export const OPENWORK_GATEWAY_BADGE_LABEL = "via OpenWork Gateway";
 
-export type GatewayConnectProvider = {
-  cloudProviderId: string;
-  credentialSetId?: string;
-  models?: GatewayUsableModel[];
-  providerId: string;
-  sourceProviderId?: string;
-  name: string;
-  authUrl: string | null;
-};
-
-export type GatewayConnectTarget = Pick<GatewayConnectProvider, "cloudProviderId" | "credentialSetId">;
-
-export const gatewayConnectProviderKey = (provider: GatewayConnectTarget) =>
-  provider.credentialSetId ? `${provider.cloudProviderId}:${provider.credentialSetId}` : provider.cloudProviderId;
+export { gatewayConnectProviderKey, type GatewayConnectProvider, type GatewayConnectTarget };
 
 export function isGatewaySetConnected(provider: GatewayConnectTarget, imported: Record<string, CloudImportedProvider>) {
   const ready = imported[provider.cloudProviderId];
@@ -169,9 +157,9 @@ export function isLiveGatewaySetConnected(provider: GatewayConnectTarget, provid
   if (provider.credentialSetId) {
     const suffix = provider.credentialSetId.slice(4);
     return !live.authorizationRequests.some((request) => request.credentialSetId === provider.credentialSetId)
-      && live.models.some((model) => model.id.split("_")[2] === suffix);
+      && live.models.some((model) => model.id.split("_")[2] === suffix && !model.problem);
   }
-  return live.models.length > 0;
+  return live.models.some(model => !model.problem);
 }
 
 export function resolvePendingGatewaySignIns(input: {

@@ -9,16 +9,18 @@ import {
   type DefaultModelSettings,
 } from "@openwork/types/den/default-model";
 import { useId, useState, type ReactNode } from "react";
+import { PublicPart } from "@openwork/ui/modules";
 import { DenBrandMark } from "../../_components/ui/brand-mark";
 import { DenButton } from "../../_components/ui/button";
 import { DenCombobox, type DenComboboxOption } from "../../_components/ui/combobox";
 import { DenNotice } from "../../_components/ui/notice";
 import { DenSkeleton } from "../../_components/ui/skeleton";
-import { getAiGatewayRoute } from "../../_lib/den-org";
+import { getAiGatewayRoute, orgFeatureEnabled } from "../../_lib/den-org";
+import { DenSwitch } from "../../_components/ui/switch";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { providerIconSlug } from "./library-models";
 import { useDefaultModelOptions, useDefaultModelSettings, useSaveDefaultModel } from "./default-model-data";
-import { ConflictLine, ReadOnlyNotice, SavedUndoLine, ScopeChip, SettingRow } from "./scoped-setting";
+import { ConflictLine, ReadOnlyNotice, SavedUndoLine, ScopeChip, SettingRow, UseEveryonesButton } from "./scoped-setting";
 import { EVERYONE_SCOPE, teamScopeOf, type TeamScope } from "./team-scope";
 
 const INHERIT_VALUE = "";
@@ -64,10 +66,12 @@ function comboboxOptions(input: {
   saved: DefaultModelChoice | null;
   inherit: { label: string; description?: string; icon?: ReactNode };
 }): DenComboboxOption[] {
+  const names = new Map<string, number>();
+  for (const option of input.options.options) names.set(option.modelName, (names.get(option.modelName) ?? 0) + 1);
   const listed: DenComboboxOption[] = input.options.options.map((option) => ({
     value: valueOf(option),
-    label: option.modelName,
-    description: option.providerName,
+    label: names.get(option.modelName) === 1 ? option.modelName : `${option.modelName} (${option.providerName})`,
+    description: names.get(option.modelName) === 1 ? option.providerName : undefined,
     meta: option.source === "openwork" ? undefined : DEFAULT_MODEL_SOURCE_LABELS[option.source],
     keywords: [option.providerName, option.modelId, DEFAULT_MODEL_SOURCE_LABELS[option.source]],
     icon: <ModelMark option={option} />,
@@ -91,21 +95,25 @@ type PickerProps = {
 };
 
 function DefaultModelPicker({ scope, label, canManage, settings, saved, inherit, conflictCount = 0, settingsError, onRetrySettings }: PickerProps) {
-  const { orgId: scopedOrgId, orgSlug } = useOrgDashboard();
+  const { orgId: scopedOrgId, orgSlug, orgContext } = useOrgDashboard();
+  const defaults = orgFeatureEnabled(orgContext, "chatModelDefaults");
+  const locked = defaults && settings?.locked === true;
+  const paused = locked && scope.kind === "team";
+  if (defaults) label = "Default model";
   const orgId = scopedOrgId ?? "";
   const labelId = useId();
   const options = useDefaultModelOptions(orgId, true);
   const save = useSaveDefaultModel(orgId);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [savedChange, setSavedChange] = useState<{ previous: DefaultModelChoice | null; next: DefaultModelChoice | null } | null>(null);
+  const [savedChange, setSavedChange] = useState<{ previous: DefaultModelChoice | null; next: DefaultModelChoice | null; previousLock: boolean; nextLock: boolean } | null>(null);
   const teamId = scope.kind === "team" ? scope.teamId : null;
 
-  async function store(next: DefaultModelChoice | null, previous: DefaultModelChoice | null) {
+  async function store(next: DefaultModelChoice | null, previous: DefaultModelChoice | null, nextLock = locked && !!next) {
     setSaveError(null);
     setSavedChange(null);
     try {
-      await save.mutateAsync({ teamId, model: next });
-      setSavedChange({ previous, next });
+      await save.mutateAsync({ teamId, model: next, ...(defaults && !teamId && nextLock !== locked ? { locked: nextLock } : {}) });
+      setSavedChange({ previous, next, previousLock: locked, nextLock });
     } catch (error) {
       setSaveError(errorMessage(error, "Couldn't save the default model. Try again."));
     }
@@ -135,12 +143,14 @@ function DefaultModelPicker({ scope, label, canManage, settings, saved, inherit,
   } else {
     control = (
       <div className="w-80 min-w-0 max-w-full" data-testid="default-model-picker">
+        <PublicPart path="dashboard.members.teams.models.default" value={{ team: Boolean(teamId), disabled: !canManage || paused || save.isPending || options.isError }}>
         <DenCombobox
           className="h-8! text-[13px]!"
           ariaLabel={label}
-          value={valueOf(saved)}
-          options={comboboxOptions({ options: options.data ?? { options: [], unavailableSources: [] }, saved, inherit })}
-          disabled={!canManage || save.isPending || options.isError}
+          value={valueOf(saved ?? (teamId ? settings.everyone : null))}
+          options={comboboxOptions({ options: options.data ?? { options: [], unavailableSources: [] }, saved: saved ?? (teamId ? settings.everyone : null), inherit })
+            .filter(option => !teamId || !!option.value)}
+          disabled={!canManage || paused || save.isPending || options.isError}
           placeholder={inherit.label}
           searchPlaceholder="Search models"
           emptyLabel="No models match"
@@ -150,6 +160,7 @@ function DefaultModelPicker({ scope, label, canManage, settings, saved, inherit,
             void store(next, saved);
           }}
         />
+        </PublicPart>
       </div>
     );
   }
@@ -184,26 +195,43 @@ function DefaultModelPicker({ scope, label, canManage, settings, saved, inherit,
           tone="warning"
           message={scope.kind === "team"
             ? "This team's model is no longer available. Its members start on Everyone's model until you choose another."
-            : "The default model is no longer available. Desktops keep their own default until you choose another."}
+            : locked ? "The locked model is no longer available. Members need to change model before sending." : "The default model is no longer available. Choose another model."}
         />
       ) : null}
 
       <div className="divide-y divide-[var(--den-list-line)] border-b border-[var(--den-list-line)]" data-section={scope.kind === "team" ? "team-default-model" : "org-default-model"}>
         <SettingRow flush label={label} labelId={labelId}>
           {settings ? <ScopeChip scope={scope} changed={saved !== null} /> : null}
+          {teamId && saved && canManage ? <PublicPart path="dashboard.members.teams.models.inherit" value={{ disabled: paused || save.isPending }}>
+            <UseEveryonesButton settingLabel={label} disabled={paused || save.isPending} onClick={() => void store(null, saved)} />
+          </PublicPart> : null}
           {control}
         </SettingRow>
-        <ConflictLine flush count={conflictCount} setting="model" />
+        {defaults && !teamId && settings ? (
+          <SettingRow flush label="Lock the starting model" labelId={`${labelId}-lock`}
+            stateLine={!saved ? "Choose a default model to lock it for Everyone."
+              : locked ? "Everyone starts new chats with this model. Other defaults stay saved. Members can still switch in a chat."
+              : "Lock this model to start every new chat with it. Members can still switch in a chat."}>
+            <PublicPart path="dashboard.members.teams.models.lock" value={{ checked: locked, disabled: !saved || !canManage || save.isPending || (savedMissing && !locked) }}>
+              <DenSwitch aria-label="Lock the starting model" checked={locked} disabled={!saved || !canManage || save.isPending || (savedMissing && !locked)}
+                onChange={value => void store(saved, saved, value)} />
+            </PublicPart>
+          </SettingRow>
+        ) : null}
+        {paused ? <p className="py-2 text-[13px] text-gray-500">Everyone’s starting model is locked. This team’s setting stays saved.</p>
+          : <ConflictLine flush count={conflictCount} setting="model" />}
       </div>
 
       {saveError ? <p role="alert" className="px-1 text-[13px] text-red-700">{saveError}</p> : null}
       {savedChange ? (
         <SavedUndoLine
-          message={savedChange.next
-            ? `Saved. New desktop chats start on ${savedName(savedChange.next)}.`
+          message={savedChange.nextLock !== savedChange.previousLock && savedChange.next
+            ? savedChange.nextLock ? "Saved. Everyone’s starting model is locked." : "Saved. Members can use their own defaults."
+            : savedChange.next
+            ? `Saved. ${savedName(savedChange.next)} is the default for new ${defaults ? "" : "desktop "}chats.`
             : scope.kind === "team" ? "Saved. This team uses Everyone's model." : "Saved. No default model for Everyone."}
           pending={save.isPending}
-          onUndo={() => void store(savedChange.previous, savedChange.next)}
+          onUndo={() => void store(savedChange.previous, savedChange.next, savedChange.previousLock)}
         />
       ) : null}
       {!canManage && settings ? <ReadOnlyNotice permission="inference.manage" /> : null}
@@ -214,7 +242,8 @@ function DefaultModelPicker({ scope, label, canManage, settings, saved, inherit,
 const SCOPED_ROW_LABEL = "New desktop chats start on";
 
 export function OrgDefaultModelSection({ canManage, embedded = false, focused = false }: { canManage: boolean; embedded?: boolean; focused?: boolean }) {
-  const orgId = useOrgDashboard().orgId ?? "";
+  const { orgId: id, orgContext } = useOrgDashboard();
+  const orgId = id ?? "";
   const settings = useDefaultModelSettings(orgId, true);
   return (
     <section className={embedded ? "grid gap-3" : "mt-6 grid gap-3"} aria-label="Default model" data-testid="org-default-model-section">
@@ -224,7 +253,7 @@ export function OrgDefaultModelSection({ canManage, embedded = false, focused = 
         canManage={canManage && (settings.data?.canEdit ?? true)}
         settings={settings.data}
         saved={settings.data?.everyone ?? null}
-        inherit={{ label: "No default", description: "Desktops keep their own default" }}
+        inherit={{ label: "No default", description: orgFeatureEnabled(orgContext, "chatModelDefaults") ? "Members keep their other defaults" : "Desktops keep their own default" }}
         settingsError={settings.error}
         onRetrySettings={() => void settings.refetch()}
       />

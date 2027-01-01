@@ -86,7 +86,7 @@ export function createCloudRunStarter() {
       const title = chatTitle(prompt)
       try {
         if (!intent.created) {
-          const chat = await client.createCloudChat(organizationId, { sessionId, title })
+          const chat = await client.createCloudChat(organizationId, { sessionId, title, ...(model ? { modelId: model.modelId } : {}) })
           if (chat.sessionId !== sessionId) throw new Error("Couldn’t confirm the Cloud chat. Try again.")
           intent.created = true
         }

@@ -444,6 +444,12 @@ export type ModelOption = {
   source?: "cloud" | "gateway" | "local";
   organizationPinOrder?: number;
   gatewayAuthorization?: GatewayModelAuthorization;
+  providerInstanceId?: string;
+  providerType?: string;
+  startsNewChats?: boolean;
+  start?: import("@openwork/types/den/remote-sessions").ChatModelStart;
+  problem?: string;
+  credentialOwner?: "org" | "member";
 };
 
 export type SelectedSessionSnapshot = {

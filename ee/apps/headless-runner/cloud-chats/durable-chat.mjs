@@ -26,7 +26,11 @@ export function isChatOwner(owner) {
 }
 
 function catalogSnapshot(catalog) {
-  return { modelId: catalog.modelId, models: catalog.models.map(({ persistent, ...model }) => ({ ...model, name: model.name ?? model.id })) }
+  return { modelId: catalog.modelId, start: catalog.start, models: catalog.models.map(({ persistent, behaviors, ...model }) => ({ ...model, name: model.name ?? model.id })) }
+}
+
+function hostModels(catalog) {
+  return JSON.stringify(catalog?.models.map(({ providerName, problem, credentialOwner, ...model }) => model))
 }
 
 async function saveCatalog(storage, owner, catalog) {
@@ -130,7 +134,7 @@ export class DurableChat {
         }
       }
       const cell = { owner: resolved, bindings, conversations, runs, live, catalog, agentTools, manifest,
-        catalogError: catalog === null ? catalogError : undefined }
+        catalogError }
       return Object.assign(cell, await this.#startHost(cell, catalog))
     }).then(cell => {
       if (!cell) this.#ready = undefined
@@ -192,10 +196,10 @@ export class DurableChat {
     }
   }
 
-  async #refreshCatalog(cell) {
-    if (cell.catalog !== null) return
+  async #refreshCatalog(cell, requested) {
+    if (cell.catalog === undefined || (!requested && !cell.catalogError)) return
     if (this.#catalogRetry) return this.#catalogRetry
-    if (Date.now() < this.#retryCatalogAt) return
+    if (Date.now() < this.#retryCatalogAt && (!requested || !cell.catalog?.start || cell.catalogError)) return
     this.#retryCatalogAt = Date.now() + catalogRetryMs
     this.#catalogRetry = (async () => {
       let catalog
@@ -205,16 +209,26 @@ export class DurableChat {
         cell.catalogError = cause
         return
       }
+      if (hostModels(catalog) === hostModels(cell.catalog)) {
+        const changed = JSON.stringify(cell.catalog) !== JSON.stringify(catalog)
+        Object.assign(cell, { catalog, catalogError: undefined })
+        if (changed) await saveCatalog(this.ctx.storage, cell.owner, catalog)
+        return
+      }
+      if (cell.catalog && (this.#users || !await this.#manifestIdle(cell).catch(() => false))) {
+        this.#retryCatalogAt = 0
+        return
+      }
       await this.ctx.blockConcurrencyWhile(async () => {
-        // Workerd's inline provider configuration is fixed at boot. Replace the
-        // providerless runtime, not its storage or the cell's conversation state.
+        // Inline provider configuration is fixed at boot. Only replace an idle host.
         await cell.host.close()
+        this.#modelsReady = undefined
         try {
           const engine = await this.#startHost(cell, catalog)
           Object.assign(cell, engine, { catalog, catalogError: undefined })
         } catch {
           cell.catalogError = catalogUnavailable()
-          Object.assign(cell, await this.#startHost(cell, null))
+          Object.assign(cell, await this.#startHost(cell, cell.catalog))
           return
         }
         await saveCatalog(this.ctx.storage, cell.owner, catalog)
@@ -262,19 +276,19 @@ export class DurableChat {
     await this.#manifestRefresh
   }
 
-  async use(owner, run) {
+  async use(owner, run, refreshModels = false) {
     if (!isChatOwner(owner)) return run(null)
     // A fetch can overlap an alarm that found this cell had never been used.
     const cell = await this.#initialize(owner) ?? await this.#initialize(owner)
     if (cell?.owner !== owner) return run(null)
     while (this.#manifestRefresh) await this.#manifestRefresh
-    await this.#refreshCatalog(cell)
+    await this.#refreshCatalog(cell, refreshModels)
     await this.#refreshManifest(cell)
     return this.hold(() => run(cell))
   }
 
   async hold(run) {
-    while (this.#manifestRefresh) await this.#manifestRefresh
+    while (this.#manifestRefresh || this.#catalogRetry) await (this.#manifestRefresh ?? this.#catalogRetry)
     this.#users++
     try { return await run() } finally { this.#users-- }
   }

@@ -343,6 +343,8 @@ test("cold managed chat returns partial replies and keeps private context off pu
   const sentCount = modelRequests.length
   const contextCount = contextHeaders.length
   assert.equal((await publicJSON(await request(`${sessionPath}/prompt`, turn))).alreadyPresent, true)
+  await unavailable(await request("/api/session", { ...create, id: "ses_catalogOffline" }))
+  await unavailable(await request(`${sessionPath}/prompt`, { id: "msg_changed", text: "Change model", modelId: "gwm_other" }))
   assert.equal(modelRequests.length, sentCount)
   assert.equal(contextHeaders.length, contextCount)
   await publicJSON(await request(`${sessionPath}/prompt`, { id: "msg_snapshot", text: "A turn using the saved manifest" }))

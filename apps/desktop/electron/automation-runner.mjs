@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { GATEWAY_MODEL_ERRORS, gatewayModelFailure } from "@openwork/types/den/gateway"
 import {
   connectionBlockerFromToolCalls,
   connectionBlockerMessage,
@@ -59,6 +60,8 @@ function serializedError(value) {
 }
 
 export function classifyAutomationExecutionError(error) {
+  const gateway = gatewayModelFailure(error)
+  if (gateway) return { code: "model_access_lost", message: GATEWAY_MODEL_ERRORS[gateway] }
   const raw = serializedError(error)
   if (error?.code === "model_access_lost") {
     return { code: "model_access_lost", message: raw }
@@ -112,6 +115,7 @@ function automationError(code, message) {
  * `classifyAutomationExecutionError`; this only adds the credential case.
  */
 export function classifyRemoteSessionError(error) {
+  if (gatewayModelFailure(error)) return classifyAutomationExecutionError(error)
   const raw = serializedError(error)
   if (isProviderAuthError(error, raw)) {
     return { code: "provider_auth_failed", message: "The model provider rejected its credentials." }
