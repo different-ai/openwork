@@ -262,7 +262,7 @@ import {
 } from "@/react-app/domains/connections/provider-auth/cloud-provider-config";
 import { assignedModelOptions, mergeModelOptions } from "@/react-app/domains/connections/provider-auth/assigned-model-options";
 import { resolveNewChatModel, runtimeModelOptions } from "@/react-app/domains/models/catalog";
-import { CloudEngineCatalogContext, cloudEngineCatalogStatus } from "@/react-app/kernel/cloud-catalog-state";
+import { CloudEngineCatalogContext, cloudEngineCatalogStatus, isCloudCatalogOutage } from "@/react-app/kernel/cloud-catalog-state";
 import { pickerFallbackModels } from "@/react-app/domains/connections/provider-auth/live-provider-sync";
 import { withImportedModelMetadata, isAutoModel, isRetiredStarterModel, shouldSelectInitialAuto, starterModel, openWorkModelsLunaReplacement, EXPLICIT_MODEL_CHOICE_KEY } from "@/react-app/domains/models/model-catalog";
 import {
@@ -869,6 +869,7 @@ export function SessionRoute() {
     return {
       cloudCatalogState: catalog.state,
       cloudCatalogMessage: catalog.message,
+      cloudCatalogOutage: isCloudCatalogOutage(providerListQuery.error),
       onRetryCloudCatalog: catalog.retryable && opencodeClient ? retryEngineCatalog : undefined,
     };
   }, [opencodeBaseUrl, opencodeClient, providerListQuery.data, providerListQuery.error, providerListQuery.isPlaceholderData, retryEngineCatalog]);

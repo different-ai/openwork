@@ -334,7 +334,8 @@ function MentionSuggestionDisplay({ items, active, children }: {
 export const ReactSessionComposer = memo(function ReactSessionComposer(props: ComposerProps) {
   const engineCatalog = useContext(CloudEngineCatalogContext);
   const catalog = props.registeredSession ? null : props.cloudCatalogState ? props : engineCatalog;
-  const catalogUnavailable = catalog?.cloudCatalogState === "empty" || catalog?.cloudCatalogState === "error";
+  const catalogUnavailable = catalog?.cloudCatalogState === "empty"
+    || (catalog?.cloudCatalogState === "error" && !(catalog.cloudCatalogOutage && props.sessionId));
   const latestProps = useRef(props);
   latestProps.current = props;
   const fileInputRef = useRef<HTMLInputElement | null>(null);

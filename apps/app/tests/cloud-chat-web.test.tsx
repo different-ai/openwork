@@ -231,6 +231,47 @@ test("starting on a registered computer explains its limits and opens a task ins
   }
 })
 
+test.each([true, false])("a new chat stays blocked and only a temporary outage allows a follow-up on the saved model (retryable: %s)", async retryable => {
+  const view = fixture()
+  const followUp = JSON.stringify(["cloud-thread", scope, `cloud:${sessionId}`])
+  const fresh = JSON.stringify(["new-cloud-chat", scope])
+  const draft = "Keep working on the plan"
+  useComposerStateStore.getState().setDraft(followUp, draft)
+  useComposerStateStore.getState().setDraft(fresh, draft)
+  view.status.mockResolvedValue({ retryAfterMs: null, threads: [{
+    ref: sessionId, changed: true, version: "v1", state: "idle", target: "cloud",
+    sessionId, title, workspaceId: null, waitingFor: null, computerId: null, computerLabel: null,
+    pending: null, observedAt: 1, messageCount: null, preview: null, error: null,
+  }] })
+  view.cloudComposer.mockRejectedValue(Object.assign(new den.DenApiError(503, "cloud_catalog_unavailable", "Catalog offline"), { retryable }))
+  view.action.mockImplementation(async (_org, action, input) => action === "send"
+    ? { state: "accepted", sessionId, messageId: input.messageId }
+    : { target: "cloud", sessionId, title, messages: [] })
+  const sendLabel = t("composer.run_task")
+  const send = () => view.main()?.querySelector<HTMLButtonElement>(`button[aria-label="${sendLabel}"]`)
+  const pickerOffline = () => Boolean(view.main()?.querySelector('button[aria-label="Models unavailable"]'))
+  try {
+    await view.mount("/cloud-chats")
+    await settle(pickerOffline)
+    expect(send()?.disabled).toBe(true)
+    await view.click(title)
+    await settle(() => pickerOffline() && send()?.disabled === !retryable)
+    const sends = () => view.action.mock.calls.filter(([, action]) => action === "send")
+    await view.click(sendLabel)
+    if (!retryable) {
+      expect(sends()).toHaveLength(0)
+      return
+    }
+    await settle(() => sends().length === 1)
+    expect(sends()[0]?.[2]).toMatchObject({ cloudChat: true, sessionId, prompt: draft })
+    expect(sends()[0]?.[2]).not.toHaveProperty("model")
+  } finally {
+    await view.cleanup()
+    useComposerStateStore.getState().clearSession(followUp)
+    useComposerStateStore.getState().clearSession(fresh)
+  }
+})
+
 test("an account switch hides the previous member’s task until the new membership is verified", async () => {
   const view = fixture()
   const directory = Promise.withResolvers<MemberSessionListResponse>()

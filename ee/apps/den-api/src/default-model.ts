@@ -445,7 +445,6 @@ export async function updatePersonalChatModel(actor: PreferenceActor & { organiz
   }
   const { organizationId, memberId, userId } = actor
   return db.transaction(async tx => {
-    // A membership or policy may have changed while the provider was being resolved.
     const [member] = await tx.select({ id: MemberTable.id }).from(MemberTable).where(and(
       eq(MemberTable.organizationId, organizationId), eq(MemberTable.id, memberId),
       eq(MemberTable.userId, normalizeDenTypeId("user", userId)), isNull(MemberTable.removedAt), isNotNull(MemberTable.joinedAt),

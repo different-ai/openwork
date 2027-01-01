@@ -149,6 +149,7 @@ test("loads only the configured owner's Den catalog and fails closed", async t =
   for (const response of [
     ...[400, 401, 403, 404].map(status => new Response(null, { status })),
     Response.json({ error: "cloud_model_not_configured", retryable: false }, { status: 503 }),
+    Response.json({ error: "cloud_catalog_unavailable", retryable: false }, { status: 503 }),
     Response.json({ error: "no_models_available" }, { status: 409 }),
     Response.json({ models: [] }),
     Response.json({ modelId: "__proto__", models: [

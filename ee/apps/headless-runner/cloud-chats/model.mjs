@@ -173,7 +173,7 @@ export async function loadModelCatalog(env, owner, signal) {
   }
   if ([400, 401, 403, 404].includes(status) ||
       (status === 409 && payload?.error === "no_models_available") ||
-      (status === 503 && payload?.error === "cloud_model_not_configured" && payload.retryable === false)) throw noModels()
+      (status === 503 && payload?.retryable === false)) throw noModels()
   if (status !== 200) throw catalogUnavailable()
   return checkedCatalog(payload)
 }

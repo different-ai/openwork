@@ -466,6 +466,26 @@ test.each([false, true])("passes the Cloud engine's model failure to the picker 
   }
 });
 
+test.each([
+  { sessionId: "ses_current", cloudCatalogOutage: true, allowed: true },
+  { sessionId: undefined, cloudCatalogOutage: true, allowed: false },
+  { sessionId: "ses_current", cloudCatalogOutage: false, allowed: false },
+])("a catalog failure permits only an existing chat during a temporary outage: %j", async ({ sessionId, cloudCatalogOutage, allowed }) => {
+  const catalog = { cloudCatalogState: "error", cloudCatalogOutage, onRetryCloudCatalog: noop } satisfies EngineCatalog;
+  const view = await mountComposer("", {
+    sessionId, selectedModel: { providerID: "openwork", modelID: "gwm_current" },
+  }, undefined, catalog);
+  try {
+    await view.typeText(view.editor, "Keep going");
+    await press(view.editor, "Enter");
+    expect(view.sent).toEqual(allowed ? ["Keep going"] : []);
+    expect(capturedModelControls).toMatchObject({ cloudCatalogState: "error", onRetryCloudCatalog: noop });
+  } finally {
+    await act(async () => { view.root.unmount(); });
+    view.host.remove();
+  }
+});
+
 test("a sent reference shows the current title and opens the task; a missing task is marked unavailable", async () => {
   const host = document.createElement("div");
   document.body.append(host);

@@ -408,6 +408,7 @@ test("gateway read failures include the original cause in the catalog error", as
   ] as const) {
     const catalog = createCloudChatCatalog({ configuredModelId: () => configured.id, gatewayModels, gatewayModelConfigs })
     await assert.rejects(catalog(actor), error =>
-      error instanceof Error && "code" in error && error.code === "cloud_catalog_unavailable" && error.cause === cause)
+      error instanceof Error && "code" in error && error.code === "cloud_catalog_unavailable" && error.cause === cause
+        && "status" in error && error.status === 503 && "retryable" in error && error.retryable === true)
   }
 })

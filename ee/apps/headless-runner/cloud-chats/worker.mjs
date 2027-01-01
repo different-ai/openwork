@@ -9,7 +9,7 @@ import { prepareNativeFiles, readNativeAttachment, writeOriginals } from "./atta
 import { callbackHeaders } from "./den-callback.mjs"
 import { DurableChat, isChatOwner } from "./durable-chat.mjs"
 import { delegatedRoute, delegationPermissions, interruptDelegation, permissionPath, rootPermissionResponse } from "./delegation-routes.mjs"
-import { nativeModel } from "./model.mjs"
+import { catalogUnavailable, nativeModel } from "./model.mjs"
 import { persistentVariant, publicVariants, supportedVariant } from "./persistent.mjs"
 import { sideChatRequest } from "./side-chats.mjs"
 import { nativeRouteFor } from "./native-routes.mjs"
@@ -226,7 +226,7 @@ function invalidModel() {
 }
 
 function catalogFailure(cell) {
-  const { status, code, message, retryable } = cell.catalogError
+  const { status, code, message, retryable } = cell.catalogError ?? catalogUnavailable()
   return error(status, code, message, retryable)
 }
 
@@ -462,7 +462,7 @@ export class ChatCell {
     return publicNativeResponse(await cell.host.fetch(nativeRequest(`${path}/model`, "POST", "", { model })), cell.catalog !== undefined ? "session" : undefined)
   }
 
-  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext, modelId, modelVariant, delivery, showReasoning }, attachments, headers) {
+  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext, modelId, requireStoredModel, modelVariant, delivery, showReasoning }, attachments, headers) {
     const { bindings, catalog, conversations, host, runs } = cell
     const path = `/api/session/${sessionId}`
     const session = await nativeData(host, path, "record", true)
@@ -523,7 +523,7 @@ export class ChatCell {
     const storedModel = session.model
     const legacyDefault = catalog && storedModel?.providerID === "openwork" &&
       storedModel.id === this.env.OPENWORK_CHAT_MODEL_ID?.trim() && !catalog.models.some(({ id }) => id === storedModel.id)
-    if (cell.catalogError && (!storedModel?.id || legacyDefault || modelVariant || (modelId && modelId !== storedModel.id))) {
+    if ((requireStoredModel || cell.catalogError) && (!storedModel?.id || legacyDefault || modelVariant || (modelId && modelId !== storedModel.id))) {
       return catalogFailure(cell)
     }
     const model = catalog ? nativeModel(this.env, catalog, modelId ?? (legacyDefault ? undefined : storedModel?.id)) : undefined
@@ -947,10 +947,11 @@ export class ChatCell {
         })
       }
       if (kind === "prompt") {
-        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "files", "imagePreviews", "agent", "documentText", "promptContext", "modelId", "modelVariant", "delivery", "showReasoning"], maxPromptBodyBytes)
+        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "files", "imagePreviews", "agent", "documentText", "promptContext", "modelId", "requireStoredModel", "modelVariant", "delivery", "showReasoning"], maxPromptBodyBytes)
         if (body.showReasoning !== undefined && typeof body.showReasoning !== "boolean") throw invalidBody()
         if (body.delivery !== undefined && (!body.id || !["queue", "steer"].includes(body.delivery))) throw invalidBody()
         if (body.modelId !== undefined && (!body.id || !isModelId(body.modelId))) throw invalidBody()
+        if (body.requireStoredModel !== undefined && (body.requireStoredModel !== true || !body.modelId || body.modelVariant !== undefined)) throw invalidBody()
         if (body.modelVariant !== undefined && (!body.modelId || !persistentVariant(body.modelVariant))) throw invalidModel()
         if (body.promptContext !== undefined && (!body.id || typeof body.promptContext !== "string" || body.promptContext.length > 100_000)) throw invalidBody()
         if (body.documentText !== undefined && (!body.files?.length || typeof body.documentText !== "string" || body.documentText.length > 320_000)) throw invalidBody()

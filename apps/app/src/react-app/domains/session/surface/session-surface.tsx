@@ -20,6 +20,7 @@ import type { DynamicToolUIPart, UIMessage } from "ai";
 import type { ArtifactFileService } from "../artifacts/artifact-file-service";
 import { cloudAttachmentNames, searchCloudFiles } from "../chat/cloud-file-mentions";
 import { isCloudEngineScope } from "@/react-app/kernel/cloud-engine";
+import type { CloudCatalogControls } from "@/react-app/kernel/cloud-catalog-state";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client";
 import { Check, CircleAlert, LoaderCircle, Minimize2 } from "lucide-react";
@@ -291,7 +292,7 @@ type DraftSessionRetry = { kind: "draft"; rejection?: ProviderRejection; draft: 
 type DirectSessionRetry = DraftSessionRetry | { kind: "resume"; rejection?: ProviderRejection; prompt: string };
 type SessionError = SessionErrorCardError & { retry?: DirectSessionRetry };
 
-export type SessionSurfaceProps = {
+export type SessionSurfaceProps = CloudCatalogControls & {
   onFindShortcut?: () => void;
   client: OpenworkServerClient | null;
   environmentClient?: OpenworkServerClient | null;
@@ -3695,6 +3696,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         <ReactSessionComposer
           inlineSuggestions={true}
           cloudModelCatalog={!props.client}
+          cloudCatalogState={props.cloudCatalogState}
+          cloudCatalogMessage={props.cloudCatalogMessage}
+          cloudCatalogOutage={props.cloudCatalogOutage}
+          onRetryCloudCatalog={props.onRetryCloudCatalog}
           cloudConnectorFilter={props.client ? undefined : cloudComposerConnectorAvailable}
           sandboxModeControl={props.client ? <><NativeApprovalControl key={props.sessionId} target={computerTarget} /><SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} /><PrivateValueKeysPill sessionId={props.sessionId} /></> : null}
           runModeControl={props.client ? <WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={runModeBusy} /> : props.cloudRunModeControl ?? null}

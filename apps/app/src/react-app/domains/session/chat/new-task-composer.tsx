@@ -764,6 +764,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     <ReactSessionComposer
       key={inCloud ? JSON.stringify(["cloud", draftKey, remoteHelperScope]) : "device"}
       {...(inCloud ? cloudOptions.settings : localSettings)}
+      sessionId={cloudThread?.sessionId ?? undefined}
       cloudModelCatalog={inCloud}
       cloudConnectorFilter={inCloud ? (cloudSettingsActive ? cloudOptions.settings.cloudConnectorFilter : noCloudConnectors) : undefined}
       modelSelectionPending={inCloud && submissionPreparing ? true : undefined}

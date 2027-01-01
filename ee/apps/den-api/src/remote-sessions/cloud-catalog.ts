@@ -75,8 +75,13 @@ async function loadGatewayModelConfigs(scope: CloudAgentGatewayActor, ids: Model
 }
 
 class CloudChatCatalogError extends Error {
+  readonly status: 409 | 503
+  readonly retryable: boolean
+
   constructor(readonly code: "cloud_model_not_configured" | "no_models_available" | "cloud_catalog_unavailable", options?: ErrorOptions) {
     super(code, options)
+    this.status = code === "no_models_available" ? 409 : 503
+    this.retryable = code === "cloud_catalog_unavailable"
   }
 }
 

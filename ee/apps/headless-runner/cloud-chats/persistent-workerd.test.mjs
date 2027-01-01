@@ -273,7 +273,13 @@ test("workerd drives one Persistent turn through a native tool, enforces grants 
     assert.ok(!last.body.tools.some(tool => tool.name === "openwork_rest" || tool.type === "clock"))
     outage = true
     await host.restart()
-    assert.equal(await granted(), undefined)
-    assert.equal((await variants()).find(entry => entry.id === choice.variant), undefined)
+    const catalog = await request("/api/model", undefined, 503)
+    assert.equal(catalog.error, "cloud_catalog_unavailable")
+    assert.equal(catalog.data, undefined)
+    for (const [id, modelVariant] of [["msg_offlinePersistent", variant], ["msg_offlineBrief", choice.variant]]) {
+      const denied = await request(path + "/prompt", { ...turn, id, modelVariant }, 503)
+      assert.equal(denied.error, "cloud_catalog_unavailable")
+      assert.equal((await request("/runs/" + sessionID)).runs.some(run => run.messageId === id), false)
+    }
     assert.equal(calls.length, 11)
   })

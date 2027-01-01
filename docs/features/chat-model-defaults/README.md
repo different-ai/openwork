@@ -28,6 +28,11 @@ change in the composer and preserves the saved choice. An inaccessible
 locked model requires a manual choice. A locked model with a warning stays
 selected and the member can switch.
 
+If the Cloud model list is temporarily offline, an existing chat can keep
+using its saved model. Starting a chat, changing models or using a
+Persistent mode requires a current model list. Losing access also blocks
+follow-ups on that model.
+
 ## Set a starting model for Everyone
 
 In **Members → Teams → Everyone → Models**, choose the default and turn on
@@ -44,7 +49,8 @@ its own model settings.
 `chatModelDefaults` starts off on Cloud and self-hosted deployments. Apply
 the additive `chat_model_defaults_and_health` migration before starting
 the updated Den API and Gateway. Existing rows start unlocked. Deploy the
-compatible Cloud runner, Den API, Gateway, dashboard and clients before
+Cloud runner first so it can verify requests to keep a saved model during
+an outage. Update the Den API, Gateway, dashboard and clients before
 enabling a pilot organization. Older clients can still apply their local
 defaults, so check client versions before relying on the lock.
 

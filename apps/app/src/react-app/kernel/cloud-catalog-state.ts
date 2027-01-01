@@ -12,6 +12,7 @@ type CloudCatalogStatus = {
 export type CloudCatalogControls = {
   cloudCatalogState?: CloudCatalogState;
   cloudCatalogMessage?: string | null;
+  cloudCatalogOutage?: boolean;
   onRetryCloudCatalog?: () => void;
 };
 
@@ -25,6 +26,11 @@ export function canRetryCloudCatalog(error: unknown) {
   if (typeof error === "object" && error !== null && "retryable" in error && error.retryable === false) return false;
   const code = catalogErrorCode(error);
   return code !== "no_models_available" && code !== "cloud_model_not_configured";
+}
+
+export function isCloudCatalogOutage(error: unknown) {
+  return typeof error === "object" && error !== null && "status" in error && error.status === 503
+    && catalogErrorCode(error) === "cloud_catalog_unavailable" && "retryable" in error && error.retryable === true;
 }
 
 export function cloudCatalogStatus({ hasModels, error }: { hasModels?: boolean; error?: unknown }): CloudCatalogStatus {

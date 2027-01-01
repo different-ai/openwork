@@ -595,6 +595,7 @@ export class DenApiError extends Error {
   code: string;
   details?: unknown;
   retryAfterSeconds?: number;
+  declare retryable?: boolean;
 
   constructor(status: number, code: string, message: string, details?: unknown) {
     super(message);
@@ -2992,6 +2993,7 @@ async function requestJson<T>(
     const code = isRecord(payload) && typeof payload.error === "string" ? payload.error : "request_failed";
     const message = getErrorMessage(payload, `Request failed with ${raw.status}.`);
     const error = new DenApiError(raw.status, code, message, isRecord(payload) ? payload.details : undefined);
+    if (isRecord(payload) && typeof payload.retryable === "boolean") error.retryable = payload.retryable;
     if (raw.retryAfterSeconds !== undefined) error.retryAfterSeconds = raw.retryAfterSeconds;
     throw error;
   }

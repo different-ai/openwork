@@ -347,8 +347,12 @@ test("cold managed chat returns partial replies and keeps private context off pu
   await unavailable(await request(`${sessionPath}/prompt`, { id: "msg_changed", text: "Change model", modelId: "gwm_other" }))
   assert.equal(modelRequests.length, sentCount)
   assert.equal(contextHeaders.length, contextCount)
-  await publicJSON(await request(`${sessionPath}/prompt`, { id: "msg_snapshot", text: "A turn using the saved manifest" }))
+  await publicJSON(await request(`${sessionPath}/prompt`, {
+    id: "msg_snapshot", text: "A turn using the saved manifest", modelId: model.id, requireStoredModel: true,
+  }))
   await transcript(3)
+  await publicJSON(await request(`${sessionPath}/prompt`, { id: "msg_implicit", text: "Keep using this model" }))
+  await transcript(4)
   assert.equal(contextHeaders.at(-1), "1", "A failed manifest read used the previously saved tools")
   assert.ok(modelRequests.at(-1).tools.some(tool => tool.function?.name === publishedTool.name))
   assert.equal(agentCalls.length, 1)

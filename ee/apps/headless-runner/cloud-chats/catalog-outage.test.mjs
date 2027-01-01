@@ -240,6 +240,20 @@ test("healthy catalog lists both models and uses its configured default for crea
   assert.equal(ok(await request("/api/session", session)).data.model.id, secondModel.id)
 })
 
+test("an outage at Den cannot change the selected model even when the worker still has both choices", options, async t => {
+  const { boot } = await fixture(t, () => [200, { modelId: model.id, models: [model, secondModel] }])
+  const request = await boot()
+  assert.equal(ok(await request("/api/session", session)).data.model.id, model.id)
+  const path = `/api/session/${session.id}`
+  const turn = { id: "msg_newModel", text: "Keep working", requireStoredModel: true }
+  const changed = await request(`${path}/prompt`, { ...turn, modelId: secondModel.id })
+  assert.equal(changed.status, 503)
+  assert.equal(changed.body.error, "cloud_catalog_unavailable")
+  assert.equal((await request(`${path}/prompt`, turn)).status, 400)
+  assert.equal(ok(await request(path)).data.model.id, model.id)
+  assert.deepEqual(ok(await request(`/runs/${session.id}`)).runs, [])
+})
+
 test("a warm Cloud chat shows the current default and provider warnings while keeping existing chats on their model", options, async t => {
   const primary = { ...model, provider: "openai", providerName: "First provider", gatewayProviderId: `ipr_${"0".repeat(26)}` }
   const alternate = { ...secondModel, provider: "openai", providerName: "Second provider", gatewayProviderId: `ipr_${"1".repeat(26)}` }
