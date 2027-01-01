@@ -16,7 +16,7 @@ process.stderr.on('error', error => stop.abort(error))
 const print = line => process.stdout.write(`${line}\n`)
 const steps = [
   ['01', 'normal route shows Cloud without a Web VM'], ['02', 'first reply streams in a normal session'],
-  ['03', 'Auto uses Cloud sandbox without approval'], ['04', 'Deny leaves no file and Allow once writes it'],
+  ['03', 'Auto uses the selected Cloud sandbox without approval'], ['04', 'Deny leaves no file and Allow once writes it'],
   ['05', 'HTML opens beside chat with CSS, Code and Reload'], ['06', 'conversation and files survive guest replacement'],
   ['07', 'file and folder go to the model and survive reload'], ['08', 'PowerPoint opens with both slides'],
   ['09', 'rename, find, archive, restore and reopen in a second tab'], ['10', 'stop, edit, resend and branch'],
@@ -78,6 +78,15 @@ async function onJourney(ui, network, cloud, witness, officeTools) {
   const hasText = async (selector, text) => (await ui.query(selector)).some(value => value.includes(text))
   const shown = (selector, text) => wait(`${text} in ${selector}`, () => hasText(selector, text))
   const visible = selector => wait(selector, () => ui.has(selector))
+  const selectSandbox = async () => {
+    await visible(`${computerPicker}[data-computer-selected=""]:not(:disabled)`)
+    await ui.clickCss(computerPicker)
+    const option = '[data-computer-id="managed"]'
+    await visible(option)
+    await ui.clickCss(option)
+    await visible(`${computerPicker}[data-computer-selected="managed"]`)
+    await shown(computerPicker, 'Cloud sandbox')
+  }
   const idle = ui.waitIdle
   const waitPath = () => wait('normal workspace/session URL', async () => {
     const path = await ui.path()
@@ -158,6 +167,7 @@ async function onJourney(ui, network, cloud, witness, officeTools) {
     return
   }
   await run(2, async () => {
+    await selectSandbox()
     await ui.send('run in /shared: printf parity-auto-ran')
     const result = await wait('Auto tool result', async () => {
       assert.equal(await ui.has(approval), false, 'Auto unexpectedly prompted for approval')
@@ -317,8 +327,9 @@ async function onJourney(ui, network, cloud, witness, officeTools) {
     assert.equal(created.body?.sessionId, sessionId, 'The fixture did not create the requested conversation')
     const path = `${thread.slice(0, thread.lastIndexOf('/') + 1)}${sessionId}`
     await ui.go(new URL(path, cloud.web.url).href)
-    await wait(`the ${title} conversation and its computer in the normal route`, async () =>
-      await ui.path() === path && await hasText('[data-session-header-title]', title) && await hasText(computerPicker, 'Cloud sandbox'), 35_000)
+    await wait(`the ${title} conversation in the normal route`, async () =>
+      await ui.path() === path && await hasText('[data-session-header-title]', title), 35_000)
+    await selectSandbox()
     await idle()
     return path
   }

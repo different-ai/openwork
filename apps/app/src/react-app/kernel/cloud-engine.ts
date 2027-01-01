@@ -1,5 +1,6 @@
 import { DenApiError, resolveDenBaseUrls, resolveFetch, type DenSettings } from "@/app/lib/den";
 import { desktopStreamFetch, hasDesktopStreamFetch } from "@/app/lib/desktop";
+import { webReadSignal } from "@/app/lib/gateway-runtime";
 import { setV2ExternalEngine, type V2ExternalEngineOperations } from "@/app/lib/opencode-v2-adapter";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { createCloudEngineOperations, type CloudEngineDen } from "./cloud-engine-operations";
@@ -69,13 +70,6 @@ export function registerCloudEngine(input: {
   const key = base.href;
   const { orgId, token, isCurrent, den } = input;
   const abort = new AbortController();
-  let page = new AbortController();
-  if (typeof window !== "undefined" && !isDesktopRuntime()) {
-    window.addEventListener("pagehide", () => page.abort(), { signal: abort.signal });
-    window.addEventListener("pageshow", () => {
-      if (page.signal.aborted) page = new AbortController();
-    }, { signal: abort.signal });
-  }
   const assertActive = () => {
     if (engineFetches.get(key)?.fetch !== cloudFetch || isCurrent?.() === false) {
       throw new TypeError("Cloud engine registration is no longer active.");
@@ -101,7 +95,8 @@ export function registerCloudEngine(input: {
     if (!acceptsEvents && (init?.method ?? source?.method ?? "GET").toUpperCase() !== "GET") {
       return requireEngineResponse(await resolveFetch(url.href)(source ?? url.href, options), signal);
     }
-    const streamSignal = AbortSignal.any([abort.signal, page.signal, ...(signal ? [signal] : [])]);
+    const active = signal ? AbortSignal.any([abort.signal, signal]) : abort.signal;
+    const streamSignal = typeof window !== "undefined" && !isDesktopRuntime() ? webReadSignal(active) : active;
     streamSignal.throwIfAborted();
     const streamOptions = { ...options, signal: streamSignal };
     if (!acceptsEvents) return requireEngineResponse(await resolveFetch(url.href)(source ?? url.href, streamOptions), streamSignal);

@@ -8,6 +8,7 @@ import { ActionContextMenu } from "@/components/ui/action-context-menu";
 import { ProviderIcon } from "@/react-app/design-system/provider-icon";
 import { AutoPickerRecovery, useObservedAutoAccessSnapshot } from "@/react-app/domains/cloud/auto-access-ui";
 import { freeAutoSwitchedOff } from "@/app/lib/inference-access";
+import { isHostedPhone } from "@/app/lib/gateway-runtime";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import { Command, CommandCollection, CommandGroup, CommandGroupLabel, CommandHeader, CommandInput, CommandItem, CommandList, CommandPanel } from "@/components/ui/command";
@@ -28,7 +29,7 @@ export function ModelSourceIcon({ model }: { model: ModelRef & { source?: ModelO
 }
 
 function ProviderMark({ model, description, retained = false }: { model: ModelRef & { title?: string }; description?: string; retained?: boolean }) {
-  const maker = retained ? null : modelMakerId(model);
+  const maker = retained || (model.providerID === "openwork" && isHostedPhone()) ? null : modelMakerId(model);
   return <div data-slot="model-provider-mark" className="flex size-4 shrink-0 items-center justify-center">
     {isAutoRouterModel(model) ? <Sparkles aria-hidden="true" strokeWidth={1.5} className="size-4 text-dls-accent dark:text-foreground" />
       : <ProviderIcon providerId={maker ?? (retained ? undefined : model.providerID)} providerName={maker ? undefined : description} size={16} />}
@@ -107,6 +108,7 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
   catalogState, retainedSelection, onConnectProvider, onOpenProviderSettings, onSetWorkspaceDefault, currentBehaviorValue, openWorkModelsSyncing, onReloadWorkspace,
 }: ModelPickerListProps) {
   const mediaCapabilities = useContext(ModelPickerMediaContext);
+  const phone = isHostedPhone();
   const inProject = Boolean(useWorkspaceMaybe()?.projectId);
   const favorites = useModelCollectionsStore((state) => state.favorites);
   const recent = useModelCollectionsStore((state) => state.recent);
@@ -274,8 +276,9 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
               const active = modelRefKey(current) === key;
               const blocked = !canSelect(option);
               const subtitle = active && failed ? `${modelSubtitle(option)}${modelSubtitle(option) ? " · " : ""}availability not verified` : modelSubtitle(option);
+              const description = phone && option.description === "openwork" ? null : option.description?.trim();
               const meta = isAutoRouterModel(option) ? subtitle
-                : [MIXED_GROUPS.has(group.value) ? option.description?.trim() : null, modelStateLabel(option),
+                : [MIXED_GROUPS.has(group.value) ? description : null, modelStateLabel(option),
                   active && failed ? "Availability not verified" : null].filter(Boolean).join(" · ");
               const media = blocked || option.gatewayAuthorization ? undefined : mediaCapabilities.get(key);
               const audio = Boolean(media?.audio.length);
@@ -296,7 +299,10 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
                 data-model-key={key} data-checked={active} data-testid={`model-option-${option.providerID}-${option.modelID}`}
                 aria-label={`${name}, ${subtitle}, ${MODEL_SOURCE_LABELS[modelSource(option)]}${active ? ", current model" : ""}`}
                 aria-description={mediaLabel}
-                tabIndex={blocked ? -1 : 0} className="group/model min-h-9 gap-2.5 rounded-lg px-2 py-1.5 text-sm data-disabled:opacity-55"
+                tabIndex={blocked ? -1 : 0} className="group/model min-h-9 gap-2.5 rounded-lg px-2 py-1.5 text-sm data-disabled:opacity-55 pointer-coarse:min-h-11 pointer-coarse:cursor-pointer pointer-coarse:touch-manipulation"
+                onPointerDownCapture={(event) => {
+                  if (event.pointerType === "touch") event.preventBaseUIHandler();
+                }}
                 onFocus={() => setHighlighted(option)} onClick={() => select(option)}
                 onKeyDown={(event) => {
                   if (event.key !== "Enter" || event.target !== event.currentTarget) return;
@@ -325,7 +331,7 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
                 <span className="flex size-6 shrink-0 items-center justify-center">
                   {!fixed && !blocked ? <PublicPart path="models.picker.option.pin" value={{ Icon: isPinned ? PinOff : Pin, pinned: isPinned }}>
                     {({ Icon }) => <Button type="button" variant="ghost" size="icon-sm" aria-label={`${pinLabel}: ${name}`} title={pinLabel}
-                      className="size-6 text-muted-foreground opacity-0 transition-opacity duration-150 hover:text-foreground focus:opacity-100 group-hover/model:opacity-100 group-focus-within/model:opacity-100"
+                      className="size-6 text-muted-foreground opacity-0 transition-opacity duration-150 hover:text-foreground focus:opacity-100 group-hover/model:opacity-100 group-focus-within/model:opacity-100 pointer-coarse:opacity-100"
                       onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); }} onKeyDown={(event) => event.stopPropagation()}
                       onClick={(event) => { event.preventDefault(); event.stopPropagation(); toggle(option); }}>
                       <Icon aria-hidden="true" strokeWidth={1.5} className="size-3.5" />

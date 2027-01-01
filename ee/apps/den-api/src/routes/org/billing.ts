@@ -266,20 +266,21 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
       let setup: ChatSetup | undefined
       if (memberCanChat && c.req.query("offers") === "true") {
         const org = payload.organization.id
-        const [canInvite, canView, canBuy, canManageConnections, canStartComputer] = await Promise.all([
+        const [canInvite, canView, canBuy, canManageConnections, canStartComputer, canViewModels] = await Promise.all([
           hasPermission(c, "invitations.manage"), hasPermission(c, "billing.view"), hasPermission(c, "billing.manage"),
           hasPermission(c, "connections.manage"),
           payload.features.computers && memberCloudComputersAvailable() && organizationAllowsComputerWork(org),
+          hasPermission(c, "inference.view"),
         ])
         const canManageBilling = canView && canBuy
         const [offers, plan, additionalMonthly] = await withPrimaryReads(() => Promise.all([
-          canManageBilling ? chatBillingOffers(org) : [],
+          canManageBilling ? chatBillingOffers(org, payload.currentMember.id) : [],
           canInvite ? getOrganizationPlanState(org) : null,
           canInvite ? chatInvitationCost(org) : null,
         ]))
         setup = {
           canManageBilling, canManageConnections, canStartComputer: Boolean(canStartComputer),
-          offers: offers.filter(offer => offer.product !== "web" || canStartComputer),
+          offers: offers.filter(offer => offer.product === "web" ? canStartComputer : canViewModels),
           invitations: plan && additionalMonthly !== null && (additionalMonthly === 0 || canManageBilling) ? {
             people: plan.users, userLimit: plan.userLimit,
             billingRequired: plan.tier === "free" && plan.userLimit !== null && plan.users >= plan.userLimit,
@@ -360,6 +361,7 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
       const chatCheckout = parsed.data.chatCheckout
       if (chatCheckout && (chatCheckout.product !== subscriptionType || parsed.data.returnTo !== undefined
         || !env.gatewayOrigin || !payload.features.cloudChats || !await hasPermission(c, "billing.view")
+        || (subscriptionType === "inference" && !await hasPermission(c, "inference.view"))
         || (subscriptionType === "web" && (!payload.features.computers || !memberCloudComputersAvailable()
           || !await organizationAllowsComputerWork(payload.organization.id)))
         || !(await getCloudChatAccess(payload.organization.id, { memberId: payload.currentMember.id })).hasAccess)) {

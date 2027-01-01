@@ -5,7 +5,7 @@ import { nextContractPlan, paymentState } from "./contract-grace.js"
 import { alertEnterprisePaymentFailure } from "./enterprise-payment-alert.js"
 import { contractInput, prepareContract, issueContract } from "./contract-checkout.js"
 import { adoptionQuote, contractDigest, contractPlan } from "./enterprise-contract.js"
-import { evaluateManagedModelsPolicy, readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
+import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
 import { freeInferenceOrganizationAllowed } from "@openwork/types/den/inference"
 import { cache } from "./cache.js"
 import { contractPortal } from "./contract-portal.js"
@@ -29,7 +29,8 @@ import { ManagedModelsPolicyError } from "@openwork/types/den/managed-models-pol
 import { db } from "./db.js"
 import { withDeadlockRetry } from "./utils/deadlock-retry.js"
 import { env } from "./env.js"
-import { memberHasOpenWorkInferenceAccess, readInferenceMetadata, repairMemberInferenceAccessIfNeeded, setInferenceEnabled } from "./inference.js"
+import { hasActiveInferenceUpstream, memberHasOpenWorkInferenceAccess, readInferenceMetadata, repairMemberInferenceAccessIfNeeded, setInferenceEnabled } from "./inference.js"
+import { canOfferChatModels, cloudPaidMember } from "./remote-sessions/cloud-paid.js"
 import { assertOrganizationManagedModelsAllowed, updateOrganizationMetadata } from "./organization-metadata.js"
 import { appLogger } from "./observability/logger.js"
 import { captureProductEvent } from "./product-analytics.js"
@@ -889,6 +890,19 @@ async function validateProductPrice(product: BillingProduct, priceId: string) {
   }
 }
 
+function chatProductUnitAmount(row: BillingSubscriptionRow) {
+  if (!ACTIVE_STATUSES.has(row.status) || row.payment_failed || !row.stripe_price_id) return null
+  if (row.type === "web" && isEligibleOpenWorkWebSubscriptionRow(row)) return OPENWORK_WEB_UNIT_AMOUNT
+  if (row.type === "inference" && row.stripe_price_id === env.stripe.inferencePriceId) return MODELS_UNIT_AMOUNT
+  return null
+}
+
+function existingChatTotal(row: BillingSubscriptionRow | null, quantity: number) {
+  if (!row || !ONGOING_STATUSES.has(row.status)) return 0
+  const amount = chatProductUnitAmount(row)
+  return amount !== null && row.quantity === quantity && quantity > 0 ? amount * quantity : null
+}
+
 export async function chatInvitationCost(organizationId: OrgId, tx?: PermissionDatabase) {
   const query = (tx ?? db.$primary).select().from(OrgSubscriptionTable)
     .where(eq(OrgSubscriptionTable.organization_id, organizationId))
@@ -897,8 +911,8 @@ export async function chatInvitationCost(organizationId: OrgId, tx?: PermissionD
   for (const row of subscriptions) {
     if (!ONGOING_STATUSES.has(row.status)) continue
     if (!ACTIVE_STATUSES.has(row.status) || row.payment_failed || row.type === "enterprise") return null
-    if (row.type === "web" && isEligibleOpenWorkWebSubscriptionRow(row)) increase += OPENWORK_WEB_UNIT_AMOUNT
-    else if (row.type === "inference" && row.stripe_price_id === env.stripe.inferencePriceId) increase += MODELS_UNIT_AMOUNT
+    const unitAmount = chatProductUnitAmount(row)
+    if (unitAmount !== null) increase += unitAmount
     else if (row.type === "seat" && row.stripe_price_id && (row.stripe_price_id === env.stripe.seatPriceId ||
       row.stripe_price_id === env.stripe.enterprisePriceId)) increase += seatPlanPricing(row.stripe_price_id, planPrices()).unitAmount
     else return null
@@ -906,7 +920,7 @@ export async function chatInvitationCost(organizationId: OrgId, tx?: PermissionD
   return increase
 }
 
-export async function chatBillingOffers(organizationId: OrgId): Promise<ChatOffer[]> {
+export async function chatBillingOffers(organizationId: OrgId, memberId: MemberId): Promise<ChatOffer[]> {
   if (!env.gatewayOrigin || !isOpenWorkWebAvailable()) return []
   const [quantities, web, models, [org]] = await Promise.all([
     getOrganizationBillingQuantities(organizationId),
@@ -917,16 +931,17 @@ export async function chatBillingOffers(organizationId: OrgId): Promise<ChatOffe
   if (!org) return []
   const offers: ChatOffer[] = []
   const terms = { currency: "usd", interval: "month" } as const
-  if (isBillingProductConfigured("web") && quantities.web.quantity > 0
+  const modelsTotal = existingChatTotal(models, quantities.models.quantity)
+  const webTotal = existingChatTotal(web, quantities.web.quantity)
+  if (modelsTotal !== null && isBillingProductConfigured("web") && quantities.web.quantity > 0
     && !hasOpenWorkWebComplimentaryAccess(org.metadata) && (!web || !ONGOING_STATUSES.has(web.status))) {
     offers.push({ product: "web", ...terms, quantity: quantities.web.quantity, unitAmount: OPENWORK_WEB_UNIT_AMOUNT,
-      otherMonthlyTotal: models && ACTIVE_STATUSES.has(models.status) ? quantities.models.quantity * MODELS_UNIT_AMOUNT : 0 })
+      otherMonthlyTotal: modelsTotal })
   }
-  if (isBillingProductConfigured("inference") && evaluateManagedModelsPolicy(org.metadata).allowed
-    && freeInferenceOrganizationAllowed(org.metadata) && !readInferenceMetadata(org.metadata)
-    && (!models || !ONGOING_STATUSES.has(models.status))) {
+  if (webTotal !== null && isBillingProductConfigured("inference") && (!models || !ONGOING_STATUSES.has(models.status))
+    && await canOfferChatModels({ organizationId, memberId }).catch(() => false)) {
     offers.push({ product: "inference", ...terms, quantity: quantities.models.quantity, unitAmount: MODELS_UNIT_AMOUNT,
-      otherMonthlyTotal: isEligibleOpenWorkWebSubscriptionRow(web) ? quantities.web.quantity * OPENWORK_WEB_UNIT_AMOUNT : 0 })
+      otherMonthlyTotal: webTotal })
   }
   return offers
 }
@@ -992,10 +1007,11 @@ export async function createOrgSubscriptionCheckoutSession(input: {
       })
       const checkQuote = async () => {
         const permissions = await resolvePermissionsForMember({ organizationId: input.organizationId, memberId: input.orgMemberId })
-        if (!permissions.has("billing.manage") || (input.chatCheckout && !permissions.has("billing.view"))) throw new CheckoutPendingError()
+        if (!permissions.has("billing.manage") || (input.chatCheckout && (!permissions.has("billing.view")
+          || (product === "inference" && !permissions.has("inference.view"))))) throw new CheckoutPendingError()
         if (product === "web" && await organizationOpenWorkWebComplimentaryAccess(input.organizationId)) throw new CheckoutPendingError()
         if (input.chatCheckout) {
-          const offer = (await chatBillingOffers(input.organizationId)).find(entry => entry.product === product)
+          const offer = (await chatBillingOffers(input.organizationId, input.orgMemberId)).find(entry => entry.product === product)
           if (!offer || offer.unitAmount !== input.chatCheckout.unitAmount || offer.otherMonthlyTotal !== input.chatCheckout.otherMonthlyTotal
             || offer.quantity !== input.chatCheckout.quantity || offer.quantity !== quantity) throw new CheckoutPendingError()
         } else {
@@ -1817,7 +1833,9 @@ export async function syncStripeCheckoutSession(input: CheckoutReceipt) {
         const buyer = { organizationId: input.organizationId, memberId: input.memberId }
         await assertOrganizationManagedModelsAllowed(input.organizationId)
         await repairMemberInferenceAccessIfNeeded(buyer, { primary: true })
-        if (!await memberHasOpenWorkInferenceAccess(buyer)) return { synced: false, state: "pending" as const }
+        if (!await memberHasOpenWorkInferenceAccess(buyer) || (fresh.metadata?.chat_return && !await cloudPaidMember(buyer))) {
+          return { synced: false, state: "pending" as const }
+        }
       }
       const claimed = input.intent === "claim" && !current.claimedAt
       if (claimed) await billing.save({ claimedAt: new Date() })
@@ -1855,8 +1873,9 @@ async function activatePurchasedInference(organizationId: OrgId) {
   try {
     const [org] = await db.$primary.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
       .where(eq(OrganizationTable.id, organizationId))
-    if (!org || !freeInferenceOrganizationAllowed(org.metadata) || readInferenceMetadata(org.metadata)) return
-    await setInferenceEnabled({ organizationId, enabled: true })
+    if (!org || !freeInferenceOrganizationAllowed(org.metadata)
+      || (readInferenceMetadata(org.metadata) && await hasActiveInferenceUpstream(organizationId))) return
+    await setInferenceEnabled({ organizationId, enabled: true, source: "purchase" })
   } catch (error) {
     if (error instanceof ManagedModelsPolicyError && error.status === 403) return
     throw error

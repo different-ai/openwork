@@ -34,6 +34,7 @@ import {
 import type { InferenceOrganizationMetadata, InferenceTier, InferenceWindowType } from "@openwork/types/den/inference"
 import { assertManagedModelsAllowed, ManagedModelsPolicyError } from "@openwork/types/den/managed-models-policy"
 import { db } from "./db.js"
+import { cache } from "./cache.js"
 import { env } from "./env.js"
 import { assertOrganizationManagedModelsAllowed, readOrganizationMetadataColumn, updateOrganizationMetadata } from "./organization-metadata.js"
 import { ensureMemberGatewayKey } from "./gateway-keys.js"
@@ -181,11 +182,11 @@ export async function organizationAllowsManagedModels(organizationId: OrgId): Pr
   }
 }
 
-async function withManagedModelsAdmission(
+async function withManagedModelsAdmission<T>(
   organizationId: OrgId,
-  provision: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<void>,
+  provision: (tx: Tx, metadata: typeof OrganizationTable.$inferSelect.metadata) => Promise<T>,
 ) {
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const [organization] = await tx
       .select({ metadata: OrganizationTable.metadata })
       .from(OrganizationTable)
@@ -195,7 +196,7 @@ async function withManagedModelsAdmission(
       .catch(() => { throw new ManagedModelsPolicyError("managed_models_policy_unavailable") })
     if (!organization) throw new ManagedModelsPolicyError("managed_models_policy_unavailable")
     assertManagedModelsAllowed(organization.metadata)
-    await provision(tx)
+    return provision(tx, organization.metadata)
   })
 }
 
@@ -378,10 +379,8 @@ async function ensureOpenWorkLlmProviderForMember(input: { organizationId: OrgId
   const now = new Date()
   const providerConfig = buildOpenWorkProviderConfig()
 
-  await withManagedModelsAdmission(input.organizationId, async (tx) => {
-    const [organization] = await tx.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
-      .where(eq(OrganizationTable.id, input.organizationId)).for("update")
-    if (!readInferenceMetadata(organization?.metadata ?? null)) return
+  await withManagedModelsAdmission(input.organizationId, async (tx, metadata) => {
+    if (!readInferenceMetadata(metadata)) return
     const [member] = await tx.select({ id: MemberTable.id }).from(MemberTable)
       .where(and(eq(MemberTable.id, input.memberId), eq(MemberTable.organizationId, input.organizationId), isNull(MemberTable.removedAt))).for("update")
     if (!member || (await findActiveMemberInferenceKey(input, tx))?.encryptedKey !== input.rawKey) return
@@ -718,9 +717,8 @@ async function revokeOrgUpstreamProviderKeys(organizationId: OrgId) {
   }
 }
 
-async function ensureOrgUpstreamProviderKey(organizationId: OrgId) {
-  await assertOrganizationManagedModelsAllowed(organizationId)
-  const [existing] = await db.$primary
+export async function hasActiveInferenceUpstream(organizationId: OrgId, reader: Tx | typeof db.$primary = db.$primary) {
+  const [existing] = await reader
     .select({ id: InferenceOrgUpstreamProviderKeyTable.id })
     .from(InferenceOrgUpstreamProviderKeyTable)
     .where(and(
@@ -730,37 +728,42 @@ async function ensureOrgUpstreamProviderKey(organizationId: OrgId) {
     ))
     .limit(1)
 
-  if (existing) {
-    return
-  }
+  return Boolean(existing)
+}
 
-  const openRouterKey = await createOpenRouterOrgApiKey({ organizationId })
+type InferenceSettings = { organizationId: OrgId; enabled: boolean; tier?: InferenceTier; source?: "admin" | "purchase" }
 
-  await withManagedModelsAdmission(organizationId, async (tx) => {
-    await tx
-      .insert(InferenceOrgUpstreamProviderKeyTable)
-      .values({
-        id: createDenTypeId("inferenceOrgProviderKey"),
-        organization_id: organizationId,
-        provider: OPENROUTER_PROVIDER,
-        external_key_hash: openRouterKey.externalKeyHash,
-        external_workspace_id: openRouterKey.externalWorkspaceId,
-        encrypted_api_key: openRouterKey.key,
-        key_prefix: upstreamKeyPrefix(openRouterKey.key),
-        status: "active",
-        revoked_at: null,
-      })
-      .onDuplicateKeyUpdate({
-        set: {
-          external_key_hash: openRouterKey.externalKeyHash,
-          external_workspace_id: openRouterKey.externalWorkspaceId,
-          encrypted_api_key: openRouterKey.key,
-          key_prefix: upstreamKeyPrefix(openRouterKey.key),
-          status: "active",
+async function activateInference({ organizationId, source, tier }: InferenceSettings) {
+  await assertOrganizationManagedModelsAllowed(organizationId)
+  const candidate = await hasActiveInferenceUpstream(organizationId) ? null : await createOpenRouterOrgApiKey({ organizationId })
+  let installed = false
+  try {
+    installed = await withManagedModelsAdmission(organizationId, async (tx, metadata) => {
+      if (source === "purchase" && !freeInferenceOrganizationAllowed(metadata)) return false
+      const existing = await hasActiveInferenceUpstream(organizationId, tx)
+      if (!existing) {
+        if (!candidate) throw new Error("inference_upstream_changed")
+        const key = {
+          external_key_hash: candidate.externalKeyHash,
+          external_workspace_id: candidate.externalWorkspaceId,
+          encrypted_api_key: candidate.key,
+          key_prefix: upstreamKeyPrefix(candidate.key),
+          status: "active" as const,
           revoked_at: null,
-        },
-      })
-  })
+        }
+        await tx.insert(InferenceOrgUpstreamProviderKeyTable).values({
+          id: createDenTypeId("inferenceOrgProviderKey"), organization_id: organizationId, provider: OPENROUTER_PROVIDER, ...key,
+        }).onDuplicateKeyUpdate({ set: key })
+      }
+      const next = setInferenceMetadata(metadata, { enabled: true, tier: tier ?? readInferenceMetadata(metadata)?.tier ?? "tier1" })
+      if (source === "admin") next.inferenceFree = { ...(isRecord(next.inferenceFree) ? next.inferenceFree : {}), offerAllowed: true }
+      await tx.update(OrganizationTable).set({ metadata: next }).where(eq(OrganizationTable.id, organizationId))
+      return !existing
+    })
+  } finally {
+    if (candidate && !installed) await deleteOpenRouterOrgApiKey(candidate.externalKeyHash)
+  }
+  await cache.inventory.bump([organizationId])
 }
 
 async function getActiveUsageBuckets(organizationId: OrgId, database: typeof db | typeof db.$primary = db) {
@@ -827,7 +830,7 @@ export async function allowFreeInferenceOffer(organizationId: OrgId) {
     ? { ...metadata, inferenceFree: { ...metadata.inferenceFree, offerAllowed: true } } : metadata)
 }
 
-export async function setInferenceEnabled(input: { organizationId: OrgId; enabled: boolean; tier?: InferenceTier; source?: "admin" }) {
+export async function setInferenceEnabled(input: InferenceSettings) {
   if (!input.enabled) {
     await db.transaction(async (tx) => {
       const [current] = await tx.select().from(OrganizationTable).where(eq(OrganizationTable.id, input.organizationId)).for("update")
@@ -838,20 +841,13 @@ export async function setInferenceEnabled(input: { organizationId: OrgId; enable
       await tx.update(InferenceKeyTable).set({ status: "revoked", revoked_at: new Date() })
         .where(and(eq(InferenceKeyTable.organization_id, input.organizationId), eq(InferenceKeyTable.status, "active")))
     })
+    await cache.inventory.bump([input.organizationId])
     await revokeOrgUpstreamProviderKeys(input.organizationId)
     await deleteOpenWorkProviders({ organizationId: input.organizationId })
     return getInferenceStatus(input.organizationId, { primary: true })
   }
 
-  await assertOrganizationManagedModelsAllowed(input.organizationId)
-  await ensureOrgUpstreamProviderKey(input.organizationId)
-  await updateOrganizationMetadata(input.organizationId, (metadata) => {
-    assertManagedModelsAllowed(metadata)
-    const tier = input.tier ?? readInferenceMetadata(metadata)?.tier ?? "tier1"
-    const next = setInferenceMetadata(metadata, { enabled: true, tier })
-    if (input.source === "admin") next.inferenceFree = { ...(isRecord(next.inferenceFree) ? next.inferenceFree : {}), offerAllowed: true }
-    return next
-  })
+  await activateInference(input)
   await syncInferenceForOrganizationMembers({ organizationId: input.organizationId })
   return getInferenceStatus(input.organizationId, { primary: true })
 }

@@ -15,7 +15,7 @@ export type OrganizationVariables = {
 
 export type OrgContextEnv = { Variables: InferenceAuthVariables & OrganizationVariables }
 
-export type LoadOrganization = (organizationId: string) => Promise<OrganizationContext | null>
+export type LoadOrganization = (organizationId: string, primary?: boolean) => Promise<OrganizationContext | null>
 
 export type OrgContextDependencies = {
   loadOrganization: LoadOrganization
@@ -29,9 +29,9 @@ type CacheEntry = { value: OrganizationContext | null; expiresAt: number }
 const defaultTtlMs = 60_000
 const defaultMaxEntries = 1_000
 
-export const loadOrganizationFromDb: LoadOrganization = async (organizationId) => {
+export const loadOrganizationFromDb: LoadOrganization = async (organizationId, primary) => {
   const { db } = await import("../db.js")
-  const [row] = await db
+  const [row] = await (primary ? db.$primary : db)
     .select({ id: OrganizationTable.id, metadata: OrganizationTable.metadata })
     .from(OrganizationTable)
     .where(eq(OrganizationTable.id, normalizeDenTypeId("organization", organizationId)))
@@ -60,7 +60,10 @@ export function orgContext(dependencies: OrgContextDependencies) {
   }
 
   return createMiddleware<OrgContextEnv>(async (c, next) => {
-    c.set("organization", await load(c.get("inference").organizationId))
+    const identity = c.get("inference")
+    c.set("organization", identity.kind === "models"
+      ? await dependencies.loadOrganization(identity.organizationId, true)
+      : await load(identity.organizationId))
     await next()
   })
 }

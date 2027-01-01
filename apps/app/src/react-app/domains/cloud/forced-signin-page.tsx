@@ -104,7 +104,9 @@ export function ForcedSigninPage({ developerMode, updateNotice, phoneWelcome: Ph
       clearSignInReturnTarget();
       markDesktopSignInInitiated();
       if (phoneEntry) {
-        window.location.assign(url);
+        const handoff = new URL(url);
+        handoff.searchParams.set("prompt", "select_account");
+        window.location.assign(handoff.href);
         return;
       }
       setSigninFallbackUrl(url);

@@ -1261,11 +1261,14 @@ async function linkToOriginatingRun(
   }
 }
 
+async function canLookUpCloudHistory(scope: CallerScope, deps: RemoteSessionExecuteDeps) {
+  return Boolean(await deps.cloudChatsEnabled?.(scope))
+    && (await (deps.getCloudChatAccess ?? deps.getOpenWorkWebAccess)(scope.organizationId, { userId: scope.userId })).hasAccess
+}
+
 function remoteSessionStatusSources(input: RemoteSessionExecuteInput, deps: RemoteSessionExecuteDeps): RemoteSessionStatusSources {
   const scope = callerScope(input)
   let lookupAccess: Promise<boolean> | undefined
-  const canLookup = async () => Boolean(await deps.cloudChatsEnabled?.(scope))
-    && (await (deps.getCloudChatAccess ?? deps.getOpenWorkWebAccess)(scope.organizationId, { userId: scope.userId })).hasAccess
   const resolveCloud = async (runtimeDeps: RemoteSessionExecuteDeps, emptyChatIsIdle = false) => {
     if (!(runtimeDeps.cloudAvailable ?? cloudRemoteSessionsAvailable)()) return { error: { code: "cloud_not_available", message: CLOUD_NOT_AVAILABLE_MESSAGE } }
     if (!(await runtimeDeps.getOpenWorkWebAccess(input.organizationId, { userId: input.userId })).hasAccess) {
@@ -1279,7 +1282,7 @@ function remoteSessionStatusSources(input: RemoteSessionExecuteInput, deps: Remo
     cloud: () => resolveCloud(deps, input.cloudOnly),
     copiedCloud: input.cloudOnly ? undefined : async id => {
       if (!cloudChatSessionIdSchema.safeParse(id).success) return false
-      lookupAccess ??= canLookup()
+      lookupAccess ??= canLookUpCloudHistory(scope, deps)
       return await lookupAccess && hasWebHistoryCopy(scope, id, input.signal)
     },
     delegatedCloud: input.cloudOnly ? undefined : async () => {
@@ -1759,6 +1762,15 @@ async function executeRemoteSession(
       return createDelegatedChat(input, body, chatCellDeps(deps))
     }
   }
+  if (!desktop && !input.cloudOnly && (input.action === "read" || input.action === "send" || input.action === "stop" || input.action === "answer")) {
+    const location = bodySessionLocation(parsedBody.data)
+    const scope = callerScope(input)
+    if (location && cloudChatSessionIdSchema.safeParse(location.sessionId).success && await canLookUpCloudHistory(scope, deps)) {
+      const copied = await hasWebHistoryCopy(scope, location.sessionId, input.signal).catch(() => null)
+      if (copied === null) return errorResult({ error: "cloud_chat_unavailable", message: "Couldn’t check where this chat lives. Try again.", retryable: true })
+      if (copied) return executeCloudChatAction(input, parsedBody.data, location.sessionId, deps)
+    }
+  }
   const webAccess = registeredCreate ? { hasAccess: false } : await deps.getOpenWorkWebAccess(input.organizationId, { userId: input.userId })
   if (!registeredCreate && !webAccess.hasAccess) {
     return errorResult({
@@ -1769,15 +1781,6 @@ async function executeRemoteSession(
   }
 
   if (desktop) return executeDesktopSessionAction(input, parsedBody.data, desktop.session, desktop.runner, deps)
-  if (!input.cloudOnly && (input.action === "read" || input.action === "send" || input.action === "stop" || input.action === "answer")) {
-    const location = bodySessionLocation(parsedBody.data)
-    const scope = callerScope(input)
-    if (location && cloudChatSessionIdSchema.safeParse(location.sessionId).success && await deps.cloudChatsEnabled?.(scope)) {
-      const copied = await hasWebHistoryCopy(scope, location.sessionId, input.signal).catch(() => null)
-      if (copied === null) return errorResult({ error: "cloud_chat_unavailable", message: "Couldn’t check where this chat lives. Try again.", retryable: true })
-      if (copied) return executeCloudChatAction(input, parsedBody.data, location.sessionId, deps)
-    }
-  }
 
   if (input.action === "create") {
     const body = createBodySchema.parse(parsedBody.data)

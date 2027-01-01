@@ -1,14 +1,22 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { after, test } from "node:test"
-import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { Hono } from "hono"
+import { createGatewayModelAlias } from "@openwork-ee/gateway-catalog"
+import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { chatSetupSchema, type ChatOffer } from "@openwork/types/den/billing-plans"
+import { hasOpenWorkModelsAllowanceHttpMarker, INFERENCE_MODEL_ALIASES, openWorkModelsAllowanceErrorBody } from "@openwork/types/den/inference"
 import { redirectStripeSdk, startFakeStripe, type FakeStripeSession } from "../../../../../evals/packages/labs/src/fake-stripe.mjs"
 import { bootDen, field, summary, text, type Call } from "./harness.js"
 
 const web = "https://chat.example.test"
 const checkout = "/v1/billing/stripe/checkout"
 const gatewayKey = randomUUID()
+const service = randomUUID()
+const modelId = createGatewayModelAlias({
+  modelGroupId: createDenTypeId("gatewayModelGroup"), gatewayProviderModelId: createDenTypeId("inferenceProviderModel"),
+  credentialSetId: createDenTypeId("gatewayCredentialSet"),
+})
 const secretKey = "sk_test_openwork_chat_checkout_local_fixture"
 const prices = [
   { id: "price_web", unitAmount: 5000, nickname: "Cloud computer" },
@@ -25,6 +33,9 @@ const den = await bootDen({ env: {
   STRIPE_SECRET_KEY: secretKey, STRIPE_OPENWORK_WEB_PRICE_ID: prices[0].id,
   STRIPE_INFERENCE_PRICE_ID: prices[1].id, STRIPE_SEAT_PRICE_ID: prices[2].id,
   OPENROUTER_MANAGEMENT_API_KEY: "local-only", GATEWAY_ENABLED: "true",
+  INFERENCE_FREE_ENABLED: "true", INFERENCE_FREE_OPENAI_API_KEY: "local-only",
+  OPENWORK_CHAT_CELL_URL: "http://127.0.0.1:9", OPENWORK_CHAT_CELL_TOKEN: randomUUID(),
+  OPENWORK_CHAT_MODEL_ID: modelId, OPENWORK_CHAT_DEN_TOKEN: service,
   GATEWAY_PUBLIC_BASE_URL: "http://127.0.0.1:9", GATEWAY_PROXY_BASE_URL: "http://127.0.0.1:9",
 } })
 after(() => den.close())
@@ -151,6 +162,228 @@ test("a paid checkout is claimed once, the second purchase charges only its prod
   assert.equal(field(expectStatus(await invite(6000), 409), "error"), "invitation_exists")
   assert.equal((await setup(as)).invitations?.people, 2)
 })
+
+test("pending invitations consume the last free place once and members without permission cannot invite", async () => {
+  const { orgId, owner, as } = await workspace("Last free place")
+  const member = den.as(await den.newMember(owner, orgId, "Regular member"), orgId)
+  assert.equal((await setup(member)).invitations, null)
+  const invite = (who: Caller, address: string) => who("POST", "/v1/invitations", {
+    email: `${address}@example.test`, role: "member", chatQuote: { additionalMonthly: 0 },
+  })
+  expectStatus(await invite(member, "unauthorized"), 403)
+  const start = (await setup(as)).invitations
+  assert.ok(start?.userLimit)
+  assert.equal(start.people, 2)
+  for (let i = start.people; i < start.userLimit - 1; i++) expectStatus(await invite(as, `pending-${i}`), 201)
+  const results = await Promise.all([invite(as, "last"), invite(as, "extra")])
+  assert.deepEqual(results.map(result => result.status).sort(), [201, 402])
+  const full = (await setup(as)).invitations
+  assert.equal(full?.people, start.userLimit)
+  assert.equal(full?.billingRequired, true)
+  assert.ok(!stripe.state().sessions.some(item => item.client_reference_id === orgId))
+})
+
+test("a second checkout waits for a known price and a settled quantity on the existing product", async () => {
+  const { orgId, as } = await workspace("Existing subscription")
+  const { db } = await import("../../src/db.js")
+  const { OrgSubscriptionTable: subscriptions } = await import("@openwork-ee/den-db/schema")
+  const { eq } = await import("@openwork-ee/den-db/drizzle")
+  const first = session(await as("POST", checkout, await quote(as, "web")))
+  const subscription = stripe.complete(first.id).subscription
+  assert.ok(subscription)
+  assert.equal(field(expectStatus(await sync(as, first)), "state"), "confirmed")
+  const second = await quote(as, "inference")
+  assert.equal(second.chatCheckout.otherMonthlyTotal, 5000)
+  const set = (change: Partial<typeof subscriptions.$inferInsert>) => db.update(subscriptions).set(change)
+    .where(eq(subscriptions.stripe_subscription_id, subscription))
+  for (const change of [{ stripe_price_id: "price_previous" }, { quantity: 2 }, { payment_failed: true }]) {
+    await set({ stripe_price_id: prices[0].id, quantity: 1, payment_failed: false, ...change })
+    assert.deepEqual((await setup(as)).offers, [])
+    expectStatus(await as("POST", checkout, second), 409)
+  }
+  assert.equal(stripe.state().sessions.filter(item => item.client_reference_id === orgId).length, 1)
+  await set({ payment_failed: false })
+  assert.equal((await quote(as, "inference")).chatCheckout.otherMonthlyTotal, 5000)
+})
+
+test("a Models-only purchase exposes the paid catalog and routes only eligible chat requests through the metered gateway", async t => {
+  const { orgId, owner, as } = await workspace("Chat models")
+  const { registerProxyRoutes } = await import("../../../gateway/src/proxy.js")
+  const { findActiveInferenceKey, assertOrganizationManagedModelsAllowed, getOpenRouterProviderKey } = await import("../../../gateway/src/keys.js")
+  const { ensureUsableBuckets } = await import("../../../gateway/src/limits.js")
+  const { client } = await import("../../../gateway/src/db.js")
+  t.after(async () => { if ("end" in client) await client.end() })
+  const gateway = new Hono()
+  const model = "z-ai/glm-5.2"
+  const { issueMemberFreeInferenceCredential } = await import("../../src/inference.js")
+  const { updateOrganizationMetadata } = await import("../../src/organization-metadata.js")
+  const organizationId = normalizeDenTypeId("organization", orgId)
+  const memberId = normalizeDenTypeId("member", owner.memberId)
+  const userId = normalizeDenTypeId("user", owner.userId)
+  const outsider = await den.signUp("Other workspace")
+  const requests: string[] = []
+  const statuses: number[] = []
+  let admissions = 0
+  let exhausted = false
+  registerProxyRoutes(gateway, {
+    findActiveInferenceKey, assertOrganizationManagedModelsAllowed, getOpenRouterProviderKey,
+    ensureUsableBuckets: async id => {
+      assert.equal(id, orgId)
+      admissions++
+      if (exhausted) return { ok: false, bucketIds: {}, bucketLimits: {}, limitedBy: "example", windowType: "weekly",
+        limitedBucket: { limitAmount: 100, usedAmount: 100, windowEndAt: new Date(Date.now() + 60_000) } }
+      return ensureUsableBuckets(id)
+    },
+    fetch: async (_input, init) => {
+      const body = await new Response(init?.body).json()
+      requests.push(body.model)
+      return Response.json({ id: "example", model: body.model, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "Ready" } }],
+        usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } })
+    },
+    reporter: { request: () => {}, handledError: () => {} },
+  })
+  const request = globalThis.fetch
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.hostname === "127.0.0.1" && url.pathname === "/api/v1/chat/completions") {
+      const response = await gateway.request(url.href, init)
+      statuses.push(response.status)
+      return response
+    }
+    if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return request(input, init)
+    if (init?.method === "DELETE" && url.href === "https://openrouter.ai/api/v1/keys/chat-fixture") return Response.json({})
+    assert.equal(url.href, "https://openrouter.ai/api/v1/keys")
+    return Response.json({ key: `fixture-${randomUUID()}`, data: { hash: "chat-fixture" } })
+  })
+  const composer = () => as("GET", "/v1/cloud/chats/composer")
+  const send = (selected: string, path = "chat/completions", actor = owner.userId) => den.app.request(`/v1/internal/cloud-chats/${path}`, {
+    method: "POST", headers: { authorization: `Bearer ${service}`, "x-openwork-chat-owner": `${orgId}:${actor}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: selected, ...(path === "responses" ? { input: "Hello" } : { messages: [{ role: "user", content: "Hello" }] }) }),
+  })
+  expectStatus(await composer(), 409)
+  assert.equal((await send(model)).status, 403)
+  const before = await issueMemberFreeInferenceCredential({ organizationId, memberId, userId })
+  assert.ok("credential" in before)
+  const list = () => gateway.request("/api/v1/models", { headers: { authorization: `Bearer ${before.credential.apiKey}` } })
+  assert.equal((await list()).status, 403)
+  const order = await quote(as, "inference")
+  process.env.OPENWORK_CHAT_MODEL_ID = "single-local-model"
+  try {
+    assert.equal((await setup(as)).offers.some(row => row.product === "inference"), false)
+    expectStatus(await as("POST", checkout, order), 409)
+  } finally {
+    process.env.OPENWORK_CHAT_MODEL_ID = modelId
+  }
+  const item = session(await as("POST", checkout, order))
+  stripe.complete(item.id)
+  assert.deepEqual(expectStatus(await sync(as, item, "claim")), { synced: true, state: "confirmed", claimed: true })
+  assert.equal((await list()).status, 200, "the gateway still shows the pre-purchase model list")
+  const catalog = expectStatus(await composer())
+  const models = field(catalog, "models")
+  assert.ok(Array.isArray(models))
+  assert.deepEqual(models.map(row => row.id), Object.entries(INFERENCE_MODEL_ALIASES).filter(([, m]) => m.enabled).map(([id]) => id))
+  assert.ok(models.some(row => row.id === field(catalog, "modelId") && row.protocol === "openai"))
+  assert.equal((await send("unknown/provider")).status, 403)
+  assert.equal((await send(model, "responses")).status, 403)
+  assert.equal((await send(model, "chat/completions", outsider.userId)).status, 404)
+  await updateOrganizationMetadata(organizationId, metadata => ({ ...metadata, dpaSigned: true }))
+  assert.equal((await send(model)).status, 403)
+  await updateOrganizationMetadata(organizationId, metadata => ({ ...metadata, dpaSigned: false }))
+  assert.equal(admissions, 0)
+  const response = await send(model)
+  assert.deepEqual(statuses, [200], `Gateway returned ${statuses.join(",")}; admissions ${admissions}, requests ${requests.length}`)
+  assert.equal(response.status, 200, await response.clone().text())
+  assert.equal((await response.json()).choices[0].message.content, "Ready")
+  assert.equal(response.headers.has("authorization"), false)
+  assert.equal(admissions, 1)
+  assert.deepEqual(requests, [INFERENCE_MODEL_ALIASES[model].upstreamModel])
+  exhausted = true
+  const refusal = await send(model)
+  assert.equal(refusal.status, 429, `Gateway statuses: ${statuses.join(", ")}; admissions: ${admissions}; refusal: ${await refusal.clone().text()}`)
+  assert.ok(hasOpenWorkModelsAllowanceHttpMarker(refusal), `Missing allowance headers: ${await refusal.clone().text()}`)
+  assert.equal(refusal.headers.get("x-should-retry"), "false")
+  assert.equal(refusal.headers.get("x-openwork-limit-window-type"), "weekly")
+  assert.equal(refusal.headers.has("x-openwork-limit-bucket-id"), false)
+  assert.deepEqual(await refusal.json(), { error: {
+    ...openWorkModelsAllowanceErrorBody().error, windowType: "weekly", resetAt: refusal.headers.get("x-openwork-limit-reset-at"),
+  } })
+  assert.equal(requests.length, 1)
+  expectStatus(await as("PATCH", "/v1/inference", { enabled: false }))
+  assert.equal((await send(model)).status, 403)
+  assert.equal(field(expectStatus(await sync(as, item)), "state"), "pending")
+  assert.equal(field(expectStatus(await as("GET", "/v1/inference")), "inference", "enabled"), false)
+  assert.equal(admissions, 2)
+})
+
+test("a purchase finishing after an admin enables Models keeps the working key and discards only its unused candidate", async t => {
+  const { orgId, as } = await workspace("Competing activations")
+  const organizationId = normalizeDenTypeId("organization", orgId)
+  const { db } = await import("../../src/db.js")
+  const { InferenceOrgUpstreamProviderKeyTable: keys } = await import("@openwork-ee/den-db/schema")
+  const { eq } = await import("@openwork-ee/den-db/drizzle")
+  const item = session(await as("POST", checkout, await quote(as, "inference")))
+  stripe.complete(item.id)
+  const deleted: string[] = []
+  let created = 0
+  const request = globalThis.fetch
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return request(input, init)
+    assert.equal(url.origin, "https://openrouter.ai")
+    if (init?.method === "DELETE") {
+      deleted.push(url.pathname)
+      return Response.json({})
+    }
+    assert.equal(url.pathname, "/api/v1/keys")
+    const hash = ++created === 1 ? "purchase" : "admin"
+    if (hash === "purchase") expectStatus(await as("PATCH", "/v1/inference", { enabled: true }))
+    return Response.json({ key: `fixture-${randomUUID()}`, data: { hash } })
+  })
+  assert.deepEqual(expectStatus(await sync(as, item, "claim")), { synced: true, state: "confirmed", claimed: true })
+  assert.deepEqual(expectStatus(await sync(as, item, "claim")), { synced: true, state: "confirmed", claimed: false })
+  assert.equal(created, 2)
+  assert.deepEqual(deleted, ["/api/v1/keys/purchase"])
+  const active = await db.$primary.select({ hash: keys.external_key_hash, status: keys.status }).from(keys)
+    .where(eq(keys.organization_id, organizationId))
+  assert.deepEqual(active, [{ hash: "admin", status: "active" }])
+  assert.equal(field(expectStatus(await as("GET", "/v1/inference")), "inference", "enabled"), true)
+})
+
+for (const change of ["admin disable", "policy restriction"] as const) {
+  test(`Models provisioning discards the unused provider key after ${change} and blocks a late checkout`, async t => {
+    const { orgId, as } = await workspace(`Interrupted provisioning ${change}`)
+    const organizationId = normalizeDenTypeId("organization", orgId)
+    const { hasActiveInferenceUpstream } = await import("../../src/inference.js")
+    const { updateOrganizationMetadata } = await import("../../src/organization-metadata.js")
+    const item = session(await as("POST", checkout, await quote(as, "inference")))
+    stripe.complete(item.id)
+    const calls: string[] = []
+    const request = globalThis.fetch
+    t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input))
+      if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return request(input, init)
+      assert.equal(url.origin, "https://openrouter.ai")
+      calls.push(`${init?.method} ${url.pathname}`)
+      if (init?.method === "DELETE") return Response.json({})
+      if (change === "admin disable") expectStatus(await as("PATCH", "/v1/inference", { enabled: false }))
+      else await updateOrganizationMetadata(organizationId, metadata => ({ ...metadata, dpaSigned: true }))
+      return Response.json({ key: `fixture-${randomUUID()}`, data: { hash: "interrupted" } })
+    })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await sync(as, item, "claim")
+      if (response.status === 403) {
+        assert.equal(change, "policy restriction")
+        assert.equal(field(response.body, "error"), "managed_models_disabled_for_dpa")
+      } else assert.deepEqual(expectStatus(response), { synced: false, state: "pending" })
+      assert.equal(await hasActiveInferenceUpstream(organizationId), false)
+      assert.equal(field(expectStatus(await as("GET", "/v1/inference")), "inference", "enabled"), false)
+      const access = expectStatus(await as("GET", "/v1/billing/web?offers=true"))
+      assert.equal(field(access, "billing", "stripe", "web", "memberCanChat"), false)
+      assert.equal(field(access, "billing", "stripe", "web", "setup"), undefined)
+    }
+    assert.deepEqual(calls, ["POST /api/v1/keys", "DELETE /api/v1/keys/interrupted"])
+  })
+}
 
 test("passive reads cannot create a computer, including after a successful payment", async () => {
   const { orgId, owner, as } = await workspace("Passive checks")

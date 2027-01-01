@@ -149,7 +149,7 @@ test("files made in the selected Cloud sandbox open as bytes, and no selection k
   assert.equal(unsupported.message, "This file type can’t be opened from this computer yet.")
 
   await host.restart()
-  assert.deepEqual(await thread.binding(), selected, "The default selection survives a restart")
+  assert.deepEqual(await thread.binding(), selected, "The selected computer survives a restart")
   const reopened = await bytes(thread, "deck/q3.pptx", selected.revision)
   assert.deepEqual([reopened.status, reopened.type, sha256(reopened.body)], [200, pptxType, sha256(deck)])
   assert.equal(sha256((await bytes(thread, "chart.png", selected.revision)).body), sha256(png))

@@ -57,6 +57,8 @@ test("workerd drives one Persistent turn through a native tool, enforces grants 
     const calls = []
     const actions = ["skill"]
     let enabled = false, disconnects = 0, outage = false, failure
+    const extra = { id: "z-ai/glm-5.2", name: "Additional model", protocol: "openai" }
+    let added = false
     let skills = 0
     const first = [
       { type: "reasoning_deadline", id: "rd_1", reason: "activated", deadline: new Date(Date.now() + 86_400_000).toISOString() },
@@ -98,7 +100,10 @@ test("workerd drives one Persistent turn through a native tool, enforces grants 
         switch (req.url) {
           case "/v1/internal/cloud-chats/catalog":
             if (outage) return res.writeHead(503).end()
-            return json({ modelId, models: [enabled ? { ...model, persistent: { pin, variant, scheduled }, behaviors: [{ ...choice, plan }, unsupported] } : model] })
+            return json({ modelId, models: [
+              enabled ? { ...model, persistent: { pin, variant, scheduled }, behaviors: [{ ...choice, plan }, unsupported] } : model,
+              ...(added ? [extra] : []),
+            ] })
           case "/v1/internal/cloud-chats/agent/manifest": return json({ version: "sha256:" + "0".repeat(64), tools: [] })
           case "/v1/internal/cloud-chats/computers": return json({ computers: [] })
           case "/v1/internal/cloud-chats/context": return json({ context: "Sample task." })
@@ -150,6 +155,7 @@ test("workerd drives one Persistent turn through a native tool, enforces grants 
       assert.fail(JSON.stringify({ calls: calls.length, types: messages.data.map(m => [m.type, m.outcome, m.error]) }))
     }
     const variants = async () => (await request("/api/model")).data.find(entry => entry.id === modelId).variants
+    const hasAdditionalModel = async () => (await request("/api/model")).data.some(entry => entry.id === extra.id)
     const granted = async () => (await variants()).find(choice => choice.id === variant)
     async function idle(id) {
       const run = (await request("/runs/" + sessionID)).runs.find(entry => entry.messageId === id)
@@ -196,8 +202,12 @@ test("workerd drives one Persistent turn through a native tool, enforces grants 
     await waitFor(() => calls.length === 4)
     const queued = { ...turn, id: "msg_pending", delivery: "steer" }
     assert.deepEqual(await request(path + "/prompt", queued), { queued: true, messageId: queued.id, position: 1 })
+    added = true
+    assert.equal(await hasAdditionalModel(), false)
+    assert.equal(disconnects, 0)
     await request(path + "/interrupt", { withdrawInboxIds: [queued.id] })
     await waitFor(() => disconnects === 1)
+    await waitFor(hasAdditionalModel)
     const rest = async id => {
       const start = calls.length
       actions.push("rest")
@@ -208,6 +218,8 @@ test("workerd drives one Persistent turn through a native tool, enforces grants 
       assert.equal(calls[start].pin, pin)
     }
     await rest("msg_rest")
+    added = false
+    assert.equal(await hasAdditionalModel(), true)
     const followup = { ...ordinary, id: "msg_wake", text: "Follow-up content.", delivery: "steer" }
     const receipt = { queued: true, messageId: followup.id, position: 1 }
     assert.deepEqual(await request(path + "/prompt", followup), receipt)
@@ -222,6 +234,8 @@ test("workerd drives one Persistent turn through a native tool, enforces grants 
     assert.ok(!JSON.stringify(calls[5].body).includes(followup.text))
     assert.equal(calls[6].pin, undefined)
     assert.ok(JSON.stringify(calls[6].body).includes(followup.text))
+    await waitFor(async () => !await hasAdditionalModel())
+    assert.equal((await request(path)).data.model.id, modelId)
     await rest("msg_restStop")
     await request(path + "/interrupt", { withdrawInboxIds: [] })
     await delay(300)

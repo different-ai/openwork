@@ -15,6 +15,35 @@ export const WEB_HANDOFF_PREFIX = "openwork.web-setup.v1:";
 export const WEB_HANDOFFS_CLEARED = "openwork:web-handoffs-cleared";
 export const SESSION_DRAFT_STORAGE_KEY = "openwork.session-drafts.v2";
 
+const pageReads = new WeakMap<Document, AbortController>();
+
+export function webReadSignal(signal?: AbortSignal | null) {
+  const page = window.document;
+  let reads = pageReads.get(page);
+  if (!reads) {
+    reads = new AbortController();
+    pageReads.set(page, reads);
+    let resume: ReturnType<typeof setTimeout> | undefined;
+    const renew = () => {
+      clearTimeout(resume);
+      if (pageReads.get(page)?.signal.aborted) pageReads.set(page, new AbortController());
+    };
+    window.addEventListener("beforeunload", () => {
+      pageReads.get(page)?.abort();
+      clearTimeout(resume);
+      resume = setTimeout(renew, 1_500);
+    });
+    window.addEventListener("pagehide", () => {
+      clearTimeout(resume);
+      pageReads.get(page)?.abort();
+    });
+    window.addEventListener("pageshow", renew);
+  }
+  reads.signal.throwIfAborted();
+  if (!signal) return reads.signal;
+  return typeof AbortSignal.any === "function" ? AbortSignal.any([reads.signal, signal]) : signal;
+}
+
 export function clearWebHandoffs() {
   if (!isOpenworkGatewayRuntime()) return;
   try {

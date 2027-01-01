@@ -176,7 +176,7 @@ import {
 } from "./desktop";
 import { enterpriseActivationRequired } from "./enterprise-activation";
 import { observeDenRequest } from "./den-request-diagnostics";
-import { clearWebHandoffs, getOpenworkGatewayOrigin, readOpenworkGatewayDenBaseUrl } from "./gateway-runtime";
+import { clearWebHandoffs, getOpenworkGatewayOrigin, isOpenworkGatewayRuntime, readOpenworkGatewayDenBaseUrl, webReadSignal } from "./gateway-runtime";
 import { clearDesktopSignInIntent, clearOrgSelectionPending, readOrgSelectionPending } from "./den-sign-in-intent";
 import { rememberDenOrganization } from "./den-org-memory";
 import { clearDashboardTileCacheStorage } from "./dashboard-cache-storage";
@@ -2863,6 +2863,9 @@ type DenRequestOptions = {
 };
 
 async function fetchWithTimeout(fetchImpl: FetchLike, url: string, init: RequestInit, timeoutMs: number, onTimeout?: () => void) {
+  if (isOpenworkGatewayRuntime() && !isDesktopRuntime() && (init.method ?? "GET").toUpperCase() === "GET") {
+    init = { ...init, signal: webReadSignal(init.signal) };
+  }
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     return fetchImpl(url, init);
   }

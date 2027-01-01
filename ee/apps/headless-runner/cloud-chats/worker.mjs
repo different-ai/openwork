@@ -877,6 +877,7 @@ export class ChatCell {
     }
     const cursor = url.searchParams.get("cursor") ?? "0"
     if (route.kind === "live" && !liveCursorPattern.test(cursor)) return error(400, "invalid_query", "Invalid Cloud chat query.")
+    const member = request.headers.get("x-openwork-chat-surface") === memberSurface
 
     return this.#chat.use(owner, async cell => {
       if (!cell) return unauthorized()
@@ -888,11 +889,11 @@ export class ChatCell {
         if (!parsed.success) throw invalidBody()
         return await this.#chat.serialize(parsed.data.sessionId, () => transferHistory(cell, this.ctx.storage, parsed.data))
       }
-      const member = request.headers.get("x-openwork-chat-surface") === memberSurface
       const access = await delegatedRoute(cell, nativeData, url, method, member, memberKinds.has(kind))
       if (!access) return notFound()
       if (access.permission && method === "GET") return publicNativeResponse(await rootPermissionResponse(cell, nativeData, access.sessionId))
-      if (cell.catalogError && (kind === "sideCreate" || kind === "create" || kind === "prompt" || kind === "model")) {
+      if (cell.catalogError && (kind === "sideCreate" || kind === "create" || kind === "prompt" || kind === "model" ||
+        (member && view === "model" && cell.catalogError.retryable))) {
         const { status, code, message, retryable } = cell.catalogError
         return error(status, code, message, retryable)
       }
@@ -901,7 +902,7 @@ export class ChatCell {
         await cell.persistent?.refresh()
       }
       if (kind === "computers") return Response.json(await bindings.list())
-      if (!memberKinds.has(kind) && request.headers.get("x-openwork-chat-surface") === memberSurface) {
+      if (!memberKinds.has(kind) && member) {
         return await this.#member(cell, route, request, url)
       }
       if (["binding", "sharedFile", "sharedFileTarget", "file", "runs", "live"].includes(kind)) {
@@ -1024,6 +1025,9 @@ export class ChatCell {
         return await this.#chat.serialize(sessionId, async () => publicNativeResponse(await this.#cancelInbox(cell, sessionId, route.messageId)))
       }
       return await publicNativeResponse(await forward(), catalog !== undefined ? view : undefined, cell.persistent?.routes)
+    }, {
+      inspectModels: url.pathname === "/api/model" || route.kind === "model",
+      retryModels: member && url.pathname === "/api/model",
     }).catch(cause => Number.isInteger(cause?.status) && cause.status >= 400 && cause.status < 500
       ? error(cause.status, cause.code ?? "chat_request_refused", cause.message)
       : unavailable())

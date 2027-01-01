@@ -30,7 +30,9 @@ test("native Cloud delegation shares the parent sandbox and keeps child access p
   const chat = managedChats(t)(request, "Delegation proof")
   await chat.create()
   const id = chat.sessionId
-  let binding = await chat.binding()
+  assert.equal((await chat.binding()).computerId, null)
+  let binding = await chat.select(null)
+  const selectedRevision = binding.revision
   const get = async path => requireStatus(await request("GET", path), 200, path).data
   const children = parent => get(`${engine}/session?parentID=${parent}&limit=100`)
   const history = sessionID => get(`${session(sessionID)}/message?limit=100`)
@@ -59,6 +61,7 @@ test("native Cloud delegation shares the parent sandbox and keeps child access p
   binding = await chat.binding()
   assert.equal(binding.computerId, "managed")
   assert.ok(binding.revision)
+  assert.equal(binding.revision, selectedRevision)
   for (const marker of ["left", "right"]) {
     assert.deepEqual(requireStatus(await chat.file(`${marker}.txt`, binding.revision), 200, "read delegated file"), {
       path: `/shared/${marker}.txt`, content: marker,
@@ -113,6 +116,15 @@ test("native Cloud delegation shares the parent sandbox and keeps child access p
     for (const childID of childIDs) assert.ok(messages.slice(0, index).some(message => message.metadata?.childID === childID))
   }
   const reply = (permission, scope = id) => request("POST", `${session(scope)}/permission/${permission.id}/reply`, { decision: "once" })
+  const approveDelegation = async count => {
+    const requests = await snapshot(count, "the parent must approve starting each delegated task")
+    for (const request of requests) {
+      assert.equal(request.sessionID, id)
+      assert.equal(request.action, "subagent")
+      assert.deepEqual(request.resources, ["general"])
+      requireStatus(await reply(request), 204, "allow one delegated task")
+    }
+  }
   const interrupt = childID => request("POST", `${session(childID)}/interrupt`, {})
 
   await idle("parallel turn settled", "completed")
@@ -146,6 +158,7 @@ test("native Cloud delegation shares the parent sandbox and keeps child access p
   })().catch(error => { if (!stream.signal.aborted) throw error })
   t.after(async () => { stream.abort(); await reading })
   await send("delegate: write /shared/approved.txt with approved | write /shared/stopped.txt with stopped")
+  await approveDelegation(2)
   const pending = await snapshot(2, "two children waiting for approval on the root")
   assert.ok(pending.every(item => item.sessionID === id && item.metadata.openworkChildSessionID && item.metadata.description.includes("Computer action:")))
   const yes = pending.find(item => item.metadata.path === "/shared/approved.txt")
@@ -180,10 +193,12 @@ test("native Cloud delegation shares the parent sandbox and keeps child access p
   await reading
 
   await send("delegate: delegate: read /shared/left.txt")
+  await approveDelegation(1)
   await until(t, "depth refusal reaches the parent", async () => JSON.stringify(await history(id)).includes("cannot delegate any further"))
   await idle("depth test settled")
 
   await send(`delegate: ${Array.from({ length: 5 }, (_, index) => `write /shared/bounded-${index}.txt with blocked`).join(" | ")}`)
+  await approveDelegation(4)
   const limited = await snapshot(4, "no more than four concurrent child approvals")
   await until(t, "concurrency refusal reaches the parent", async () => JSON.stringify(await history(id)).includes("can run 4 delegated tasks at once"))
   const afterStop = await queue("Echo exactly this marker: queued after root stop")
@@ -198,6 +213,7 @@ test("native Cloud delegation shares the parent sandbox and keeps child access p
   }
 
   await send("delegate: write /shared/restart.txt with must-not-replay")
+  await approveDelegation(1)
   const [restart] = await snapshot(1, "child paused before a write")
   const restartChild = restart.metadata.openworkChildSessionID
   const afterRestart = await queue("Echo exactly this marker: queued after child restart")

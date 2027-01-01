@@ -152,20 +152,34 @@ export function useWebCheckout(account: WebAccount, chat: string | null, refresh
       setResult(null);
     }
   };
-  return { pending, result, busy, error, start, verify, dismiss: () => { setError(""); setResult(null); } };
+  const dismiss = () => { setError(""); setResult(null); };
+  const dismissAttempt = () => {
+    if (lock.current || !currentWebAccount(account)) return;
+    const stored = pendingCheckout(scope);
+    if (pending && !pending.sessionId && stored?.reference === pending.reference && !stored.sessionId) {
+      remember(null);
+      refresh();
+    }
+    dismiss();
+  };
+  return { pending, result, busy, error, start, verify, dismiss, dismissAttempt };
 }
 
 type Checkout = ReturnType<typeof useWebCheckout>;
 
 export function WebReceipt({ checkout, close, details }: { checkout: Checkout; close: () => void; details?: WebSetupDetails }) {
-  const { pending, result, busy, error, start, verify, dismiss } = checkout;
+  const { pending, result, busy, error, start, verify, dismissAttempt } = checkout;
   if (!result && !pending && !error) return null;
   const product = pending?.product ?? result?.product;
   const name = product && productName(product);
   const state = result?.state;
   const offer = details?.offers.find(row => row.product === product);
+  const retry = pending && !pending.sessionId && offer && sameQuote(offer, pending) ? offer : null;
   const message = busy ? state === "starting" ? "Opening checkout…" : "Checking payment…"
-    : error || (state === "mismatch" ? "This return link doesn’t match a checkout in this tab and workspace. Check Billing in the original workspace."
+    : state === "mismatch" ? "This return link doesn’t match a checkout in this tab and workspace. Check Billing in the original workspace."
+    : pending && details && !details.canManageBilling ? "You no longer have billing access. Ask an admin to check this checkout."
+    : pending && !pending.sessionId && details && !retry ? "Checkout didn’t open and the offer changed. Dismiss this attempt to review your current options."
+    : error || (pending && !pending.sessionId ? "Checkout didn’t open. You can retry or dismiss this attempt."
     : state === "confirmed" ? product === "web" ? "Cloud computer is included now. Start it when you need it." : "OpenWork Models is ready. Choose a model in chat when you need it."
     : state === "expired" ? result?.canceled ? "Checkout canceled. You can keep chatting." : "Checkout expired. You can review the current price below."
     : state === "failed" ? "Payment didn’t go through. You can try again."
@@ -177,7 +191,7 @@ export function WebReceipt({ checkout, close, details }: { checkout: Checkout; c
     <div className="my-4 space-y-2 rounded-2xl bg-muted/60 p-4 text-sm">
       <p role="status">{message}</p>
       {!busy && <div className="flex flex-wrap gap-1">
-        {pending?.sessionId && <>
+        {pending?.sessionId && details?.canManageBilling !== false && <>
           <PublicPart path="session.webSetup.checkPayment" value={{}}>
             <Button type="button" className="h-11" variant="outline" onClick={() => void verify("check", pending)}>Check again</Button>
           </PublicPart>
@@ -185,11 +199,11 @@ export function WebReceipt({ checkout, close, details }: { checkout: Checkout; c
             <Button type="button" className="h-11" variant="ghost" onClick={() => void verify("withdraw", pending)}>Cancel checkout</Button>
           </PublicPart>}
         </>}
-        {pending && !pending.sessionId && offer && sameQuote(offer, pending) && <PublicPart path="session.webSetup.retryPayment" value={{}}>
-          <Button type="button" className="h-11" variant="outline" onClick={() => void start(offer)}>Retry checkout</Button>
+        {retry && <PublicPart path="session.webSetup.retryPayment" value={{}}>
+          <Button type="button" className="h-11" variant="outline" onClick={() => void start(retry)}>Retry checkout</Button>
         </PublicPart>}
-        {!pending && <PublicPart path="session.webSetup.dismissPayment" value={{}}>
-          <Button type="button" className="h-11" variant="ghost" onClick={dismiss}>Dismiss</Button>
+        {!pending?.sessionId && <PublicPart path="session.webSetup.dismissPayment" value={{}}>
+          <Button type="button" className="h-11" variant="ghost" onClick={dismissAttempt}>Dismiss</Button>
         </PublicPart>}
         <PublicPart path="session.webSetup.paymentReturn" value={{}}>
           <Button type="button" className="h-11" variant="ghost" onClick={close}>Back to chat</Button>

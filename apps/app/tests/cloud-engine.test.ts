@@ -1,6 +1,6 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { expect, jest, spyOn, test } from "bun:test";
-import { DenApiError } from "../src/app/lib/den";
+import { createDenClient, DenApiError } from "../src/app/lib/den";
 import { startSyncStreamLifecycle } from "../src/react-app/domains/session/sync/sync-stream-lifecycle";
 import { GATEWAY_QUOTA_ADAPTER, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
 import { createClientV2 } from "../src/app/lib/opencode-v2-adapter";
@@ -78,6 +78,61 @@ test("navigation cancels Cloud catalog reads and a restored page can read again"
     } finally {
       dispose();
       fetchSpy.mockRestore();
+    }
+  });
+});
+
+test("hosted page navigation cancels Den reads, preserves writes and renews reads on return", async () => {
+  await withWindow(async () => {
+    window.__OPENWORK_GATEWAY__ = { version: 1 };
+    const client = createDenClient({ baseUrl: "https://den.example.test", token: "test-session" });
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ features: { cloudChats: true } }));
+    try {
+      await client.getDeploymentFeatures();
+      await client.reportFeatureUsage("org-a", ["cloudChats"]);
+      const [read, write] = fetchSpy.mock.calls.map(call => call[1]?.signal);
+      expect(read?.aborted).toBe(false);
+      expect(write?.aborted).toBe(false);
+      window.dispatchEvent(new Event("beforeunload"));
+      expect(read?.aborted).toBe(true);
+      expect(write?.aborted).toBe(false);
+      await expect(client.getDeploymentFeatures()).rejects.toMatchObject({ name: "AbortError" });
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      window.dispatchEvent(new Event("pagehide"));
+      window.dispatchEvent(new Event("pageshow"));
+      expect(await client.getDeploymentFeatures()).toEqual({ cloudChats: true });
+      expect(fetchSpy.mock.calls[2]?.[1]?.signal?.aborted).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+test("a canceled browser navigation resumes Cloud reads, but a hidden page waits for pageshow", async () => {
+  await withWindow(async () => {
+    jest.useFakeTimers();
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}"));
+    const dispose = registerCloudEngine(registration);
+    try {
+      const read = cloudEngineFetchFor(baseUrl)!;
+      const url = `${baseUrl}/api/session`;
+      await read(url);
+      window.dispatchEvent(new Event("beforeunload"));
+      expect(fetchSpy.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+      await expect(read(url)).rejects.toMatchObject({ name: "AbortError" });
+      jest.advanceTimersByTime(2_000);
+      await read(url);
+      window.dispatchEvent(new Event("beforeunload"));
+      window.dispatchEvent(new Event("pagehide"));
+      jest.advanceTimersByTime(2_000);
+      await expect(read(url)).rejects.toMatchObject({ name: "AbortError" });
+      window.dispatchEvent(new Event("pageshow"));
+      await read(url);
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      dispose();
+      fetchSpy.mockRestore();
+      jest.useRealTimers();
     }
   });
 });

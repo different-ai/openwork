@@ -351,7 +351,7 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
       updateStatus("checking");
       setUser(null);
       updateVerifiedIdentity(null);
-      queryClient?.removeQueries({ queryKey: ["den"] });
+      queryClient?.removeQueries({ queryKey: ["den"], predicate: query => query.queryKey[1] !== "deployment-features" });
       handleSessionUpdated();
     };
     window.addEventListener("storage", checkSharedSession, true);

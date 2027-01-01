@@ -1,5 +1,11 @@
 [
   {
+    "file": "ee/apps/den-web/app/(den)/_components/auth-screen.tsx",
+    "owner": "WebAccountChoice",
+    "reviewer": "Dashboard platform",
+    "reason": "Only Den can display the retained account and ask whether to issue a Web sign-in grant or sign out. Replacing either control could hide the account or authorize the wrong identity."
+  },
+  {
     "file": "ee/apps/den-web/app/(den)/_components/computer-approval.tsx",
     "owner": "ComputerApproval",
     "reviewer": "Dashboard platform",

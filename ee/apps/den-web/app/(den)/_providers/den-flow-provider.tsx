@@ -112,6 +112,8 @@ type DenFlowContextValue = {
   continueSetup: (organizationId: string | null, route: string) => void;
   completeSetup: (organizationId: string) => Promise<boolean>;
   webAuthRequested: boolean;
+  chooseWebAccount: boolean;
+  continueWebSignIn: () => void;
   webAuthConfirmation: { host: string; organizationName: string } | null;
   confirmWebAuthHandoff: () => void;
   cancelWebAuthHandoff: () => void;
@@ -228,6 +230,7 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
   const desktopAuthScheme = continuation?.desktopScheme ?? "openwork";
   const setupPending = Boolean(user && continuation?.userId === user.id && continuation.setup);
   const [webAuthRequested, setWebAuthRequested] = useState(false);
+  const [chooseWebAccount, setChooseWebAccount] = useState(false);
   const [webAuthReturnUrl, setWebAuthReturnUrl] = useState<string | null>(null);
   const [desktopRedirectBusy, setDesktopRedirectBusy] = useState(false);
   const [desktopRedirectUrl, setDesktopRedirectUrl] = useState<string | null>(null);
@@ -400,6 +403,7 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
     }
 
     if (authenticatedUser) {
+      setChooseWebAccount(false);
       identifyPosthogUser(authenticatedUser);
       const analyticsPayload = {
         ...attempt,
@@ -1071,6 +1075,7 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
           desktopScheme: "openwork" }
       : stored);
     setWebAuthRequested(params.get("webAuth") === "1");
+    setChooseWebAccount(params.get("webAuth") === "1" && params.get("prompt") === "select_account");
     const requestedWebReturnUrl = params.get("webAuthReturn")?.trim() ?? "";
     setWebAuthReturnUrl(requestedWebReturnUrl || null);
 
@@ -1247,14 +1252,14 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
   }, [runtimeConfig, runtimeConfigLoaded, isSingleOrgMode, sessionHydrated, authBusy, desktopAuthRequested, user?.id, authToken, continuation?.userId, setupPending, pathname, desktopRedirectUrl, desktopRedirectBusy, desktopRedirectAttempted, desktopAuthScheme]);
 
   useEffect(() => {
-    if (!runtimeConfigLoaded || !sessionHydrated || !webAuthRequested || !user || webRedirectBusy || webRedirectAttempted
+    if (!runtimeConfigLoaded || !sessionHydrated || !webAuthRequested || chooseWebAccount || !user || authBusy || webRedirectBusy || webRedirectAttempted
       || pathname === "/join-org" || pathname === "/workspace-claim"
       || getPendingOrgInvitationId() || getPendingWorkspaceClaimToken()) {
       return;
     }
 
     void completeWebAuthHandoff();
-  }, [runtimeConfigLoaded, sessionHydrated, webAuthRequested, webAuthReturnUrl, user?.id, authToken, webRedirectBusy, webRedirectAttempted, pathname]);
+  }, [runtimeConfigLoaded, sessionHydrated, webAuthRequested, chooseWebAccount, webAuthReturnUrl, user?.id, authToken, authBusy, webRedirectBusy, webRedirectAttempted, pathname]);
 
   const showAuthFeedback = authInfo !== getAuthInfoForMode(authMode) || authError !== null;
 
@@ -1286,6 +1291,8 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
     continueSetup,
     completeSetup,
     webAuthRequested,
+    chooseWebAccount,
+    continueWebSignIn: () => setChooseWebAccount(false),
     webAuthConfirmation,
     confirmWebAuthHandoff: () => {
       void completeWebAuthHandoff(true);

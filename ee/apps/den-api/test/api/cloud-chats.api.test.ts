@@ -6,6 +6,7 @@ import { bootDen, field, startFakeHttpServer, summary, text, type Call } from ".
 
 const path = "/v1/cloud/chats"
 const chat = { sessionId: `ses_${"a".repeat(32)}`, title: "Quarterly plan" }
+const copiedChatId = `ses_${"b".repeat(32)}`
 const computersPath = `${path}/computers`
 const bindingPath = `${path}/${chat.sessionId}/computer`
 const cellSession = "/api/session"
@@ -50,6 +51,10 @@ const cell = await startFakeHttpServer(async (request, raw, response) => {
   calls.push({ method, url, owner: scope, body })
   if (unavailable) return json({ error: "private provider failure" }, 503)
   if (url.pathname === "/internal/history" && method === "POST") {
+    if (field(body, "sessionId") === copiedChatId) {
+      assert.equal(field(body, "mode"), "lookup")
+      return json({ copied: sessions.get(scope)?.has(copiedChatId) ?? false })
+    }
     assert.deepEqual(body, { mode: "lookup", sessionId: "ses_legacy" })
     return json({ copied: false })
   }
@@ -235,6 +240,41 @@ test("a free chat can send and read without a machine and cannot select managed 
   assert.equal(calls.length, count)
   assert.equal(calls.some(call => call.url.pathname === "/computers"), false)
   calls.length = 0
+})
+
+test("after a move, a free member can continue their copied chat and delegate new work without opening the old computer", async t => {
+  t.after(() => { calls.length = 0 })
+  const free = await den.createOrg(await den.signUp("Moved chat"), "Moved history")
+  const teammate = await den.newMember(free.owner, free.orgId, "Other member")
+  expectStatus(await enabled("cloudChats", true, free.orgId))
+  const caller = den.as(free.owner, free.orgId)
+  const sessionId = copiedChatId
+  const title = "Moved conversation"
+  expectStatus(await caller("POST", path, { sessionId, title }))
+  const scope = { organizationId: normalizeDenTypeId("organization", free.orgId), userId: free.owner.userId }
+  const act = (action: "read" | "send" | "create" | "status", body: object, userId = scope.userId) =>
+    executeRemoteSessionCapability({ ...scope, userId, action, body, hasWriteScope: true })
+  assert.equal((await act("read", { sessionId })).structuredContent?.title, title)
+  const sent = await act("send", { sessionId, prompt: "Continue here" })
+  const messageId = text(sent.structuredContent?.messageId, "continuation")
+  const moved = sessions.get(`${free.orgId}:${free.owner.userId}`)?.get(sessionId)
+  assert.deepEqual(moved?.messages.map(({ id, text }) => ({ id, text })), [{ id: messageId, text: "Continue here" }])
+  const states = (await act("status", { threads: [{ sessionId }], waitMs: 0 })).structuredContent?.threads
+  assert.ok(Array.isArray(states))
+  assert.equal(states[0].state, "waiting")
+  for (const other of [await act("read", { sessionId }, teammate.userId), await act("read", { sessionId: "ses_legacy" })]) {
+    assert.equal(other.structuredContent?.error, "openwork_web_access_required")
+  }
+  const delegated = await act("create", { title: "Separate task", prompt: "Plan ahead" })
+  assert.equal(delegated.structuredContent?.started, true)
+  assert.equal(delegated.structuredContent?.cloudChat, true)
+  const assigned = text(delegated.structuredContent?.sessionId, "delegated chat")
+  assert.equal((await act("read", { sessionId: assigned })).structuredContent?.title, "Separate task")
+  expectStatus(await enabled("cloudChats", false, free.orgId))
+  const before = calls.length
+  assert.equal((await act("read", { sessionId })).structuredContent?.error, "openwork_web_access_required")
+  assert.equal((await act("read", { sessionId: assigned })).structuredContent?.error, "feature_disabled")
+  assert.equal(calls.length, before)
 })
 
 test("an admin can independently disable a member's Web access", async () => {
