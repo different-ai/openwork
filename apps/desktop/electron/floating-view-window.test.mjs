@@ -194,3 +194,5 @@ describe("pop-out window navigation lockdown", () => {
     });
   }
 });
+
+await import("./native-theme.test.mjs");

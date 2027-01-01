@@ -2,7 +2,7 @@ import type { ReactNode } from "react"
 import type { Glyph } from "../contract"
 
 type Scope = "workspace" | "global"
-type Theme = "system" | "light" | "dark"
+type Theme = "system" | "light" | "dark" | "gray"
 type UpdateState = "idle" | "checking" | "available" | "blocked" | "unsupported" | "downloading" | "ready" | "error"
 
 export type Parts = {

@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { isThemeMode, type ThemeMode } from "@/app/theme";
 import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
 import { t } from "@/i18n";
@@ -13,10 +14,8 @@ import {
   LayoutSectionItemTitle,
 } from "../settings-layout";
 
-type ThemeMode = AppearanceViewProps["themeMode"];
-
 interface ThemeSectionProps
-  extends Pick<AppearanceViewProps, "busy" | "themeMode" | "setThemeMode"> {}
+  extends Pick<AppearanceViewProps, "busy" | "themeMode" | "setThemeMode" | "grayThemeEnabled"> {}
 
 export function ThemeSection(props: ThemeSectionProps) {
   return (
@@ -35,6 +34,7 @@ export function ThemeSection(props: ThemeSectionProps) {
         busy={props.busy}
         themeMode={props.themeMode}
         setThemeMode={props.setThemeMode}
+        grayThemeEnabled={props.grayThemeEnabled}
       />
 
       <PublicPart path="settings.appearance.theme.footnote" value={{ label: t("settings.theme_system_hint") }}>
@@ -51,6 +51,7 @@ interface ThemePickerProps {
   busy: boolean;
   themeMode: ThemeMode;
   setThemeMode: (value: ThemeMode) => void;
+  grayThemeEnabled?: boolean;
 }
 
 function ThemePicker(props: ThemePickerProps) {
@@ -60,7 +61,7 @@ function ThemePicker(props: ThemePickerProps) {
         value={[props.themeMode]}
         onValueChange={(value) => {
           const mode = value[0];
-          if (mode === "system" || mode === "light" || mode === "dark") props.setThemeMode(mode);
+          if (isThemeMode(mode)) props.setThemeMode(mode);
         }}
         disabled={props.busy}
         className={cn("w-full gap-6 max-w-xl", props.className)}
@@ -86,6 +87,13 @@ function ThemePicker(props: ThemePickerProps) {
           <ThemePreview value="dark" className="bg-black" />
           <ThemePickerLabel>{t("settings.theme_dark")}</ThemePickerLabel>
         </ThemePickerItem>
+        {props.grayThemeEnabled || props.themeMode === "gray" ? <ThemePickerItem
+          value="gray"
+          label={t("settings.theme_gray")}
+        >
+          <ThemePreview value="gray" />
+          <ThemePickerLabel>{t("settings.theme_gray")}</ThemePickerLabel>
+        </ThemePickerItem> : null}
       </ToggleGroup>
     </PublicPart>
   );
@@ -127,6 +135,14 @@ function ThemePreview(props: ThemePreviewProps) {
           <div className="flex h-full">
             <div className="w-1/2 bg-white" />
             <div className="w-1/2 bg-black" />
+          </div>
+        )}
+        {props.value === "gray" && (
+          <div className="flex h-full">
+            <div className="w-1/3 bg-(--palette-gray-frame)" />
+            <div className="flex w-2/3 items-end bg-(--palette-gray-page) p-2">
+              <div className="h-1/5 w-full rounded-full bg-(--palette-gray-field)" />
+            </div>
           </div>
         )}
       </div>
