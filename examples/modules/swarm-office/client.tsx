@@ -6,14 +6,19 @@ const briefs = [
   { requestId: "launch", title: "Launch checklist", prompt: "Make a short checklist for publishing a product walkthrough. Start with audio and captions." },
 ] as const
 
-const statusLabels = { idle: "Idle", working: "Working", needs_input: "Needs input", error: "Error" } as const
-const statuses = ["working", "needs_input", "idle", "error"] as const
+const statusLabels = { idle: "Idle", working: "Working", needs_input: "Needs input", stopped: "Stopped", error: "Error" } as const
+const statuses = ["working", "needs_input", "idle", "stopped", "error"] as const
 const rowStyle = { display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 } as const
 const fieldStyle = { border: "1px solid var(--border)", borderRadius: "var(--radius)", background: "var(--background)", color: "inherit", padding: "6px 8px" } as const
 
 type Brief = typeof briefs[number]
 type RequestId = Brief["requestId"]
 type OfficeProps = Pick<PageProps, "sessions" | "Button">
+
+function assignmentStatus(state?: ExtensionSessionState) {
+  if (state?.status === "error" && (state.errorCode === "aborted" || state.errorCode === "MessageAbortedError")) return "stopped"
+  return state?.status
+}
 
 function readStorage(key: string) {
   try { return localStorage.getItem(key) }
@@ -99,15 +104,16 @@ function Assignment({ brief, sessions, Button, chatRef, computerId, state, remem
   }
 
   const label = chatRef ? "Open chat" : "Start chat"
+  const status = assignmentStatus(state)
   return <section style={{ borderTop: "1px solid var(--border)", paddingBlock: 20 }}>
     <h2 style={{ fontWeight: 600 }}>{brief.title}</h2>
     <p style={{ marginBlock: 12 }}>{brief.prompt}</p>
     <div style={rowStyle}>
       <Button label={`${label}: ${brief.title}`} disabled={!sessions || opening} onClick={() => void visit()}>{label}</Button>
       {chatRef && <Button compact label={`Stop: ${brief.title}`} disabled={!sessions || stopping} onClick={() => void stop()}>Stop</Button>}
-      {state && <span role="status" data-status={state.status} style={rowStyle}>
-        <span style={{ background: "var(--muted)", borderRadius: "var(--radius)", padding: "2px 8px", fontSize: "var(--text-sm)", fontWeight: 500 }}>{statusLabels[state.status]}</span>
-        {state.latestStep && <span style={{ color: "var(--muted-foreground)" }}>{state.latestStep}</span>}
+      {status && <span role="status" data-status={status} style={rowStyle}>
+        <span style={{ background: "var(--muted)", borderRadius: "var(--radius)", padding: "2px 8px", fontSize: "var(--text-sm)", fontWeight: 500 }}>{statusLabels[status]}</span>
+        {state?.latestStep && <span style={{ color: "var(--muted-foreground)" }}>{state.latestStep}</span>}
       </span>}
       {statusUnavailable && <span role="status">Status unavailable</span>}
     </div>
@@ -184,7 +190,7 @@ function Goal({ sessions, Button }: OfficeProps) {
 
   const started = briefs.filter(({ requestId }) => refs[requestId]).length
   const counts = statuses.flatMap(status => {
-    const count = briefs.filter(({ requestId }) => states[requestId]?.status === status).length
+    const count = briefs.filter(({ requestId }) => assignmentStatus(states[requestId]) === status).length
     return count ? [`${count} ${status === "error" && count > 1 ? "errors" : statusLabels[status].toLowerCase()}`] : []
   })
   return <>
