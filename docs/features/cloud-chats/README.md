@@ -322,7 +322,7 @@ node --conditions=development --import tsx --test --test-concurrency=1 "$C/sync-
 
 `evals/proofs/phone-web-chat.proof.test.ts` uses an isolated Den, a local workerd chat worker and a deterministic model. It checks that an unpaid member can restore a draft, send one private message, reopen setup and return to the same reply. It requires `WORKERD_BIN` and `NODE_PATH` for the worker dependencies.
 
-![The same unpaid test workspace on a phone: the previous subscription prompt, the new composer and the local model’s reply after Send.](./phone-chat.png)
+![The same unpaid test workspace on a phone: the previous subscription prompt, the new composer and the reply from a local model after Send.](./phone-chat.png)
 
 ### Choose a Computer before the first task
 

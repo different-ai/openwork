@@ -32,6 +32,7 @@ const cell = await startFakeHttpServer((req, _raw, res) => {
 })
 const den = await bootDen({ env: {
   DEN_DEPLOYMENT: "cloud", DEN_GATEWAY_ORIGIN: origin, DEN_OPENWORK_WEB_ENABLED: "true",
+  DEN_AUDIT_CAPTURE_ENABLED: "true", DEN_AUDIT_SELF_HOSTED_ENABLED: "true",
   DEN_HEADLESS_RUNNER_URL: cell.url, DEN_HEADLESS_RUNNER_TOKEN: "test-runner-token-with-thirty-two-characters",
   OPENWORK_CHAT_CELL_URL: cell.url, OPENWORK_CHAT_CELL_TOKEN: "test-chat-cell", OPENWORK_CHAT_MODEL_ID: "local-test",
 } })
@@ -113,5 +114,10 @@ test("linking a DM only permits its sender to review, then explicitly share the 
     assert.equal(calls, 1)
     await revokeSlackInstallation(connection.id)
     assert.equal((await send("POST", path, read)).status, 404)
+    const audit = await den.auditStorageText()
+    assert.ok(audit.includes("cloud_chat.slack.review.requested"))
+    for (const privateValue of [input, answer, "First answer", eventId, thread, session, share.reply]) {
+      assert.equal(audit.includes(String(privateValue)), false, "Slack review content reached audit storage")
+    }
   } finally { globalThis.fetch = fetch }
 })
