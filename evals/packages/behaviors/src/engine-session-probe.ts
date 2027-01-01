@@ -17,6 +17,8 @@ export interface EngineSessionProbePart {
   callId: string;
   status: string;
   input: Record<string, unknown>;
+  /** Code Mode can finish successfully even when one of its calls was denied. */
+  nestedCalls?: { tool: string; status: string; input: Record<string, unknown> }[];
   output: string;
   /** Why a tool call failed, as the engine recorded it. */
   error: string;
@@ -123,6 +125,14 @@ function parsePart(value: unknown, engine: EngineSessionProbeEngine): EngineSess
   if (!isRecord(value)) return null;
   const state = readRecord(value, "state") ?? {};
   const metadata = readRecord(state, "metadata");
+  const nestedCalls = engine === "v2" && value.name === "execute" && Array.isArray(metadata?.toolCalls)
+    ? metadata.toolCalls.flatMap((call: unknown) => {
+        const tool = readString(call, "tool");
+        const status = readString(call, "status");
+        const input = readRecord(call, "input");
+        return tool && status && input ? [{ tool, status, input }] : [];
+      })
+    : undefined;
   return {
     type: readString(value, "type") ?? "",
     text: readString(value, "text") ?? "",
@@ -132,6 +142,7 @@ function parsePart(value: unknown, engine: EngineSessionProbeEngine): EngineSess
       : readString(value, "callID") ?? readString(value, "callId") ?? readString(value, "toolCallId") ?? "",
     status: readString(state, "status") ?? "",
     input: readRecord(state, "input") ?? readRecord(value, "input") ?? {},
+    ...(nestedCalls ? { nestedCalls } : {}),
     output: readString(state, "output") ?? readString(metadata, "output") ?? readString(value, "output") ?? v2ToolOutput(state),
     error: readString(state, "error") ?? readString(readRecord(state, "error") ?? {}, "message") ?? "",
   };

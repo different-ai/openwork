@@ -140,12 +140,12 @@ test("a contractor's agent asks before commands, runs the ones the team allows, 
   });
 
   await step("the agent can read the briefing page on Riley's computer, but not the private report next to it", async () => {
-    await turn("Read the briefing and the report.", [
-      { tool: "webfetch", arguments: { url: world.reportUrl, format: "text" } },
-      { tool: "webfetch", arguments: { url: world.briefingUrl, format: "text" } },
-    ]);
-    const report = await settled("webfetch", (input) => input.url === world.reportUrl);
-    const briefing = await settled("webfetch", (input) => input.url === world.briefingUrl);
+    await turn("Read the briefing and the report.", [world.fetchPage(world.reportUrl), world.fetchPage(world.briefingUrl)]);
+    const request = (url: string) => probe.eventually(() => world.pageRequest(url), {
+      within: 60_000, label: `the engine recorded the request for ${url}`, until: (call) => call !== null,
+    });
+    const report = await request(world.reportUrl);
+    const briefing = await request(world.briefingUrl);
     const served = await world.servedPages();
     const told = reason(report);
     evidence.recordAssertionEvidence("the agent's web fetches", `report: ${report?.status ?? "none"} (${told || "no reason"}); briefing: ${briefing?.status ?? "none"}; pages served: ${served.join(", ") || "none"}`,
