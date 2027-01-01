@@ -13,6 +13,7 @@ const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { createRoot } = await import("react-dom/client");
 const { WorkspaceSharing } = await import("../src/react-app/kernel/modules/workspace-sharing");
+const { GuestReview } = await import("../src/react-app/kernel/modules/workspace-guest-review");
 const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 const memberId = "om_01j00000000000000000000000";
@@ -45,7 +46,8 @@ const cursor = "b".repeat(64);
 const response = (body: WorkspaceResult) => Response.json(body);
 const sync = (data = snapshot()) => response({ kind: "sync", snapshot: data, revision: data.revision, cursor, online: [memberId] });
 const setup = () => workspaceHooks({
-  memberId, permissions: ["workspace.read", "workspace.write", "workspace.share", "workspace.presence", "workspace.agent"], current: () => current,
+  memberId, permissions: ["workspace.read", "workspace.write", "workspace.share", "workspace.presence", "workspace.agent",
+    "workspace.guests", "workspace.app"], current: () => current,
   async send(body, signal) {
     const input = workspaceRequest.parse(JSON.parse(body));
     expect(input.memberId).toBe(memberId);
@@ -154,6 +156,93 @@ test("changing recipient clears the proposed grant and an item editor cannot del
     window.confirm = original;
     await act(async () => panel.unmount());
   }
+});
+
+test("a guest review waits for the owner and clears visible fields when the recipient changes", async () => {
+  const email = "outside@example.test";
+  const states: boolean[] = [];
+  let saved = false;
+  const data: WorkspaceSnapshot = { ...snapshot(), role: "admin", externalSharing: true };
+  const page = {
+    name: "Project", rows: [{ id: row.id, path: ["data", "notes", row.id], collection: "notes",
+      data: { text: "Chosen item", optional: null, sent: false }, revision: 3, canUpdate: true, canDelete: false }],
+    creatable: [],
+  };
+  answer = async op => op.op === "previewGuest" ? response({ kind: "guestPreview", preview: {
+    mode: "app", sponsor: { name: "Host", memberId }, email, ended: 0, page,
+    expiresAt: new Date(Date.now() + 86_400_000).toISOString(), revision: 3,
+  } }) : op.op === "inviteApp" ? response({ kind: "saved", id, revision: 4 })
+    : sync(data);
+  await show();
+  const { space } = await settled("ready");
+  const el = document.createElement("div");
+  const panel = createRoot(el);
+  const draw = (recipient: string) => act(async () => panel.render(<GuestReview space={space} email={recipient}
+    access={{ resources: [{ path: ["data", "notes"], access: ["read", "update"] }] }}
+    onPendingChange={busy => states.push(busy)} onSaved={() => { saved = true; }} />));
+  const click = async (label: string) => act(async () => {
+    Array.from(el.querySelectorAll("button")).find(item => item.textContent === label)!.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  try {
+    await draw(email);
+    await click("Preview guest access");
+    expect(states).toEqual([true, false]);
+    expect(el.textContent).toContain("Chosen item");
+    expect(el.textContent).toContain("notes · View and edit");
+    expect(Array.from(el.querySelectorAll("dd"), field => field.textContent)).toEqual(["Chosen item", "null", "false"]);
+    await draw("different@example.test");
+    expect(el.textContent).not.toContain("Chosen item");
+    expect(el.textContent).not.toContain("Create guest link");
+    expect(saved).toBe(false);
+    await draw(email);
+    await click("Preview guest access");
+    await click("Create guest link");
+    expect(saved).toBe(true);
+    expect(states).toEqual([true, false, true, false, true, false]);
+    expect(calls.filter(operation => operation.op === "inviteApp")).toHaveLength(1);
+  } finally {
+    await act(async () => panel.unmount());
+  }
+});
+
+test("a guest review stays read-only until confirmation and pins the exact email, rules and revision", async () => {
+  const email = "review@example.test";
+  const path = ["data", "notes", row.id];
+  const replace = crypto.randomUUID();
+  const preview = {
+    mode: "app", sponsor: { name: "Host", memberId }, email, replace, ended: 0,
+    expiresAt: new Date(Date.now() + 86_400_000).toISOString(), revision: 3, page: {
+      name: "Review", rows: [{ id: row.id, path, data: row.data, revision: 3, collection: row.collection,
+        canUpdate: false, canDelete: false }], creatable: [],
+    },
+  } as const;
+  const data: WorkspaceSnapshot = { ...snapshot(), role: "admin", externalSharing: true };
+  answer = async op => op.op === "previewGuest" ? Response.json({ kind: "guestPreview", preview })
+    : op.op === "inviteApp" ? response({ kind: "saved", id, revision: 4 }) : sync(data);
+  await show();
+  const { space } = await settled("ready");
+  const selection = [...path];
+  const access = { resources: [{ path: selection, access: "viewer" }], expiresIn: "1d" } as const;
+  await expect(space.previewGuest("other@example.test", access)).rejects.toThrow("latest guest preview");
+  await expect(space.previewGuest(email, "notes")).rejects.toThrow("latest guest preview");
+  const review = await space.previewGuest(email, access);
+  selection.splice(1);
+  expect(review.page.rows[0].data).toEqual(row.data);
+  expect(calls.filter(input => input.op === "inviteApp")).toHaveLength(0);
+  await act(async () => review.confirm());
+  expect(calls.filter(input => input.op === "inviteApp")).toEqual([{
+    op: "inviteApp", workspaceId: id, revision: 3, replace, email, resources: [{ path, access: "viewer" }], expiresIn: "1d",
+  }]);
+  answer = async () => sync({ ...snapshot(), role: "admin", externalSharing: true, revision: 4 });
+  await act(async () => {
+    await space.refresh();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  await expect(review.confirm()).rejects.toThrow("latest guest preview");
+  current = false;
+  await expect(review.confirm()).rejects.toThrow("access");
+  expect(calls.filter(input => input.op === "inviteApp")).toHaveLength(1);
 });
 
 test("an access check is scoped to the current member, workspace revision and selected record", async () => {

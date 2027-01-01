@@ -243,7 +243,7 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
 
   app.post("/v1/org/extensions/:id/:revision/:digest/workspaces/read", describeRoute({
     "x-mcp": false, tags, security, summary: "Read a shared extension workspace",
-    description: "List available workspaces and models, or sync visible records, presence and the conversation.",
+    description: "List workspaces and models, or sync visible records, presence and the conversation. Authorized owners can also check a member's access and preview guest permissions without changing a grant.",
     responses: workspaceResponses,
   }), orgMemberRoute(), directSession, enabled, paramValidator(pinParams), limitJson(64 * 1024), moduleJson(workspaceRead), c =>
     workspace(c, c.req.valid("param"), c.req.valid("json")))

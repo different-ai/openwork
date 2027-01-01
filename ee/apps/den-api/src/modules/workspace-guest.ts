@@ -16,8 +16,8 @@ import { resolvePermissionsForMember } from "../permissions/resolve.js"
 import { createSignalWaiter, onWorkspaceChange, signalWorkspaceChange } from "../remote-sessions/work-signal.js"
 import { sessionTokenMatches } from "../session-token.js"
 import { withDeadlockRetry } from "../utils/deadlock-retry.js"
-import { appPage, writeGuestRecord } from "./workspace-app-page.js"
-import { projection } from "./workspace-records.js"
+import { writeGuestRecord } from "./workspace-app-page.js"
+import { appPage, collectionPage } from "./workspace-projection.js"
 import { denied, requireBindings, scoped, type Scope, type Tx } from "./workspace-access.js"
 
 async function activeSponsor(tx: Tx, scope: Scope, releaseRevision: number, bundle: boolean) {
@@ -91,8 +91,7 @@ export async function guestRequest(id: string, principal: { userId: string; sess
     signal.throwIfAborted()
     const state = workspaceState.parse(space.state)
     if (input.op === "view") {
-      const rows = projection(state, [{ path: ["data", grant.collection], access: "viewer" }]).rows
-        .filter(row => !row.parent && row.collection === grant.collection)
+      const { rows } = collectionPage(space.name, grant.collection, state)
       const visible = { name: space.name, collection: grant.collection, rows: rows.map(({ id, data }) => ({ id, data })) }
       const cursor = createHash("sha256").update(JSON.stringify(visible)).digest("hex")
       return cursor === after ? { cursor } : workspaceGuestView.parse({ ...visible, cursor })

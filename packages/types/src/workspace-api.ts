@@ -54,6 +54,26 @@ export type GuestRecord = {
   canUpdate: boolean
   canDelete: boolean
 }
+export type GuestPreview = {
+  sponsor: { memberId: string; name: string }
+  email: string
+  mode: "collection" | "app"
+  revision: number
+  expiresAt: string
+  replace?: string
+  ended: number
+  page: Pick<GuestPageProps, "name" | "rows" | "creatable">
+  confirm(): Promise<void>
+}
+export type GuestReviewProps = {
+  space: Workspace
+  email: string
+  access: string | Invitation
+  linkId?: string
+  disabled?: boolean
+  onPendingChange?(busy: boolean): void
+  onSaved(): void
+}
 export type GuestPageProps = {
   name: string
   rows: readonly GuestRecord[]
@@ -93,6 +113,7 @@ export type Workspace = {
   setAgentAccess(access: Access | null): Promise<void>
   revoke(memberId: string): Promise<void>
   invite(email: string, access: string | Invitation): Promise<void>
+  previewGuest(email: string, access: string | Invitation, linkId?: string): Promise<GuestPreview>
   changeGuest(id: string, access: Access): Promise<void>
   withdraw(id: string): Promise<void>
   delete(): Promise<void>
