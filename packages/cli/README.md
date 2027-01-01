@@ -836,6 +836,10 @@ Members can run `extensions why` to check their own access. Restart Desktop or r
 
 Use `openwork extensions client ./provider --shared --out ./client/provider.d.ts` to generate types for functions published by a second extension. The [browser walkthrough](../docs/extensions/live-services.mdx) connects a live view and a read-only Cloud chat computer. It requires a reviewed private operator binding.
 
+Create a small shared notebook with `openwork extensions init my-notes`. Choose a new or empty directory. Add `--dry-run` to list the files first. In the new folder run `npm test`, then `openwork extensions build . --out release.json` and `openwork extensions review release.json`. These steps run offline with Node.js 24.24 or newer in the 24.x series. The installed CLI includes a portable compiler. It accepts the same client and guest imports as the source checkout and does not run the project's setup scripts.
+
+The [workspace guide](../docs/extensions/workspaces.mdx) explains the optional browser example and the difference between preview data and installed records. Review the digest and permissions before installing the release.
+
 The alpha CLI can [build typed model behaviors](../docs/extensions/model-behaviors.mdx) outside the OpenWork repository. Generate type declarations in your extension directory with `openwork extensions sdk --out openwork.d.ts`. Build and inspect a portable release before choosing an audience.
 
 ```sh

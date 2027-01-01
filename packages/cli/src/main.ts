@@ -253,6 +253,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     ui: { usage: `preview ui --revision <revision> --edit <json> ${UI_SURFACE} [--dry-run]`, summary: "Propose one UI change for a person to review in the local app", run: async (context) => (await import("./commands/modules.ts")).previewUI(context) },
   },
   extensions: {
+    init: { usage: "extensions init <directory> [--dry-run]", summary: "Start a typed shared notes project with a local fixture and tests", run: async (context) => (await import("./commands/extension-init.ts")).init(context) },
     sdk: { usage: "extensions sdk --out <openwork.d.ts>", summary: "Generate types for model behaviors, workspaces and live channels", run: async (context) => (await import("./commands/extensions.ts")).sdk(context) },
     build: { usage: "extensions build <dir> --out <release.json>", summary: "Build an alpha extension from local source without running it", run: async (context) => (await import("./commands/extensions.ts")).build(context) },
     client: { usage: "extensions client <source> [--shared] --out <backend.d.ts>", summary: "Generate types for openwork:backend and published services", run: async (context) => (await import("./commands/extensions.ts")).client(context) },
