@@ -3,7 +3,7 @@ import * as JSX from "react/jsx-runtime";
 import * as ReactDOM from "react-dom";
 import * as modules from "@openwork/ui/modules";
 import {
-  assignmentChat, assignmentFollowUp, CHANNEL_FRAME_TYPE, extensionCatalog, extensionInvocation, extensionSessionRequest, extensionSessionResult, extensionSnapshot, sha256, verifyExtensionRelease,
+  CHANNEL_FRAME_TYPE, extensionCatalog, extensionInvocation, extensionSessionCreate, extensionSessionFollowUp, extensionSessionRequest, extensionSessionResult, extensionSnapshot, sha256, verifyExtensionRelease,
   type ExtensionCatalog, type ExtensionPin,
 } from "@openwork/types/extensions";
 import { z } from "zod";
@@ -170,14 +170,14 @@ export function extensionSession(client: Client, organizationId: string, userId:
             if (response.status === 400) return new Error("Check the chat request and try again.");
             if (response.status === 409) {
               if (code === "computer_unavailable") return new Error("The selected computer is unavailable. Check that it’s online and try again.");
-              if (code === "computer_conflict") return new Error("This assignment is already linked to a different computer.");
+              if (code === "computer_conflict") return new Error("This chat is already linked to a different computer.");
               if (code === "chat_unavailable") return new Error("This chat could not be found in Cloud chats.");
               if (code === "chat_not_confirmed" && op === "send") {
                 return new Error("Couldn’t confirm this follow-up. Check Cloud chats before resending.");
               }
             }
             switch (op) {
-              case "create": return new Error("Couldn’t confirm this chat. Check Cloud chats before retrying the same assignment.");
+              case "create": return new Error("Couldn’t confirm this chat. Check Cloud chats before retrying.");
               case "send": return new Error("Couldn’t confirm this follow-up. Check Cloud chats before resending.");
               case "stop": return new Error("Couldn’t stop this chat. Try again.");
               case "computers": return new Error("Couldn’t load available computers. Try again.");
@@ -206,7 +206,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
             storageKey,
             async create(input) {
               check(current, signal);
-              const chat = assignmentChat.parse({ ...input, requestId: input.requestId ?? crypto.randomUUID() });
+              const chat = extensionSessionCreate.parse({ ...input, requestId: input.requestId ?? crypto.randomUUID() });
               if (document.hidden) throw new Error("Open OpenWork to start a chat.");
               let computerLabel: string | undefined;
               if (chat.computerId) {
@@ -238,7 +238,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
             },
             async send(ref, input) {
               check(current, signal);
-              const followUp = assignmentFollowUp.parse({ ...input, requestId: input.requestId ?? crypto.randomUUID() });
+              const followUp = extensionSessionFollowUp.parse({ ...input, requestId: input.requestId ?? crypto.randomUUID() });
               const result = await requestChat({ op: "send", memberId, ref, ...followUp });
               if (result.op !== "send") throw unavailable();
               return {
