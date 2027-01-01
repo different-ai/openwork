@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { PublicPart } from "@openwork/ui/modules"
 import type { PageProps, WorkspaceItem } from "./contract"
 
 type Props = Pick<PageProps, "Button" | "items"> & {
@@ -29,13 +30,19 @@ export function MemberLink({ Button, items, label, target }: Props) {
     } finally { wait(false) }
   }
   return <>
-    <Button label={label} title="For members with access" busy={busy} disabled={busy} onClick={() => void copy()}>
-      {link?.copied ? "Copied" : "Copy link"}
-    </Button>
+    <PublicPart path="app.extensions.memberLink.copy" value={{
+      label: link?.copied ? "Copied" : "Copy link", title: "For members with access", disabled: busy, copied: !!link?.copied, invoke: () => void copy(),
+    }}>
+      {part => <Button label={label} title={part.title} busy={busy} disabled={busy} onClick={part.invoke}>{part.label}</Button>}
+    </PublicPart>
     {error && <span role="alert">{error}</span>}
     {link && <span role="status">
-      <a href={link.url} target="_blank" rel="noopener noreferrer">Open member link</a> · Access stays the same.
-      {!link.copied && <input readOnly aria-label="Member link" value={link.url} onFocus={event => event.target.select()} />}
+      <PublicPart path="app.extensions.memberLink.open" value={{ label: "Open member link" }}>
+        {part => <a href={link.url} target="_blank" rel="noopener noreferrer">{part.label}</a>}
+      </PublicPart> · Access stays the same.
+      {!link.copied && <PublicPart path="app.extensions.memberLink.manual" value={{ label: "Member link" }}>
+        {part => <input readOnly aria-label={part.label} value={link.url} onFocus={event => event.target.select()} />}
+      </PublicPart>}
     </span>}
   </>
 }

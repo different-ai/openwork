@@ -4,6 +4,7 @@ import { StrictMode, act, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { compose, createPartHost, PublicPart, PublicParts, useFloatingSurface, useModuleServices, usePartRef, usePrimitives, type ComponentServices, type UI } from "@openwork/ui/modules";
 import { inspectPresentation } from "../src/react-app/kernel/modules/presentation";
+import { MemberLink } from "@openwork/ui/modules";
 
 const needsDom = !GlobalRegistrator.isRegistered && typeof document === "undefined";
 const priorAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
@@ -14,6 +15,44 @@ beforeAll(() => {
 afterAll(async () => {
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", priorAct);
   if (needsDom) await GlobalRegistrator.unregister();
+});
+
+test("member link labels restore independently without losing the private copy fallback", async () => {
+  const app = { id: "desk", version: "4", name: "Office" };
+  const plan = (copy: boolean) => compose({ ...app, sources: [{ ...app, entry: "ui.tsx", digest: "v4", files: [], permissions: [], features: {
+    layout: { ui: { app: { extensions: { memberLink: {
+      ...(copy && { copy: { label: "Share address" } }), open: { label: "Reopen" }, manual: { label: "Select address" },
+    } } } } },
+  } }] }, { app, workspaceId: "a", recording: false }).parts;
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  const host = createPartHost();
+  const environment = { host };
+  const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const url = "https://example.test/session?openwork-item=private";
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async () => { throw new Error("Copy blocked"); } } });
+  try {
+    await act(async () => root.render(<PublicParts environment={environment}>
+      <MemberLink label="Copy note link" Button={props => <button onClick={props.onClick}>{props.children}</button>}
+        items={{ target: null, url: async () => url, open() {} }} target={() => ({ workspaceId: "a" })} />
+    </PublicParts>));
+    expect(el.textContent).toBe("Copy link");
+    await act(async () => host.commit(plan(true)));
+    expect(el.textContent).toBe("Share address");
+    await act(async () => { el.querySelector("button")?.click(); });
+    expect(el.querySelector("input")?.getAttribute("aria-label")).toBe("Select address");
+    expect(el.querySelector("input")?.value).toBe(url);
+    await act(async () => host.commit(plan(false)));
+    expect(el.querySelector("button")?.textContent).toBe("Copy link");
+    expect(el.querySelector("a")?.textContent).toBe("Reopen");
+    await act(async () => host.commit(new Map()));
+    expect(el.querySelector("a")?.textContent).toBe("Open member link");
+    expect(el.querySelector("input")?.value).toBe(url);
+  } finally {
+    await act(async () => root.unmount());
+    if (previous) Object.defineProperty(navigator, "clipboard", previous);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
 });
 
 const path = "sidebar.viewSwitch";
