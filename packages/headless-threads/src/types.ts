@@ -1,3 +1,5 @@
+import type { GatewayModelError } from "@openwork/types/den/gateway-model-errors";
+
 /** Model selection, in OpenWork's server casing (`providerId`/`modelId`). */
 export interface HeadlessThreadModel {
   providerId: string;
@@ -60,6 +62,8 @@ export interface HeadlessThreadMessageError {
   message: string;
   retryable: boolean | null;
   statusCode?: number;
+  source?: "openwork_gateway";
+  code?: GatewayModelError;
 }
 
 export interface HeadlessThreadUsage {

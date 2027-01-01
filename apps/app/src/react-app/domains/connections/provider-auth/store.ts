@@ -1436,7 +1436,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       return;
     }
     try {
-      const providers = await createDenClient({ baseUrl: settings.baseUrl, token }).listOrgUsableGatewayProviders(orgId);
+      const providers = await createDenClient({ baseUrl: settings.baseUrl, apiBaseUrl: settings.apiBaseUrl, token }).listOrgUsableGatewayProviders(orgId);
       if (isCurrent() && read === liveInventoryRead) {
         rememberManagedGatewayProviders(scope, providers);
         if (publishLive) mutateState((current) => ({ ...current, liveGatewayProviders: providers, liveGatewaySyncedAt: Date.now() }));

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { GATEWAY_MODEL_ERRORS, gatewayModelFailure } from "@openwork/types/den/gateway"
+import { GATEWAY_MODEL_ERRORS, gatewayModelFailure } from "@openwork/types/den/gateway-model-errors"
 import {
   connectionBlockerFromToolCalls,
   connectionBlockerMessage,

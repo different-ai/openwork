@@ -4,14 +4,15 @@ import { createDenClient, isDenSessionSnapshotCurrent, readDenSettings } from "@
 import { dispatchGatewayInventoryChanged, subscribeChatDefaults, subscribeProviderCatalogChanges } from "@/app/lib/provider-events";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { isWindowInView, subscribeWindowInView } from "@/react-app/infra/window-in-view";
-import { providerCatalogQueryKey, providerListQueryKey } from "@/react-app/infra/provider-list-query";
+import { gatewayAssignmentsQueryKey, providerCatalogQueryKey, providerListQueryKey } from "@/react-app/infra/provider-list-query";
 import { useCloudEngine } from "@/react-app/kernel/cloud-engine-registration";
 import { useDesktopConfig } from "./desktop-config-provider";
 import { useOrgFeatureState } from "./use-org-feature";
 
-export function refreshCloudModels(client: QueryClient, baseUrl: string) {
+export function refreshCloudModels(client: QueryClient, baseUrl: string, organizationId: string) {
   void client.invalidateQueries({ queryKey: providerListQueryKey({ baseUrl }).slice(0, 2) });
   void client.invalidateQueries({ queryKey: providerCatalogQueryKey({ baseUrl }).slice(0, 2) });
+  void client.invalidateQueries({ queryKey: gatewayAssignmentsQueryKey(organizationId) });
   void client.invalidateQueries({ queryKey: ["den", "cloud-chat-composer"] });
 }
 
@@ -62,13 +63,13 @@ export function useChatModelSync(active: boolean) {
     const settings = readDenSettings();
     if (settings.activeOrgId !== engine.orgId || settings.authToken !== engine.token) return emptySnapshot;
     const unsubscribeDefaults = subscribeChatDefaults(() => {
-      if (isDenSessionSnapshotCurrent(settings)) refreshCloudModels(client, engine.baseUrl);
+      if (isDenSessionSnapshotCurrent(settings)) refreshCloudModels(client, engine.baseUrl, engine.orgId);
     });
     if (!health) return unsubscribeDefaults;
     const update = () => {
       if (!isDenSessionSnapshotCurrent(settings)) return;
       void refresh();
-      refreshCloudModels(client, engine.baseUrl);
+      refreshCloudModels(client, engine.baseUrl, engine.orgId);
     };
     const unsubscribe = subscribeProviderCatalogChanges(scope => {
       if (scope.reason === "native" || scope.reason === "reconnect" || scope.reason === "model_failure") update();

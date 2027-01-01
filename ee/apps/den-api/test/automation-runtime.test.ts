@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { after, test, type TestContext } from "node:test"
 import { createHeadlessRunnerClient } from "@openwork-ee/headless-protocol"
+import { createHeadlessThreadClient, toTranscript } from "@openwork/headless-threads"
 import { AUTOMATION_CLOUD_DEFAULT_MODEL } from "@openwork/types/automations"
 import { GATEWAY_MODEL_ERRORS } from "@openwork/types/den/gateway"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
@@ -18,7 +19,7 @@ process.env.OPENWORK_DEV_MODE ??= "1"
 process.env.OTEL_SDK_DISABLED = "true"
 
 const { executeHeadlessAgent } = await import("../src/automations/headless-agent-executor.js")
-const { connectHealth } = await import("../src/automations/cloud-agent-executor.js")
+const { connectHealth, cloudAgentTurnFailure } = await import("../src/automations/cloud-agent-executor.js")
 const { PreferenceRefusal } = await import("../src/model-preferences/resolve.js")
 const { CloudAgentGatewayAccessError } = await import("../src/workbot/gateway-model.js")
 const { client, readClient } = await import("../src/db.js")
@@ -82,6 +83,39 @@ function cloudComputer() {
   }
   return { input, options, controller, issued, revoked, released }
 }
+
+test("the Cloud computer pauses on a rejected key and records only the safe explanation and usage", async () => {
+  const code = "openwork_gateway_member_key_rejected"
+  const responseBody = JSON.stringify({ error: { source: "openwork_gateway", code, message: "private provider text" } })
+  const thread = createHeadlessThreadClient({
+    baseUrl: "https://worker.example", workspaceId: "workspace", engine: "v2", token: "fixture",
+    fetch: async (url, init) => {
+      assert.equal(init?.method, "GET")
+      if (url.endsWith("/active")) return Response.json({ data: {} })
+      if (url.endsWith("/ses_run")) return Response.json({ data: { id: "ses_run" } })
+      assert.ok(new URL(url).pathname.endsWith("/ses_run/message"))
+      return Response.json({ data: [
+        { id: "msg_reply", type: "assistant", error: { type: "api", message: "private body", responseBody },
+          tokens: { input: 123, output: 4 }, cost: 0.01 },
+        { id: "msg_prompt", type: "user", text: "Report" },
+      ] })
+    },
+  })
+  const waited = await thread.waitForThread("ses_run", { timeoutMs: 1_000 })
+  assert.equal(waited.outcome, "failed")
+  assert.ok(waited.terminalError)
+  const transcript = toTranscript(waited.snapshot)
+  assert.deepEqual(transcript.terminalError, waited.terminalError)
+  const result = cloudAgentTurnFailure({ error: waited.terminalError, transcript })
+  if (result.ok) assert.fail("Expected the run to pause")
+  assert.equal(result.code, "model_access_lost")
+  assert.equal(result.needsAttention, true)
+  assert.equal(result.retryable, false)
+  assert.equal(result.message, GATEWAY_MODEL_ERRORS[code])
+  assert.equal(result.events?.at(-1)?.payload.message, result.message)
+  assert.deepEqual(result.usage, { inputTokens: 123, outputTokens: 4, costMicros: 10_000 })
+  assert.doesNotMatch(JSON.stringify(result), /private/)
+})
 
 test("Cloud computer obtains separate scoped credentials even when the saved sign-in is stale", async () => {
   const f = cloudComputer()

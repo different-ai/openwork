@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import { GatewayProviderQuota } from "./gateway-provider-quota";
 import { useChatEngineClient } from "@/react-app/domains/models/use-chat-engine-client";
+import { usePersonalDefaultOptions } from "@/react-app/domains/models/use-pre-workspace-gateway-models";
 import { cloudMcpModelContext } from "@/react-app/domains/connections/cloud-mcp-model-context";
 import { newChatDefaultModel, orgDefaultModelForEngine } from "@/react-app/domains/models/org-default-model";
 import { modelTitle } from "@/react-app/domains/models/model-catalog";
@@ -1410,6 +1411,12 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     importedProviders: providerAuthSnapshot.importedCloudProviders,
     gatewayInventory: liveGatewayProviders,
   });
+  const personalOptions = usePersonalDefaultOptions({
+    enabled: route.tab === "preferences" && hostedRuntime === "workspace" && Boolean(chatModelSettings.save) && !chatModelSettings.localOnly,
+    inventory: providerAuthSnapshot.liveGatewaySyncedAt === null ? null : liveGatewayProviders,
+    options: modelPicker.actionOptions,
+    disabledProviders,
+  });
   const modelProfileId = useWorkspaceModelProfile();
   const workspaceDefaultScope = workspaceModelScope({
     profileId: modelProfileId,
@@ -2763,7 +2770,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         return (
           <PreferencesView
             scope={appScope}
-            modelOptions={modelPicker.actionOptions}
+            modelOptions={personalOptions}
             busy={busy}
             linkOpenDestination={local.prefs.linkOpenDestination}
             onLinkOpenDestinationChange={(linkOpenDestination) => {

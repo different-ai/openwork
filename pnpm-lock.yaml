@@ -2105,6 +2105,9 @@ importers:
       '@opencode-ai/sdk':
         specifier: ^1.18.15
         version: 1.18.18
+      '@openwork/types':
+        specifier: workspace:*
+        version: link:../types
       zod:
         specifier: ^4.6.6
         version: 4.6.6

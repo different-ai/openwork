@@ -81,6 +81,18 @@ export function buildModelCatalog(input: ModelCatalogInput): ModelCatalog {
   return { known, options: withAutoDefaultPin(listed, input.autoStatus) };
 }
 
+export function personalDefaultOptions(
+  options: readonly ModelOption[],
+  assigned: readonly ModelOption[],
+  disabledProviders: readonly string[],
+): readonly ModelOption[] {
+  const disabled = new Set(disabledProviders);
+  return [
+    ...options.filter(option => !/^ipr_/i.test(option.providerID) && !(option.providerID === "openwork" && option.modelID.startsWith("gwm_"))),
+    ...assigned.filter(option => !disabled.has(option.providerID)),
+  ];
+}
+
 export function resolveNewChatModel(input: {
   configured: { model: ModelRef | null; variant: string | null };
   options: readonly Pick<ModelOption, "providerID" | "modelID" | "isFree" | "disabled" | "gatewayAuthorization" | "problem">[];

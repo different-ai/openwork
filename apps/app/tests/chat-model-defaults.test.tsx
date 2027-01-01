@@ -1,6 +1,6 @@
-import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { ModelOption, ModelRef } from "../src/app/types";
@@ -10,10 +10,12 @@ if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 const { chatStartMessage, markChatStart, personalChoice, resolveChatStart, sameChatModel } = await import("../src/react-app/kernel/chat-defaults");
-const { buildModelCatalog } = await import("../src/react-app/domains/models/catalog");
+const { buildModelCatalog, personalDefaultOptions } = await import("../src/react-app/domains/models/catalog");
+const { usePersonalDefaultOptions } = await import("../src/react-app/domains/models/use-pre-workspace-gateway-models");
+const { DenAuthContext } = await import("../src/react-app/kernel/den-auth-context");
 const { refreshCloudModels, watchModelInventory } = await import("../src/react-app/domains/cloud/use-chat-model-sync");
 const { cachedDesktopConfig } = await import("../src/react-app/domains/cloud/desktop-config-provider");
-const { writeCachedDenDesktopConfig } = await import("../src/app/lib/den");
+const { writeCachedDenDesktopConfig, clearDenSession, writeDenSettings } = await import("../src/app/lib/den");
 const { providerCatalogQueryKey, providerListQueryKey } = await import("../src/react-app/infra/provider-list-query");
 const { useDeviceDefaultModel, saveDeviceDefaultModel } = await import("../src/react-app/kernel/model-config");
 const { useModelContinuation } = await import("../src/react-app/domains/session/surface/model-recovery");
@@ -41,6 +43,80 @@ const base = {
   configured: { ...team, source: "team" as const }, settings: { locked: false, personal: null },
   cloud: false, ready: true, deployment: saved(picked),
 };
+
+test("Preferences uses assigned models during engine startup and respects warnings, disabled providers and withdrawals", () => {
+  const assigned = [option(team), option(personal, { problem: "Key rejected" })];
+  expect(personalDefaultOptions([], assigned, [])).toEqual(assigned);
+  const runtime = [option(workspace), option(free), option(team), option(personal), option(picked),
+    option({ providerID: "openwork", modelID: team.modelID }, { providerInstanceId: team.providerID })];
+  expect(personalDefaultOptions(runtime, assigned, [team.providerID])).toEqual([
+    option(workspace), option(free), assigned[1]!,
+  ]);
+  expect(personalDefaultOptions(runtime, [], [])).toEqual([option(workspace), option(free)]);
+});
+
+test("Preferences loads usable assignments before the local engine and responds to the current organization only", async () => {
+  const client = new QueryClient();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const identity = { organizationId: "org-a", principalId: "member" };
+  const suffix = "0".repeat(26);
+  const id = `gwm_${suffix}_${suffix}_${suffix}`;
+  const assigned = {
+    id: "ipr_team", providerId: "fixture", name: "Team", source: "openwork_gateway", credentialStatus: "ready",
+    models: [{ id, name: "Assigned", config: { id }, upstreamModelId: "model", modelGroupId: `gmg_${suffix}`,
+      modelGroupName: "Default", credentialSetId: `gcs_${suffix}`, credentialSetName: "Shared" }],
+  };
+  const requests: Array<[string, string | null]> = [];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    requests.push([url.origin + url.pathname + url.search, new Headers(init?.headers).get("x-openwork-org-id")]);
+    return Response.json({ inferenceProviders: requests.length === 1 ? [assigned] : [] });
+  });
+  type Inputs = Parameters<typeof usePersonalDefaultOptions>[0];
+  function Choices(input: Inputs) {
+    return <span>{usePersonalDefaultOptions(input).map(option => option.title).join(",")}</span>;
+  }
+  const render = (overrides: Partial<Inputs> = {}) => act(async () => root.render(
+    <QueryClientProvider client={client}>
+      <DenAuthContext.Provider value={{ status: "signed_in", user: null, isSignedIn: true, verifiedIdentity: identity,
+        error: null, refresh: async () => {} }}>
+        <Choices enabled inventory={null} disabledProviders={[]} options={[]} {...overrides} />
+      </DenAuthContext.Provider>
+    </QueryClientProvider>,
+  ));
+  const expectChoices = async (text: string) => {
+    for (let i = 0; i < 50 && host.textContent !== text; i++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    }
+    expect(host.textContent).toBe(text);
+  };
+  try {
+    const settings = { baseUrl: "https://den.example.test", activeOrgId: "org-a", authToken: "fixture" };
+    writeDenSettings(settings, { persistBootstrap: false });
+    await render({ enabled: false, options: [option(paid)] });
+    expect(host.textContent).toBe(paid.modelID);
+    await render({ inventory: [], options: [option(team)] });
+    expect(host.textContent).toBe("");
+    expect(requests).toHaveLength(0);
+    await render({ options: [option(team)] });
+    await expectChoices("Assigned");
+    await act(async () => refreshCloudModels(client, "engine", "org-b"));
+    expect(requests).toEqual([["https://den.example.test/api/den/v1/inference-providers?scope=usable", "org-a"]]);
+    await act(async () => refreshCloudModels(client, "engine", "org-a"));
+    await expectChoices("");
+    expect(requests).toHaveLength(2);
+    await act(async () => writeDenSettings({ ...settings, activeOrgId: "org-b" }, { persistBootstrap: false }));
+    await render({ options: [option(team)] });
+    expect(requests).toHaveLength(2);
+    expect(host.textContent).toBe("");
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    clearDenSession({ includeBaseUrls: true });
+    fetch.mockRestore();
+  }
+});
 
 test("an explicit chat and Everyone’s lock outrank saved project, workspace and device choices without modifying them", () => {
   const defaults = { ...base, project: saved(project), workspace: saved(workspace), device: saved(personal) };
@@ -181,7 +257,7 @@ test("a cloud model change invalidates the active engine and composer without di
   const affected = [...keys("engine"), ["den", "cloud-chat-composer", "org", "member"]];
   const others = [...keys("other"), ["den", "remote-sessions"]];
   for (const queryKey of [...affected, ...others]) client.setQueryData(queryKey, {});
-  refreshCloudModels(client, "engine");
+  refreshCloudModels(client, "engine", "org");
   for (const key of affected) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
   for (const key of others) expect(client.getQueryState(key)?.isInvalidated).toBe(false);
   client.clear();

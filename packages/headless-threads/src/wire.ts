@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { gatewayThreadFailure } from "./errors.js";
 
 import type {
   HeadlessThread,
@@ -146,11 +147,14 @@ function stringField(records: Array<Record<string, unknown> | null>, keys: strin
 }
 
 function toMessageError(value: unknown): HeadlessThreadMessage["error"] {
+  if (value == null) return null;
+  const gateway = gatewayThreadFailure(value);
   const outer = record(value);
-  if (!outer) return null;
+  if (!outer) return gateway;
   const data = record(outer.data);
   const cause = record(data?.cause);
   const statusCode = [outer.statusCode, data?.statusCode].find((status) => typeof status === "number");
+  if (gateway) return { ...gateway, ...(typeof statusCode === "number" ? { statusCode } : {}) };
   return {
     name: stringField([outer, data, cause], ["name", "code", "type"]) ?? "ExecutionError",
     message: stringField([outer, data, cause], ["message", "error", "detail"]) ?? "The agent turn failed.",
