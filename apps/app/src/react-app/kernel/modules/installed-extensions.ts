@@ -145,12 +145,12 @@ export function extensionSession(client: Client, organizationId: string, userId:
         if (!release.client || started) throw unavailable();
         started = true;
         if (release.servicePermissions) dependencies.set(pin.id, new Set(release.servicePermissions.map(key => key.split(".")[1])));
-        const send = async (body: string, request: AbortSignal, path: string) => {
+        const send = async (body: string, request: AbortSignal, path: string, timeoutMs = 40_000) => {
           check(current, signal);
           const response = await client.requestOrganization(organizationId, location(pin) + path, {
             method: "POST", headers: { "Content-Type": "application/json" }, body,
             signal: AbortSignal.any([signal, request]),
-          }, 40_000);
+          }, timeoutMs);
           check(current, signal);
           return response;
         };
@@ -158,30 +158,78 @@ export function extensionSession(client: Client, organizationId: string, userId:
         if (purpose) {
           const storageKey = await sha256(JSON.stringify([organizationId, memberId, pin.id]));
           check(current, signal);
+          const sessionError = async (op: string, response: Response) => {
+            const payload: unknown = await response.json().catch(() => null);
+            const code = payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string"
+              ? payload.error
+              : undefined;
+            if ([401, 403, 404].includes(response.status)) {
+              if (code === "computer_not_allowed") return new Error("This computer isn’t available for Cloud chats.");
+              return new Error("Check your extension and Cloud chat access.");
+            }
+            if (response.status === 400) return new Error("Check the chat request and try again.");
+            if (response.status === 409) {
+              if (code === "computer_unavailable") return new Error("The selected computer is unavailable. Check that it’s online and try again.");
+              if (code === "computer_conflict") return new Error("This assignment is already linked to a different computer.");
+              if (code === "chat_unavailable") return new Error("This chat could not be found in Cloud chats.");
+              if (code === "chat_not_confirmed" && op === "send") {
+                return new Error("Couldn’t confirm this follow-up. Check Cloud chats before resending.");
+              }
+            }
+            switch (op) {
+              case "create": return new Error("Couldn’t confirm this chat. Check Cloud chats before retrying the same assignment.");
+              case "send": return new Error("Couldn’t confirm this follow-up. Check Cloud chats before resending.");
+              case "stop": return new Error("Couldn’t stop this chat. Try again.");
+              case "computers": return new Error("Couldn’t load available computers. Try again.");
+              case "find":
+              case "open": return new Error("Couldn’t open this chat. Try again.");
+              default: return new Error("Couldn’t check chat status. Try again.");
+            }
+          };
           const requestChat = async (input: unknown, requestSignal?: AbortSignal) => {
             const effectiveSignal = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
-            const body = JSON.stringify(extensionSessionRequest.parse(input));
-            const response = await send(body, effectiveSignal, "/sessions");
-            if ([401, 403, 404].includes(response.status)) throw new Error("Check your extension and Cloud chat access.");
-            if (!response.ok) throw new Error("Couldn’t confirm this chat. Check Cloud chats before retrying the same assignment.");
+            const parsed = extensionSessionRequest.parse(input);
+            const response = await send(JSON.stringify(parsed), effectiveSignal, "/sessions", 50_000);
+            if (!response.ok) throw await sessionError(parsed.op, response);
             const result = extensionSessionResult.parse(await response.json());
             check(current, effectiveSignal);
             return result;
+          };
+          const listComputers = async (requestSignal?: AbortSignal) => {
+            const effective = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
+            check(current, effective);
+            const result = await requestChat({ op: "computers", memberId }, requestSignal);
+            if (result.op !== "computers") throw unavailable();
+            return result.computers;
           };
           sessions = navigate => ({
             storageKey,
             async create(input) {
               check(current, signal);
-              const chat = assignmentChat.parse(input);
-              if (document.hidden || !navigator.userActivation?.isActive) throw new Error("Start a chat from a button in OpenWork.");
+              const chat = assignmentChat.parse({ ...input, requestId: input.requestId ?? crypto.randomUUID() });
+              if (document.hidden) throw new Error("Open OpenWork to start a chat.");
+              let computerLabel: string | undefined;
+              if (chat.computerId) {
+                const listed = await listComputers().catch(() => null);
+                computerLabel = listed?.find(item => item.id === chat.computerId)?.label ?? "Selected computer";
+              }
               const finish = beginPermissionPrompt();
               if (!finish) throw new Error("Finish the current permission request first.");
               try {
-                if (!await confirmChat(pin.name, purpose, chat, signal)) throw new Error("Chat cancelled.");
+                if (!await confirmChat(pin.name, purpose, { title: chat.title, prompt: chat.prompt, computerLabel }, signal)) {
+                  throw new Error("Chat cancelled.");
+                }
               } finally { finish(); }
               const result = await requestChat({ op: "create", memberId, ...chat });
               if (result.op !== "create") throw unavailable();
               return { ref: result.ref };
+            },
+            async find(requestId, options) {
+              const effective = options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
+              check(current, effective);
+              const result = await requestChat({ op: "find", memberId, requestId }, options?.signal);
+              if (result.op !== "find") throw unavailable();
+              return result.ref ? { ref: result.ref } : null;
             },
             async open(ref) {
               const result = await requestChat({ op: "open", memberId, ref });
@@ -190,15 +238,17 @@ export function extensionSession(client: Client, organizationId: string, userId:
             },
             async send(ref, input) {
               check(current, signal);
-              const followUp = assignmentFollowUp.parse(input);
-              if (document.hidden || !navigator.userActivation?.isActive) throw new Error("Send a follow-up from a button in OpenWork.");
+              const followUp = assignmentFollowUp.parse({ ...input, requestId: input.requestId ?? crypto.randomUUID() });
               const result = await requestChat({ op: "send", memberId, ref, ...followUp });
               if (result.op !== "send") throw unavailable();
-              return { alreadyPresent: result.alreadyPresent };
+              return {
+                ...(result.alreadyPresent !== undefined ? { alreadyPresent: result.alreadyPresent } : {}),
+                ...(result.queued ? { queued: true as const, ...(result.position !== undefined ? { position: result.position } : {}) } : {}),
+                ...(result.steered ? { steered: true as const } : {}),
+              };
             },
             async stop(ref) {
               check(current, signal);
-              if (document.hidden || !navigator.userActivation?.isActive) throw new Error("Stop a chat from a button in OpenWork.");
               const result = await requestChat({ op: "stop", memberId, ref });
               if (result.op !== "stop") throw unavailable();
               return { stopped: result.stopped };
@@ -207,15 +257,11 @@ export function extensionSession(client: Client, organizationId: string, userId:
               const effective = options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
               check(current, effective);
               const result = await requestChat({ op: "get", memberId, ref }, options?.signal);
-              if (result.op !== "get") throw unavailable();
+              if (result.op !== "get" || !("state" in result)) throw unavailable();
               return result.state;
             },
             async computers(options) {
-              const effective = options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
-              check(current, effective);
-              const result = await requestChat({ op: "computers", memberId }, options?.signal);
-              if (result.op !== "computers") throw unavailable();
-              return result.computers;
+              return listComputers(options?.signal);
             },
             subscribe(ref, onState, options) {
               const sub = new AbortController();
@@ -238,6 +284,10 @@ export function extensionSession(client: Client, organizationId: string, userId:
                     if (combined.aborted || !current()) break;
                     if (result.op !== "get") throw unavailable();
                     failures = 0;
+                    if ("unchanged" in result) {
+                      lastVersion = result.version;
+                      continue;
+                    }
                     if (lastVersion === undefined || result.state.version !== lastVersion || result.state.changed) {
                       lastVersion = result.state.version;
                       try {
@@ -248,6 +298,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
                     }
                   } catch (err) {
                     if (combined.aborted || !current()) break;
+                    lastVersion = undefined;
                     void reportError(err);
                     if (err instanceof Error && (err.message.includes("Check your extension") || err.message.includes("unavailable"))) break;
                     if (combined.aborted || !current()) break;

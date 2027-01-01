@@ -1,5 +1,5 @@
 import { REMOTE_SESSION_STATUS_WAIT_MAX_MS, remoteSessionThreadStateSchema } from "@openwork/types/automations"
-import { cloudChatBindingSchema, cloudChatComputersSchema } from "@openwork/types/den/remote-sessions"
+import { cloudChatBindingSchema, cloudChatComputersSchema, cloudChatDeliveryReceiptSchema } from "@openwork/types/den/remote-sessions"
 import { sha256, type ExtensionSessionRequest, type ExtensionSessionResult, type ExtensionSessionStatus } from "@openwork/types/extensions"
 import { z } from "zod"
 import { organizationFeatureEnabled } from "../features.js"
@@ -21,6 +21,7 @@ const statusThread = z.object({
   version: z.string(),
   changed: z.boolean().optional(),
   stale: z.boolean().optional(),
+  pending: z.object({ kind: z.string(), questionCount: z.number().int().positive().optional() }).nullish(),
   error: z.object({ code: z.string() }).nullish(),
 })
 const statusPayload = z.object({ threads: z.array(z.unknown()) })
@@ -47,8 +48,12 @@ export async function assignmentSession(
     signal.throwIfAborted()
   }
 
-  async function readSession(sessionId: string) {
+  async function readSession(sessionId: string, allowMissing = false) {
     const response = await chatCellEngineRequest(scope, { method: "GET", path: `/api/session/${sessionId}`, signal })
+    if (response.status === 404 && allowMissing) {
+      await response.body?.cancel()
+      return null
+    }
     if (!response.ok) {
       await response.body?.cancel()
       throw new InstallationError(response.status === 404 ? 409 : 503, "chat_unavailable")
@@ -95,18 +100,30 @@ export async function assignmentSession(
     await check()
     return {
       op: "computers",
-      computers: parsed.data.computers.map(({ id, label, online, kind }) => ({ id, label, online, ...(kind ? { kind } : {}) })),
+      computers: parsed.data.computers.map(({ id, label, online, kind, startsWhenNeeded }) => ({
+        id, label, online,
+        ...(kind ? { kind } : {}),
+        ...(startsWhenNeeded === true ? { startsWhenNeeded } : {}),
+      })),
     }
   }
 
   const derive = (kind: string, value: string) => sha256(JSON.stringify(["extension-chat-v1", organizationId, memberId, pin.id, kind, value]))
-  const ref = input.op === "create" ? await derive("assignment", input.requestId) : input.ref
+  const ref = input.op === "create" || input.op === "find" ? await derive("assignment", input.requestId) : input.ref
   const key = await derive("thread", ref)
   const sessionId = `ses_${key.slice(0, 32)}`
+
+  if (input.op === "find") {
+    await requireWebAccess()
+    const data = await readSession(sessionId, true)
+    await check()
+    return { op: "find", ref: data ? ref : null }
+  }
 
   if (input.op === "open") {
     await requireWebAccess()
     const data = await readSession(sessionId)
+    if (!data) throw new InstallationError(409, "chat_unavailable")
     await check()
     return { op: "open", sessionId, title: data.title }
   }
@@ -117,7 +134,6 @@ export async function assignmentSession(
     }
     const created = await cloudChatOperation(scope, { kind: "create", chat: { sessionId, title: input.title } }, cloud)
     if (created.status !== 200) throw new InstallationError(created.status, created.payload.error)
-    await check()
     let expectedBindingRevision: string | null = null
     if (input.computerId !== undefined) {
       const existing = await readBinding(sessionId, true)
@@ -142,18 +158,19 @@ export async function assignmentSession(
         if (!parsed.success || parsed.data.computerId !== input.computerId) throw new InstallationError(503, "chat_unavailable")
         expectedBindingRevision = parsed.data.revision
       }
-      await check()
     }
-    const messageId = `msg_${key.slice(32)}`
-    const { structuredContent: receipt } = await executeRemoteSessionCapability({
-      ...scope, action: "send", cloudOnly: true, hasWriteScope: true,
-      body: { sessionId, messageId, prompt: input.prompt, expectedBindingRevision },
-    }, cloud)
-    if (receipt?.state !== "accepted" || receipt.sessionId !== sessionId || receipt.messageId !== messageId) {
-      throw new InstallationError(409, "chat_not_confirmed")
+    if (input.prompt !== undefined) {
+      await check()
+      const messageId = `msg_${key.slice(32)}`
+      const { structuredContent: receipt } = await executeRemoteSessionCapability({
+        ...scope, action: "send", cloudOnly: true, hasWriteScope: true,
+        body: { sessionId, messageId, prompt: input.prompt, expectedBindingRevision },
+      }, cloud)
+      if (receipt?.state !== "accepted" || receipt.sessionId !== sessionId || receipt.messageId !== messageId) {
+        throw new InstallationError(409, "chat_not_confirmed")
+      }
     }
     signalCloudChatChanged(scope, sessionId)
-    await check()
     return { op: "create", ref }
   }
 
@@ -166,13 +183,23 @@ export async function assignmentSession(
     const messageId = `msg_${followUpKey.slice(0, 32)}`
     const { structuredContent: receipt } = await executeRemoteSessionCapability({
       ...scope, action: "send", cloudOnly: true, hasWriteScope: true,
-      body: { sessionId, messageId, prompt: input.prompt, expectedBindingRevision: binding?.revision ?? null },
+      body: {
+        sessionId, messageId, prompt: input.prompt,
+        expectedBindingRevision: binding?.revision ?? null,
+        ...(input.delivery ? { delivery: input.delivery } : {}),
+      },
     }, cloud)
+    const delivery = input.delivery ? cloudChatDeliveryReceiptSchema.safeParse(receipt) : null
+    if (delivery?.success && delivery.data.messageId === messageId) {
+      signalCloudChatChanged(scope, sessionId)
+      return "queued" in delivery.data
+        ? { op: "send", ref, queued: true, position: delivery.data.position }
+        : { op: "send", ref, steered: true }
+    }
     if (receipt?.state !== "accepted" || receipt.sessionId !== sessionId || receipt.messageId !== messageId) {
       throw new InstallationError(409, "chat_not_confirmed")
     }
     signalCloudChatChanged(scope, sessionId)
-    await check()
     return { op: "send", ref, alreadyPresent: receipt.alreadyPresent === true }
   }
 
@@ -187,7 +214,6 @@ export async function assignmentSession(
       throw new InstallationError(503, "chat_unavailable")
     }
     signalCloudChatChanged(scope, sessionId)
-    await check()
     return { op: "stop", ref, stopped: result.structuredContent.accepted === true || result.structuredContent.stopped === true }
   }
 
@@ -207,11 +233,18 @@ export async function assignmentSession(
   const thread = parsed.data
   if (thread.error?.code === "unknown_session") throw new InstallationError(409, "chat_unavailable")
   if (thread.error?.code === "openwork_web_access_required") throw new InstallationError(403, "forbidden")
-  if (thread.error?.code === "cloud_not_available" || thread.stale || !thread.state) throw new InstallationError(503, "chat_unavailable")
+  if (thread.error?.code === "cloud_not_available" || thread.stale) throw new InstallationError(503, "chat_unavailable")
+  if (thread.changed === false && !thread.state) {
+    await check()
+    return { op: "get", unchanged: true, version: thread.version }
+  }
+  if (!thread.state) throw new InstallationError(503, "chat_unavailable")
   const status = assignmentStatus[thread.state]
   const waitingFor = status === "needs_input" && (thread.waitingFor === "permission" || thread.waitingFor === "question")
     ? thread.waitingFor
     : null
+  const questionCount = waitingFor === "question" ? (thread.pending?.questionCount ?? null) : null
+  const errorCode = status === "error" && thread.error?.code ? thread.error.code.slice(0, 64) : null
   const computersOn = await organizationFeatureEnabled(organizationId, "computers")
   const binding = computersOn ? await readBinding(sessionId) : null
   await check()
@@ -226,6 +259,8 @@ export async function assignmentSession(
       computerId: binding?.computerId ?? null,
       version: thread.version,
       ...(typeof thread.changed === "boolean" ? { changed: thread.changed } : {}),
+      ...(questionCount !== null ? { questionCount } : {}),
+      ...(errorCode !== null ? { errorCode } : {}),
     },
   }
 }

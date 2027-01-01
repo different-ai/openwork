@@ -766,7 +766,6 @@ test("assignment links are opt-in and a late response cannot navigate after revo
   await selected.activate();
   const sessions = selected.sessions?.(navigate);
   if (!sessions) throw new Error("Missing assignment methods");
-  await expect(sessions.create({ requestId: "one", title: "Brief", prompt: "Read it" })).rejects.toThrow("button");
   const open = sessions.open("a".repeat(64));
   await started.promise;
   current = false;
@@ -776,22 +775,25 @@ test("assignment links are opt-in and a late response cannot navigate after revo
   expect(navigate).not.toHaveBeenCalled();
 });
 
-test("assignment session controls enforce user activation for send and stop, read status and list computers", async () => {
+test("assignment session controls work without transient user activation, support find/delivery and list computers", async () => {
   const office = { ...release, sessions: "Start a chat for a brief." };
   const target = { ...pin, digest: await extensionDigest(office) };
   const ref = "a".repeat(64);
   const { memberId } = actor;
-  const followUp = { requestId: "f1", prompt: "More detail" };
+  const followUp = { requestId: "f.1/step", prompt: "More detail" };
   const state = { ref, title: "Brief", status: "working", waitingFor: null, latestStep: "Searching", computerId: null, version: "v1" };
-  const computers = [{ id: "computer-1", label: "Work Mac", online: true, kind: "member_machine" }];
-  const bodies: unknown[] = [];
+  const computers = [{ id: "computer-1", label: "Work Mac", online: true, kind: "member_machine", startsWhenNeeded: true }];
+  const bodies: Record<string, unknown>[] = [];
   const assignment = mock(async (request: Request) => {
     expect(request.method).toBe("POST");
     expect(new URL(request.url).pathname).toBe(`/v1/org/extensions/${target.id}/${target.revision}/${target.digest}/sessions`);
-    const body = await request.json();
+    const body = await request.json() as Record<string, unknown>;
     bodies.push(body);
     switch (body.op) {
-      case "send": return Response.json({ op: "send", ref, alreadyPresent: false });
+      case "find": return Response.json({ op: "find", ref: body.requestId === "missing" ? null : ref });
+      case "send": return body.delivery === "queue"
+        ? Response.json({ op: "send", ref, queued: true, position: 2 })
+        : Response.json({ op: "send", ref, alreadyPresent: false });
       case "stop": return Response.json({ op: "stop", ref, stopped: true });
       case "get": return Response.json({ op: "get", state });
       case "computers": return Response.json({ op: "computers", computers });
@@ -804,33 +806,28 @@ test("assignment session controls enforce user activation for send and stop, rea
   await selected.activate();
   const sessions = selected.sessions?.(mock(() => {}));
   if (!sessions) throw new Error("Missing assignment methods");
-  const was = Object.getOwnPropertyDescriptor(navigator, "userActivation");
   try {
-    Object.defineProperty(navigator, "userActivation", { value: { isActive: false }, configurable: true });
-    await expect(sessions.send(ref, followUp)).rejects.toThrow("button");
-    await expect(sessions.stop(ref)).rejects.toThrow("button");
-    expect(assignment).not.toHaveBeenCalled();
-
-    Object.defineProperty(navigator, "userActivation", { value: { isActive: true }, configurable: true });
+    expect(await sessions.find("missing")).toBeNull();
+    expect(await sessions.find("interviews")).toEqual({ ref });
     expect(await sessions.send(ref, followUp)).toEqual({ alreadyPresent: false });
+    expect(await sessions.send(ref, { prompt: "Queued detail", delivery: "queue" })).toEqual({ queued: true, position: 2 });
     expect(await sessions.stop(ref)).toEqual({ stopped: true });
-
-    Object.defineProperty(navigator, "userActivation", { value: { isActive: false }, configurable: true });
     expect(await sessions.get(ref)).toEqual(state);
     expect(await sessions.computers()).toEqual(computers);
-    expect(bodies).toEqual([
-      { op: "send", memberId, ref, ...followUp },
-      { op: "stop", memberId, ref },
-      { op: "get", memberId, ref },
-      { op: "computers", memberId },
-    ]);
+    expect(bodies[0]).toEqual({ op: "find", memberId, requestId: "missing" });
+    expect(bodies[1]).toEqual({ op: "find", memberId, requestId: "interviews" });
+    expect(bodies[2]).toEqual({ op: "send", memberId, ref, ...followUp });
+    expect(bodies[3]).toMatchObject({ op: "send", memberId, ref, prompt: "Queued detail", delivery: "queue" });
+    expect(typeof bodies[3]?.requestId).toBe("string");
+    expect(bodies[4]).toEqual({ op: "stop", memberId, ref });
+    expect(bodies[5]).toEqual({ op: "get", memberId, ref });
+    expect(bodies[6]).toEqual({ op: "computers", memberId });
   } finally {
-    if (was) Object.defineProperty(navigator, "userActivation", was); else Reflect.deleteProperty(navigator, "userActivation");
     selected.dispose();
   }
 });
 
-test("assignment session subscribe delivers state changes and stops cleanly on unsubscribe or revocation", async () => {
+test("assignment session subscribe handles unchanged polls cleanly and stops on unsubscribe or revocation", async () => {
   const office = { ...release, sessions: "Start a chat for a brief." };
   const target = { ...pin, digest: await extensionDigest(office) };
   const ref = "a".repeat(64);
@@ -847,9 +844,10 @@ test("assignment session subscribe delivers state changes and stops cleanly on u
     bodies.push(await request.json());
     switch (bodies.length) {
       case 1: return Response.json({ op: "get", state: v1State });
-      case 2: return Response.json({ op: "get", state: v2State });
-      case 3: polling.resolve(request); return pendingPoll.promise;
-      case 4: restarting.resolve(request); return pendingRestart.promise;
+      case 2: return Response.json({ op: "get", unchanged: true, version: "v1" });
+      case 3: return Response.json({ op: "get", state: v2State });
+      case 4: polling.resolve(request); return pendingPoll.promise;
+      case 5: restarting.resolve(request); return pendingRestart.promise;
       default: throw new Error("Unexpected assignment poll");
     }
   });
@@ -865,7 +863,12 @@ test("assignment session subscribe delivers state changes and stops cleanly on u
   try {
     const unsubscribe = sessions.subscribe(ref, onState, { onError });
     const poll = await polling.promise;
-    expect(bodies).toEqual([query, { ...query, afterVersion: "v1", waitMs: 20_000 }, { ...query, afterVersion: "v2", waitMs: 20_000 }]);
+    expect(bodies).toEqual([
+      query,
+      { ...query, afterVersion: "v1", waitMs: 20_000 },
+      { ...query, afterVersion: "v1", waitMs: 20_000 },
+      { ...query, afterVersion: "v2", waitMs: 20_000 },
+    ]);
     expect(poll.signal.aborted).toBe(false);
     unsubscribe();
     expect(poll.signal.aborted).toBe(true);
@@ -873,11 +876,11 @@ test("assignment session subscribe delivers state changes and stops cleanly on u
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(onState.mock.calls).toEqual([[v1State], [v2State]]);
     expect(onError).not.toHaveBeenCalled();
-    expect(assignment).toHaveBeenCalledTimes(3);
+    expect(assignment).toHaveBeenCalledTimes(4);
 
     sessions.subscribe(ref, onState, { onError });
     const restarted = await restarting.promise;
-    expect(bodies[3]).toEqual(query);
+    expect(bodies[4]).toEqual(query);
     expect(restarted.signal.aborted).toBe(false);
     current = false;
     selected.dispose();
@@ -886,7 +889,7 @@ test("assignment session subscribe delivers state changes and stops cleanly on u
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(onState.mock.calls).toEqual([[v1State], [v2State]]);
     expect(onError).not.toHaveBeenCalled();
-    expect(assignment).toHaveBeenCalledTimes(4);
+    expect(assignment).toHaveBeenCalledTimes(5);
   } finally {
     selected.dispose();
     pendingPoll.resolve(Response.error());

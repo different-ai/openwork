@@ -15,6 +15,16 @@ type Brief = typeof briefs[number]
 type RequestId = Brief["requestId"]
 type OfficeProps = Pick<PageProps, "sessions" | "Button">
 
+function readStorage(key: string) {
+  try { return localStorage.getItem(key) }
+  catch { return null }
+}
+
+function writeStorage(key: string, value: string) {
+  try { localStorage.setItem(key, value) }
+  catch {}
+}
+
 function Assignment({ brief, sessions, Button, chatRef, computerId, state, rememberChat, reportState }: OfficeProps & {
   brief: Brief
   chatRef?: string
@@ -23,7 +33,9 @@ function Assignment({ brief, sessions, Button, chatRef, computerId, state, remem
   rememberChat(requestId: RequestId, ref: string): void
   reportState(requestId: RequestId, state: ExtensionSessionState | undefined): void
 }) {
-  const [busy, setBusy] = useState(false)
+  const [opening, setOpening] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [stopping, setStopping] = useState(false)
   const [feedback, setFeedback] = useState("")
   const [followUp, setFollowUp] = useState("")
   const [statusUnavailable, setStatusUnavailable] = useState(false)
@@ -42,42 +54,48 @@ function Assignment({ brief, sessions, Button, chatRef, computerId, state, remem
     })
   }, [sessions, chatRef, requestId, reportState])
 
-  async function act(action: () => Promise<void>, fallback: string) {
-    setBusy(true)
-    setFeedback("")
-    try { await action() }
-    catch (cause) { setFeedback(cause instanceof Error ? cause.message : fallback) }
-    finally { setBusy(false) }
-  }
-
   async function visit() {
-    if (!sessions || busy) return
-    await act(async () => {
-      if (chatRef) return sessions.open(chatRef)
+    if (!sessions || opening) return
+    setOpening(true)
+    setFeedback("")
+    try {
+      if (chatRef) {
+        await sessions.open(chatRef)
+        return
+      }
       const { ref } = await sessions.create(computerId ? { ...brief, computerId } : brief)
       rememberChat(requestId, ref)
       await sessions.open(ref)
-    }, "Couldn’t open this chat.")
+    } catch (cause) {
+      setFeedback(cause instanceof Error ? cause.message : "Couldn’t open this chat.")
+    } finally { setOpening(false) }
   }
 
-  const canStop = state?.status === "working" || state?.status === "needs_input"
-
   async function stop() {
-    if (!sessions || !chatRef || busy || !canStop) return
-    await act(async () => {
+    if (!sessions || !chatRef || stopping) return
+    setStopping(true)
+    setFeedback("")
+    try {
       const { stopped } = await sessions.stop(chatRef)
       setFeedback(stopped ? "Chat stopped." : "No active work to stop.")
-    }, "Couldn’t stop this chat.")
+    } catch (cause) {
+      setFeedback(cause instanceof Error ? cause.message : "Couldn’t stop this chat.")
+    } finally { setStopping(false) }
   }
 
   async function send() {
     const prompt = followUp.trim()
-    if (!sessions || !chatRef || busy || !prompt) return
-    await act(async () => {
-      await sessions.send(chatRef, { requestId: `${requestId}-followup-${Date.now()}`, prompt })
+    if (!sessions || !chatRef || sending || !prompt) return
+    setSending(true)
+    setFeedback("")
+    try {
+      const delivery = state?.status === "working" ? "queue" as const : undefined
+      const result = await sessions.send(chatRef, { prompt, ...(delivery ? { delivery } : {}) })
       setFollowUp("")
-      setFeedback("Follow-up sent.")
-    }, "Couldn’t send the follow-up.")
+      setFeedback(result.queued ? "Follow-up queued." : "Follow-up sent.")
+    } catch (cause) {
+      setFeedback(cause instanceof Error ? cause.message : "Couldn’t send the follow-up.")
+    } finally { setSending(false) }
   }
 
   const label = chatRef ? "Open chat" : "Start chat"
@@ -85,8 +103,8 @@ function Assignment({ brief, sessions, Button, chatRef, computerId, state, remem
     <h2 style={{ fontWeight: 600 }}>{brief.title}</h2>
     <p style={{ marginBlock: 12 }}>{brief.prompt}</p>
     <div style={rowStyle}>
-      <Button label={`${label}: ${brief.title}`} disabled={!sessions || busy} onClick={() => void visit()}>{label}</Button>
-      {chatRef && <Button compact label={`Stop: ${brief.title}`} disabled={!sessions || busy || !canStop} onClick={() => void stop()}>Stop</Button>}
+      <Button label={`${label}: ${brief.title}`} disabled={!sessions || opening} onClick={() => void visit()}>{label}</Button>
+      {chatRef && <Button compact label={`Stop: ${brief.title}`} disabled={!sessions || stopping} onClick={() => void stop()}>Stop</Button>}
       {state && <span role="status" data-status={state.status} style={rowStyle}>
         <span style={{ background: "var(--muted)", borderRadius: "var(--radius)", padding: "2px 8px", fontSize: "var(--text-sm)", fontWeight: 500 }}>{statusLabels[state.status]}</span>
         {state.latestStep && <span style={{ color: "var(--muted-foreground)" }}>{state.latestStep}</span>}
@@ -94,14 +112,17 @@ function Assignment({ brief, sessions, Button, chatRef, computerId, state, remem
       {statusUnavailable && <span role="status">Status unavailable</span>}
     </div>
     {chatRef && <div style={{ ...rowStyle, marginTop: 8 }}>
-      <input aria-label={`Follow-up: ${brief.title}`} placeholder="Send a follow-up…" value={followUp} disabled={!sessions || busy}
-        onChange={event => setFollowUp(event.currentTarget.value)} onKeyDown={event => {
+      <input aria-label={`Follow-up: ${brief.title}`} placeholder="Send a follow-up…" value={followUp} disabled={!sessions || sending}
+        onChange={event => {
+          setFollowUp(event.currentTarget.value)
+          if (feedback) setFeedback("")
+        }} onKeyDown={event => {
           if (event.key === "Enter" && !event.nativeEvent.isComposing) {
             event.preventDefault()
             void send()
           }
         }} style={{ ...fieldStyle, flex: "1 1 180px", minWidth: 0 }} />
-      <Button compact label={`Send follow-up: ${brief.title}`} disabled={!sessions || busy || !followUp.trim()} onClick={() => void send()}>Send</Button>
+      <Button compact label={`Send follow-up: ${brief.title}`} disabled={!sessions || sending || !followUp.trim()} onClick={() => void send()}>Send</Button>
     </div>}
     {feedback && <p role="status" style={{ marginTop: 8 }}>{feedback}</p>}
   </section>
@@ -116,7 +137,7 @@ function Goal({ sessions, Button }: OfficeProps) {
   const [refs, setRefs] = useState<Partial<Record<RequestId, string>>>(() => {
     const saved: Partial<Record<RequestId, string>> = {}
     if (storageKey) for (const { requestId } of briefs) {
-      const ref = localStorage.getItem(chatKey(storageKey, requestId))
+      const ref = readStorage(chatKey(storageKey, requestId))
       if (ref) saved[requestId] = ref
     }
     return saved
@@ -125,13 +146,30 @@ function Goal({ sessions, Button }: OfficeProps) {
   const [computers, setComputers] = useState<ExtensionSessionComputer[]>([])
   const [computerId, setComputerId] = useState("")
 
+  const rememberChat = useCallback((requestId: RequestId, ref: string) => {
+    if (storageKey) writeStorage(chatKey(storageKey, requestId), ref)
+    setRefs(current => current[requestId] === ref ? current : { ...current, [requestId]: ref })
+  }, [storageKey])
+
+  useEffect(() => {
+    if (!sessions) return
+    const controller = new AbortController()
+    for (const { requestId } of briefs) {
+      if (refs[requestId]) continue
+      void sessions.find(requestId, { signal: controller.signal }).then(found => {
+        if (!controller.signal.aborted && found?.ref) rememberChat(requestId, found.ref)
+      }).catch(() => {})
+    }
+    return () => controller.abort()
+  }, [sessions, rememberChat])
+
   useEffect(() => {
     if (!sessions) return
     const controller = new AbortController()
     void sessions.computers({ signal: controller.signal }).then(next => {
       if (controller.signal.aborted) return
       setComputers(next)
-      setComputerId(current => next.some(computer => computer.id === current && computer.online) ? current : "")
+      setComputerId(current => next.some(computer => computer.id === current && (computer.online || computer.startsWhenNeeded)) ? current : "")
     }).catch(() => {
       if (controller.signal.aborted) return
       setComputers([])
@@ -143,12 +181,6 @@ function Goal({ sessions, Button }: OfficeProps) {
   const reportState = useCallback((requestId: RequestId, state: ExtensionSessionState | undefined) => {
     setStates(current => ({ ...current, [requestId]: state }))
   }, [])
-
-  function rememberChat(requestId: RequestId, ref: string) {
-    if (!storageKey) return
-    localStorage.setItem(chatKey(storageKey, requestId), ref)
-    setRefs(current => ({ ...current, [requestId]: ref }))
-  }
 
   const started = briefs.filter(({ requestId }) => refs[requestId]).length
   const counts = statuses.flatMap(status => {
@@ -165,8 +197,8 @@ function Goal({ sessions, Button }: OfficeProps) {
       Computer
       <select aria-label="Computer" value={computerId} onChange={event => setComputerId(event.currentTarget.value)} style={fieldStyle}>
         <option value="">Cloud (default)</option>
-        {computers.map(computer => <option key={computer.id} value={computer.id} disabled={!computer.online}>
-          {computer.label}{!computer.online && " (offline)"}
+        {computers.map(computer => <option key={computer.id} value={computer.id} disabled={!computer.online && !computer.startsWhenNeeded}>
+          {computer.label}{!computer.online && !computer.startsWhenNeeded && " (offline)"}
         </option>)}
       </select>
     </label>}

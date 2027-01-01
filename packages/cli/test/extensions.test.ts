@@ -142,7 +142,7 @@ test("review shows the assignment chat purpose without adding an agent tool", as
   assert.equal(report.backend, undefined)
   const text = harness({ interactive: true })
   assert.equal(await text.run("extensions", "review", office), 0, text.err.join("\n"))
-  assert.ok(text.out.join("\n").includes("Start, reopen, follow up on, stop and watch private Cloud chats  " + report.sessions))
+  assert.ok(text.out.join("\n").includes("Start private Cloud chats (choose a computer when enabled); reopen, follow up on, stop and watch chats created through this extension  " + report.sessions))
   const { dir, root } = fixture()
   t.after(() => rmSync(root, { recursive: true, force: true }))
   writeFileSync(join(dir, "openwork.json"), JSON.stringify({ ...metadata, sessions: report.sessions }))

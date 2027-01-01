@@ -26,12 +26,21 @@ export type ExtensionSessionState = {
   computerId: string | null
   version: string
   changed?: boolean
+  questionCount?: number | null
+  errorCode?: string | null
 }
 export type ExtensionSessionComputer = {
   id: string
   label: string
   online: boolean
   kind?: "member_machine" | "local_sandbox" | "cloud_sandbox"
+  startsWhenNeeded?: boolean
+}
+export type ExtensionSessionSendResult = {
+  alreadyPresent?: boolean
+  queued?: true
+  position?: number
+  steered?: true
 }
 export type PageProps = Services & ViewState & {
   items?: {
@@ -42,9 +51,10 @@ export type PageProps = Services & ViewState & {
   hold?: () => ExtensionHold
   sessions?: {
     readonly storageKey: string
-    create(input: { requestId: string; title: string; prompt: string; computerId?: string }): Promise<{ ref: string }>
+    create(input: { requestId?: string; title: string; prompt?: string; computerId?: string }): Promise<{ ref: string }>
+    find(requestId: string, options?: { signal?: AbortSignal }): Promise<{ ref: string } | null>
     open(ref: string): Promise<void>
-    send(ref: string, input: { requestId: string; prompt: string }): Promise<{ alreadyPresent: boolean }>
+    send(ref: string, input: { requestId?: string; prompt: string; delivery?: "queue" | "steer" }): Promise<ExtensionSessionSendResult>
     stop(ref: string): Promise<{ stopped: boolean }>
     get(ref: string, options?: { signal?: AbortSignal }): Promise<ExtensionSessionState>
     subscribe(

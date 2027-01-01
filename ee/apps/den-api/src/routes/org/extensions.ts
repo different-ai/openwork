@@ -189,7 +189,7 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
     description: "A current member can start, reopen, send a follow-up to, stop, or read a status summary for a private Cloud chat for an assignment, or list eligible Computers. No operation returns a transcript.",
     responses: { ...failures, ...bodyErrors, ...pinErrors, 200: jsonResponse("Assignment chat reference, navigation target, status summary, or eligible Computers, depending on the operation. No transcript is returned.", extensionSessionResult) },
   }), orgMemberRoute(), directSession, enabled, requireFeature("cloudChats"), paramValidator(pinParams),
-  limitJson(128 * 1024), moduleJson(extensionSessionRequest), c => {
+  limitJson(640 * 1024), moduleJson(extensionSessionRequest), c => {
     const body = c.req.valid("json")
     const pin = reference(c, c.req.valid("param"))
     addAuditRequestResource(c, { type: "extension_session_operation", id: body.op })

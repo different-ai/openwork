@@ -101,12 +101,17 @@ export function confirmMedia(prompt: Prompt, signal: AbortSignal) {
   return confirmAction(signal, answer => <MediaConsent prompt={prompt} answer={answer} />);
 }
 
-export function confirmChat(name: string, purpose: string, chat: { title: string; prompt: string; computerId?: string }, signal: AbortSignal) {
+export function confirmChat(
+  name: string,
+  purpose: string,
+  chat: { title: string; prompt?: string; computerLabel?: string },
+  signal: AbortSignal,
+) {
   return confirmAction(signal, answer => <ChatConsent name={name} purpose={purpose} chat={chat} answer={answer} />);
 }
 
 function ChatConsent({ name, purpose, chat, answer }: {
-  name: string; purpose: string; chat: { title: string; prompt: string; computerId?: string }; answer: (yes: boolean) => void;
+  name: string; purpose: string; chat: { title: string; prompt?: string; computerLabel?: string }; answer: (yes: boolean) => void;
 }) {
   return <ConsentFrame Icon={AppWindow} close={() => answer(false)}
     title={<>Start a private Cloud chat from <bdi>{name}</bdi>?</>} detail={purpose}
@@ -116,8 +121,10 @@ function ChatConsent({ name, purpose, chat, answer }: {
     </>}>
     <div className="max-h-[40vh] overflow-auto break-words border-y border-border py-3 text-sm">
       <strong dir="auto">{chat.title}</strong>
-      <p dir="auto" className="mt-2 whitespace-pre-wrap">{chat.prompt}</p>
-      {chat.computerId && <p className="mt-2 text-xs text-muted-foreground">Computer: <bdi className="font-mono">{chat.computerId}</bdi></p>}
+      {chat.prompt
+        ? <p dir="auto" className="mt-2 whitespace-pre-wrap">{chat.prompt}</p>
+        : <p className="mt-2 text-muted-foreground">No initial message will be sent.</p>}
+      {chat.computerLabel && <p className="mt-2 text-xs text-muted-foreground">Computer: <bdi>{chat.computerLabel}</bdi></p>}
     </div>
   </ConsentFrame>;
 }
