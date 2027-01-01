@@ -77,8 +77,6 @@ import {
   workspaceSetRuntimeActive,
   workspaceSetSelected,
   type OpenworkServerInfo,
-  type WorkspaceInfo,
-  type WorkspaceList,
 } from "@/app/lib/desktop";
 import type {
   ComposerAttachment,
@@ -4382,30 +4380,22 @@ export function SessionRoute() {
     setCreateWorkspaceError(null);
     try {
       const workspaceName = options?.projectName ?? folderNameFromPath(folder);
-      let list: WorkspaceList | null = null;
-      let createdOnServer = false;
-      if (client) {
-        list = await client
-          .createLocalWorkspace({ folderPath: folder, name: workspaceName, preset })
-          .then((serverList) => {
-            createdOnServer = true;
-            return serverList;
-          })
-          .catch(() => null);
-      }
-      if (!list) {
+      if (!client) {
         throw new Error("OpenWork server is unavailable. Start or reconnect the server before creating a workspace.");
       }
-      const createdId = resolveWorkspaceListSelectedId(list) || list.workspaces[list.workspaces.length - 1]?.id || "";
-      let targetWorkspaceId = createdId;
-      let targetWorkspace = list.workspaces.find((workspace: WorkspaceInfo) => workspace.id === createdId) ?? null;
-      if (createdId) {
-        await workspaceSetSelected(createdId).catch(() => undefined);
-        await workspaceSetRuntimeActive(createdId).catch(() => undefined);
-      }
+      const list = await client.createLocalWorkspace({ folderPath: folder, name: workspaceName, preset });
+      const selectedId = resolveWorkspaceListSelectedId(list);
+      const targetWorkspace = list.workspaces.find((workspace) =>
+        selectedId ? workspace.id === selectedId : normalizeDirectoryPath(workspace.path) === normalizeDirectoryPath(folder),
+      );
+      if (!targetWorkspace?.id) throw new Error("Created workspace is unavailable. Reconnect and retry.");
+      const targetWorkspaceId = targetWorkspace.id;
+      const workspacePath = targetWorkspace.path?.trim() || folder;
+      await workspaceSetSelected(targetWorkspaceId).catch(() => undefined);
+      await workspaceSetRuntimeActive(targetWorkspaceId).catch(() => undefined);
       let sessionBaseUrl = baseUrl;
       let sessionToken = token;
-      if (targetWorkspace && isDesktopRuntime()) {
+      if (isDesktopRuntime()) {
         await ensureDesktopLocalOpenworkConnection({
           route: "session",
           workspace: targetWorkspace,
@@ -4421,17 +4411,14 @@ export function SessionRoute() {
       local.setPrefs((prev) => ({ ...prev, hasCompletedOnboarding: true }));
       await refreshRouteState();
       if (onPrepared) {
-        const endpoint = targetWorkspace ? resolveWorkspaceEndpoint(targetWorkspace, { baseUrl: sessionBaseUrl, token: sessionToken }) : null;
-        if (!targetWorkspaceId || !endpoint) throw new Error("Created workspace is unavailable. Reconnect and retry.");
+        const endpoint = resolveWorkspaceEndpoint(targetWorkspace, { baseUrl: sessionBaseUrl, token: sessionToken });
+        if (!endpoint) throw new Error("Created workspace is unavailable. Reconnect and retry.");
         captureAnalyticsEvent("workspace_created", { workspace_type: "local" });
-        onPrepared({ workspaceId: targetWorkspaceId, title: workspaceName, path: targetWorkspace?.path?.trim() || folder, endpoint });
-        return;
-      }
-      if (targetWorkspaceId) {
-        const workspacePath = targetWorkspace?.path?.trim() || folder;
+        onPrepared({ workspaceId: targetWorkspaceId, title: workspaceName, path: workspacePath, endpoint });
+      } else {
         const firstTaskPrompt = options?.firstTaskPrompt?.trim() ?? "";
         const firstTaskAttachments = options?.firstTaskAttachments ?? [];
-        const session = createdOnServer && sessionBaseUrl && sessionToken && (firstTaskPrompt || firstTaskAttachments.length > 0)
+        const session = sessionBaseUrl && sessionToken && (firstTaskPrompt || firstTaskAttachments.length > 0)
           ? await createClient(
               `${(buildOpenworkWorkspaceBaseUrl(sessionBaseUrl, targetWorkspaceId) ?? sessionBaseUrl).replace(/\/+$/, "")}/opencode`,
               workspacePath || undefined,
@@ -4479,8 +4466,10 @@ export function SessionRoute() {
       }
     } catch (error) {
       captureOnboardingEvent("onboarding_workspace_failed", { reason: "workspace_setup_failed" });
-      setCreateWorkspaceError(describeWorkspaceCreateError(error));
+      const message = describeWorkspaceCreateError(error);
+      setCreateWorkspaceError(message);
       if (onPrepared || options?.projectName || options?.firstTaskPrompt || options?.firstTaskAttachments?.length) throw error;
+      return { ok: false as const, error: message };
     } finally {
       setCreateWorkspaceBusy(false);
     }
@@ -4534,6 +4523,7 @@ export function SessionRoute() {
   const createWorkspaceControlAction = useMemo<OpenworkControlAction>(() => ({
     id: "workspace.create",
     label: "Create a local workspace",
+    disabled: !client || createWorkspaceBusy || !canCreateWorkspaces(),
     description: "Create a workspace at the given folder path without showing the file picker dialog, optionally labeling its project for analytics.",
     sideEffect: "mutation",
     requiresArgs: true,
@@ -4547,10 +4537,10 @@ export function SessionRoute() {
       const folder = parsed?.path?.trim();
       if (!folder) return { ok: false, error: "path is required" };
       const trimmedLabel = parsed?.projectLabel?.trim() ?? "";
-      await handleCreateWorkspace("starter", folder, trimmedLabel ? { projectLabel: trimmedLabel } : undefined);
-      return { path: folder };
+      const failure = await handleCreateWorkspace("starter", folder, trimmedLabel ? { projectLabel: trimmedLabel } : undefined);
+      return failure ?? { path: folder };
     },
-  }), [handleCreateWorkspace]);
+  }), [client, createWorkspaceBusy, handleCreateWorkspace]);
   useControlAction(createWorkspaceControlAction);
 
   const reloadWorkspaceSessionsControlAction = useMemo<OpenworkControlAction>(() => ({
