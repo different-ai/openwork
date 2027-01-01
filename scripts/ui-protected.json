@@ -506,5 +506,17 @@
     "owner": "AppPermissionProvider",
     "reviewer": "Apps",
     "reason": "Supplies verified device policy and trusted consent controls for the current account. The provider has no user actions of its own."
+  },
+  {
+    "file": "apps/app/src/components/ui/handoff.tsx",
+    "owner": "Handoff",
+    "reviewer": "Apps",
+    "reason": "Decides which of two running views is visible and interactive. A customized layer could unmount the shown view before its replacement is ready or let a hidden one receive input."
+  },
+  {
+    "file": "apps/app/src/components/chat/mcp-app-frame.tsx",
+    "owner": "McpAppSurface",
+    "reviewer": "Apps",
+    "reason": "Keeps a sandboxed artifact running until its replacement is ready and pauses calls from the earlier one. The chat, panel and dashboard parts around it stay customizable."
   }
 ]

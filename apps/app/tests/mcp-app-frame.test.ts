@@ -60,9 +60,10 @@ const {
   isNativeConnectionAppLaunch,
   McpAppDiagnosticNotice,
   McpAppFrame,
-  McpAppSandboxView,
+  McpAppSurface,
   secureMcpAppHtml,
 } = await import("../src/components/chat/mcp-app-frame")
+const McpAppSandboxView = (view: McpAppSandboxViewProps) => createElement(McpAppSurface, { view })
 
 const cloudArtifactId = `cob_${"0".repeat(26)}`
 const cloudRevisionId = `cov_${"0".repeat(26)}`
@@ -249,6 +250,12 @@ async function startupFixture(options: Pick<McpAppSandboxViewProps, "presentatio
   const notify = async (id: number, method: string, origin = "https://sandbox.example", params: Record<string, unknown> = {}) => {
     await act(async () => { window.dispatchEvent(new MessageEvent("message", { source: frame(id).contentWindow, origin, data: { method, params } })) })
   }
+  const start = async (iframe: HTMLIFrameElement, bridge: number) => {
+    await act(async () => { window.dispatchEvent(new MessageEvent("message", {
+      source: iframe.contentWindow, origin: "https://sandbox.example", data: { method: "ui/notifications/sandbox-proxy-ready", params: {} },
+    })) })
+    await act(async () => { bridges[bridge].oninitialized?.() })
+  }
   const advance = async (ms: number) => {
     const target = now + ms
     for (;;) {
@@ -261,7 +268,7 @@ async function startupFixture(options: Pick<McpAppSandboxViewProps, "presentatio
     now = target
   }
   return {
-    render, renderView, frame, notify, advance, bridges, deadlines, timers, container, client, heightChanges, failures, srcAssignments,
+    render, renderView, frame, notify, start, advance, bridges, deadlines, timers, container, client, heightChanges, failures, srcAssignments,
     renderElement: async (element: ReturnType<typeof createElement>) => { await act(async () => root.render(element)) },
     connectSpy, sandboxSpy, resourceSpy, inputSpy, resultSpy, teardownSpy, closeSpy, errorSpy,
     async dispose() {
@@ -493,11 +500,12 @@ describe("MCP App startup scheduling", () => {
       const pending = host.bridges[0].oncalltool?.({ name: "read_detail" }, actionContext)
       await settle(() => false)
       expect(callSpy).not.toHaveBeenCalled()
+      await host.advance(100)
       await act(async () => discovery.resolve({ app: live }))
       await settle(() => document === "same" ? callSpy.mock.calls.length > 0 : host.srcAssignments.length > 1)
-      expect(host.frame(0)).toBe(iframe)
-      expect(iframe.hasAttribute("inert")).toBe(false)
+      expect(host.frame(0) === iframe).toBe(true)
       if (document === "same") {
+        expect(iframe.hasAttribute("inert")).toBe(false)
         await expect(pending).resolves.toEqual({ content: [] })
         expect(callSpy.mock.calls[0][1]).toMatchObject({ launchId: "live-lease", name: "read_detail" })
         expect(host.srcAssignments).toHaveLength(1)
@@ -527,8 +535,15 @@ describe("MCP App startup scheduling", () => {
         await host.bridges[1].oncalltool?.({ name: "read_detail" }, actionContext)
         expect(callSpy.mock.calls[2][1]).toMatchObject({ launchId: "replacement", name: "read_detail" })
       } else {
-        // A different document starts its own sandbox; the preview's call never runs.
+        // A different document starts its own sandbox behind the preview; the preview's call never runs.
         expect(host.srcAssignments).toHaveLength(2)
+        expect(host.srcAssignments[1].frame === iframe).toBe(false)
+        expect(iframe.isConnected).toBe(true)
+        expect(host.teardownSpy).not.toHaveBeenCalled()
+        await host.start(host.srcAssignments[1].frame, 1)
+        await host.advance(100)
+        expect(iframe.isConnected).toBe(false)
+        expect(host.srcAssignments[1].frame.isConnected).toBe(true)
         expect(host.sandboxSpy).toHaveBeenCalledTimes(2)
         expect(host.teardownSpy).toHaveBeenCalledTimes(1)
         expect(callSpy).not.toHaveBeenCalled()
@@ -1449,6 +1464,62 @@ describe("MCP App stored reads on a saved tile", () => {
       await tile.close()
     }
   })
+
+  test.each([
+    { change: "an expired lease", expiresIn: 60_000, code: undefined, keeps: true },
+    { change: "a changed document", expiresIn: 3_600_000, code: "mcp_app_resource_changed", keeps: true },
+    { change: "a refused refresh", expiresIn: 3_600_000, code: "mcp_app_refresh_denied", keeps: false },
+  ])("$change keeps the shown document until the next one is ready: $keeps", async ({ expiresIn, code, keeps }) => {
+    const next = Promise.withResolvers<void>()
+    let launches = 0
+    let runs = 0
+    const tile = await savedTile({
+      stored: false,
+      resolve: async () => {
+        launches += 1
+        if (launches === 2) await next.promise
+        return { app: fixture({ toolName: "render-0", launchId: `lease-${launches}`, html: `<p>Document ${launches}</p>`,
+          refresh: { resourceDigest: String(launches).repeat(64), expiresAt: Date.now() + expiresIn } }) }
+      },
+      run: async () => {
+        runs += 1
+        if (runs === 2 && code) throw new OpenworkServerError(422, code, "The artifact changed.")
+        return { content: [] }
+      },
+    })
+    const { host } = tile
+    const frames = () => [...host.container.querySelectorAll("iframe")]
+    const shows = (frame: HTMLIFrameElement) => frame.isConnected && !frame.closest("[aria-hidden]")
+    const loading = () => host.container.querySelector("[data-dashboard-loading]")
+    try {
+      await settle()
+      const live = frames().at(-1)
+      if (!live) throw new Error("Missing the launched document")
+      await host.advance(100)
+      expect(frames()).toHaveLength(1)
+      expect(shows(live)).toBe(true)
+      expect(loading()).toBeNull()
+      await host.advance(5 * 60_000 + 1)
+      await act(async () => { window.dispatchEvent(new Event("focus")) })
+      await settle()
+      expect(launches).toBe(2)
+      expect(shows(live)).toBe(keeps)
+      expect(loading() === null).toBe(keeps)
+      await act(async () => { next.resolve() })
+      await settle()
+      expect(shows(live)).toBe(keeps)
+      const replacement = frames().find(frame => frame !== live)
+      if (!replacement) throw new Error("Missing the next document")
+      await host.start(replacement, host.bridges.length)
+      await host.advance(100)
+      expect(frames()).toHaveLength(1)
+      expect(shows(replacement)).toBe(true)
+      expect(loading()).toBeNull()
+    } finally {
+      await act(async () => { next.resolve() })
+      await tile.close()
+    }
+  })
 })
 
 describe("MCP App documents after a restart", () => {
@@ -1682,34 +1753,108 @@ describe("MCP App data continuity", () => {
     } finally { await host.dispose() }
   })
 
-  test.each(["input", "result"])("default replace reinitializes the document for a meaningful %s change", async change => {
+  test.each(["input", "result"])("default replace opens a new document behind the shown one for a meaningful %s change", async change => {
     const host = await startupFixture()
     const initial = toolDelivery(1)
     const updated = toolDelivery(2)
     const ready = jest.fn()
     try {
       await host.renderView({ ...initial, onReady: ready })
-      const iframe = host.frame(0)
-      await host.notify(0, "ui/notifications/sandbox-proxy-ready")
-      await act(async () => { host.bridges[0].oninitialized?.() })
+      const first = host.frame(0)
+      await host.start(first, 0)
+      await act(async () => { host.bridges[0].onsizechange?.({ height: 240 }) })
       await host.renderView(change === "input" ? { inputArguments: updated.inputArguments } : { result: updated.result })
-      expect(host.srcAssignments).toEqual([
-        { frame: iframe, url: "about:blank#render-0" }, { frame: iframe, url: "about:blank#render-0" },
-      ])
-      expect(host.sandboxSpy).toHaveBeenCalledTimes(2)
+      expect(host.srcAssignments.map(({ url }) => url)).toEqual(["about:blank#render-0", "about:blank#render-0"])
+      const second = host.srcAssignments[1].frame
+      expect(second === first).toBe(false)
+      expect(first.isConnected && first.getAttribute("src")).toBe("about:blank#render-0")
+      expect(first.closest("[inert]")?.getAttribute("aria-hidden")).toBeNull()
+      expect(second.closest("[inert]")?.getAttribute("aria-hidden")).toBe("true")
+      expect(second.style.height).toBe("240px")
+      expect(host.teardownSpy).not.toHaveBeenCalled()
+      await host.start(second, 1)
+      expect(ready).toHaveBeenCalledTimes(2)
+      expect(first.isConnected).toBe(true)
+      expect(host.heightChanges).toEqual([{ id: 0, height: 240 }])
+      await act(async () => { host.bridges[1].onsizechange?.({ height: 300 }) })
+      expect(first.isConnected).toBe(false)
+      expect(second.isConnected).toBe(true)
+      expect(second.closest("[inert]")).toBeNull()
+      expect(host.srcAssignments).toHaveLength(2)
+      expect(host.heightChanges).toEqual([{ id: 0, height: 240 }, { id: 0, height: 300 }])
       expect(host.teardownSpy).toHaveBeenCalledTimes(1)
       expect(host.closeSpy).toHaveBeenCalledTimes(1)
-      expect(ready).toHaveBeenCalledTimes(1)
-      await host.notify(0, "ui/notifications/sandbox-proxy-ready")
-      await act(async () => { host.bridges[0].oninitialized?.(); host.bridges[1].oninitialized?.() })
-      expect(host.connectSpy).toHaveBeenCalledTimes(2)
-      expect(host.resourceSpy).toHaveBeenCalledTimes(2)
-      expect(host.inputSpy).toHaveBeenCalledTimes(2)
-      expect(host.resultSpy).toHaveBeenCalledTimes(2)
       expect(host.inputSpy).toHaveBeenLastCalledWith({ arguments: change === "input" ? updated.inputArguments : initial.inputArguments })
       expect(host.resultSpy).toHaveBeenLastCalledWith(change === "result" ? updated.result : initial.result)
-      expect(ready).toHaveBeenCalledTimes(2)
     } finally { await host.dispose() }
+  })
+
+  test("a replacement that cannot open leaves the shown document in place, and Retry tries again behind it", async () => {
+    const host = await startupFixture()
+    try {
+      await host.renderView(toolDelivery(1))
+      const first = host.frame(0)
+      await host.start(first, 0)
+      await host.advance(100)
+      await host.renderView(toolDelivery(2))
+      await host.advance(10_000)
+      expect(host.failures).toEqual([0])
+      expect(first.isConnected && first.getAttribute("src")).toBe("about:blank#render-0")
+      expect(host.container.textContent).toContain("The latest version could not open, so the earlier one is still shown.")
+      const retry = Array.from(host.container.querySelectorAll("button")).find(button => button.textContent === "Retry view")
+      if (!retry) throw new Error("Missing Retry")
+      await act(async () => retry.click())
+      expect(first.isConnected).toBe(true)
+      const second = host.srcAssignments.at(-1)?.frame
+      if (!second || second === first) throw new Error("Retry did not open a new document")
+      await host.start(second, 1)
+      await host.advance(100)
+      expect(first.isConnected).toBe(false)
+      expect(second.isConnected).toBe(true)
+      expect(host.container.textContent).not.toContain("could not open")
+      expect(host.resultSpy).toHaveBeenLastCalledWith(toolDelivery(2).result)
+    } finally { await host.dispose() }
+  })
+
+  test("only the newest of several quick updates is ever shown", async () => {
+    const host = await startupFixture()
+    try {
+      await host.renderView(toolDelivery(1))
+      const first = host.frame(0)
+      await host.start(first, 0)
+      await host.advance(100)
+      await host.renderView(toolDelivery(2))
+      const skipped = host.srcAssignments[1].frame
+      await host.renderView(toolDelivery(3))
+      expect(skipped.isConnected).toBe(false)
+      expect(first.isConnected).toBe(true)
+      expect(host.container.querySelectorAll("iframe")).toHaveLength(2)
+      await host.start(host.srcAssignments[2].frame, 1)
+      await host.advance(100)
+      expect(host.container.querySelectorAll("iframe")).toHaveLength(1)
+      expect(host.resultSpy.mock.calls).toEqual([[toolDelivery(1).result], [toolDelivery(3).result]])
+    } finally { await host.dispose() }
+  })
+
+  test("a call from the earlier document waits instead of failing while its replacement opens", async () => {
+    const host = await startupFixture()
+    const call = spyOn(host.client, "callMcpAppTool").mockResolvedValue({ content: [] })
+    const context = { requestId: 1, signal: new AbortController().signal,
+      sendNotification: async () => {}, sendRequest: async () => { throw new Error("Unexpected request") } }
+    const origin = { client: host.client, workspaceId: "workspace-0", sessionId: null, readOnly: false }
+    const settled = jest.fn()
+    try {
+      await host.renderView({ ...toolDelivery(1), origin })
+      await host.start(host.frame(0), 0)
+      await host.advance(100)
+      await host.renderView(toolDelivery(2))
+      void host.bridges[0].oncalltool?.({ name: "read_detail" }, context).then(settled, settled)
+      await host.start(host.srcAssignments[1].frame, 1)
+      await host.advance(100)
+      expect(settled).not.toHaveBeenCalled()
+      expect(call).not.toHaveBeenCalled()
+      expect(host.failures).toEqual([])
+    } finally { call.mockRestore(); await host.dispose() }
   })
 
   test.each(["app", "resource", "origin", "session", "engine", "workspace", "client", "read-only", "presentation", "update-mode"])("notify retires actions and pending delivery when %s changes", async change => {
@@ -2285,7 +2430,7 @@ describe("MCP App resolution", () => {
       }
       expect(host.resolveSpy).toHaveBeenCalledTimes(2)
       expect(host.resolveSpy.mock.calls[1]).toEqual(host.resolveSpy.mock.calls[0])
-      expect(host.container.querySelector('[role="status"]')).toBeNull()
+      expect(host.container.querySelector('[role="status"]:not([data-mcp-app-loading])')).toBeNull()
       expect(host.container.querySelector("iframe")).not.toBeNull()
       await act(async () => { markCloudCredentialRefreshed(credentialScope) })
       expect(host.resolveSpy).toHaveBeenCalledTimes(2)
@@ -2388,7 +2533,7 @@ describe("MCP App resolution", () => {
       await act(async () => retry.click())
       expect(host.resolveSpy).toHaveBeenCalledTimes(2)
       expect(host.resolveSpy.mock.calls[1]).toEqual(host.resolveSpy.mock.calls[0])
-      expect(host.container.querySelector('[role="status"]')).toBeNull()
+      expect(host.container.querySelector('[role="status"]:not([data-mcp-app-loading])')).toBeNull()
       expect(host.container.querySelector("iframe")).not.toBeNull()
       expect(host.callSpy).not.toHaveBeenCalled()
     } finally { await host.dispose() }
