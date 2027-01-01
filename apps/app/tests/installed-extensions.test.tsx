@@ -878,9 +878,9 @@ test("assignment session subscribe handles unchanged polls cleanly and stops on 
   const office = { ...release, sessions: "Start a chat for a brief." };
   const target = { ...pin, digest: await extensionDigest(office) };
   const ref = "a".repeat(64);
-  const query = { op: "get", memberId: actor.memberId, ref };
+  const query = { op: "get", memberId: actor.memberId, ref, includeFinalText: true };
   const v1State = { ref, title: "Brief", status: "working", waitingFor: null, latestStep: "Searching", computerId: null, version: "v1" };
-  const v2State = { ...v1State, status: "idle", latestStep: null, version: "v2", changed: true };
+  const v2State = { ...v1State, status: "idle", latestStep: null, finalText: "The brief is ready.", version: "v2", changed: true };
   const lateState = { ...v2State, version: "v3" };
   const polling = Promise.withResolvers<Request>();
   const pendingPoll = Promise.withResolvers<Response>();
@@ -908,7 +908,8 @@ test("assignment session subscribe handles unchanged polls cleanly and stops on 
   const onState = mock((_state: unknown) => {});
   const onError = mock((_error: Error) => {});
   try {
-    const unsubscribe = sessions.subscribe(ref, onState, { onError });
+    expect(sessions.supportsFinalText).toBe(true);
+    const unsubscribe = sessions.subscribe(ref, onState, { onError, includeFinalText: true });
     const poll = await polling.promise;
     expect(bodies).toEqual([
       query,
@@ -925,7 +926,7 @@ test("assignment session subscribe handles unchanged polls cleanly and stops on 
     expect(onError).not.toHaveBeenCalled();
     expect(assignment).toHaveBeenCalledTimes(4);
 
-    sessions.subscribe(ref, onState, { onError });
+    sessions.subscribe(ref, onState, { onError, includeFinalText: true });
     const restarted = await restarting.promise;
     expect(bodies[4]).toEqual(query);
     expect(restarted.signal.aborted).toBe(false);

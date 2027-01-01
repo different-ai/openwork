@@ -85,7 +85,7 @@ await sessions.open(ref)
 
 Call `sessions.send(ref, { requestId?, prompt, delivery? })` to send a follow-up (pass `delivery: "queue"` or `"steer"` when a run is already active), or `sessions.stop(ref)` to stop an active run. Pass a stable `requestId` when you want retries to be idempotent.
 
-Use `sessions.get(ref)` to read a structured summary and `sessions.subscribe(ref, onState, { onError? })` to watch for live updates. The summary reports `status` (`idle`, `working`, `needs_input` or `error`), `waitingFor`, `latestStep`, `computerId`, optional `questionCount` and `errorCode`, never a transcript. Call the function returned by `subscribe` when the view no longer needs updates.
+Use `sessions.get(ref)` to read a structured summary and `sessions.subscribe(ref, onState, { onError? })` to watch for live updates. The summary reports `status` (`idle`, `working`, `needs_input` or `error`), `waitingFor`, `latestStep`, `computerId`, optional `questionCount` and `errorCode`, never a transcript. Pass `{ includeFinalText: true }` to `get` or `subscribe` to receive the last assistant answer (up to 20,000 characters) as `finalText` when that extension chat is idle. Disclose this in your sessions description. Call the function returned by `subscribe` when the view no longer needs updates.
 
 `sessions.agents()` lists accessible Personal Agents with their IDs and summaries, or returns `[]` when Personal Agents are off. Use `sessions.ask(agentId, { message, requestId? })` with the exact ID returned by `sessions.agents()`, not a display name. The agent runs under its own brief, memory and permissions.
 

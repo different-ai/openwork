@@ -23,6 +23,7 @@ export type ExtensionSessionState = {
   status: ExtensionSessionStatus
   waitingFor: ExtensionSessionWaitingFor
   latestStep: string | null
+  finalText?: string | null
   computerId: string | null
   version: string
   changed?: boolean
@@ -65,16 +66,17 @@ export type PageProps = Services & ViewState & {
   hold?: () => ExtensionHold
   sessions?: {
     readonly storageKey: string
+    readonly supportsFinalText?: boolean
     create(input: { requestId?: string; title: string; prompt?: string; computerId?: string }): Promise<{ ref: string }>
     find(requestId: string, options?: { signal?: AbortSignal }): Promise<{ ref: string } | null>
     open(ref: string): Promise<void>
     send(ref: string, input: { requestId?: string; prompt: string; delivery?: "queue" | "steer" }): Promise<ExtensionSessionSendResult>
     stop(ref: string): Promise<{ stopped: boolean }>
-    get(ref: string, options?: { signal?: AbortSignal }): Promise<ExtensionSessionState>
+    get(ref: string, options?: { signal?: AbortSignal; includeFinalText?: boolean }): Promise<ExtensionSessionState>
     subscribe(
       ref: string,
       onState: (state: ExtensionSessionState) => void,
-      options?: { onError?: (error: Error) => void },
+      options?: { onError?: (error: Error) => void; includeFinalText?: boolean },
     ): () => void
     computers(options?: { signal?: AbortSignal }): Promise<ExtensionSessionComputer[]>
     agents(options?: { signal?: AbortSignal }): Promise<ExtensionSessionAgent[]>
