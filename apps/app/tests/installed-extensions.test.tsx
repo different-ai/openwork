@@ -831,7 +831,10 @@ test("assignment session controls list Personal Agents, ask them and explain con
   const office = { ...release, sessions: "Ask a Personal Agent for a brief." };
   const target = { ...pin, digest: await extensionDigest(office) };
   const { memberId } = actor;
-  const agents = [{ id: "agt_1", name: "Pip", summary: "Sales lead", paused: false, slackChannels: ["#sales"] }];
+  const agents = [
+    { id: "agt_1", name: "Pip", summary: "Sales lead", paused: false },
+    { id: "agt_2", name: "Fern", summary: "Research lead", paused: true },
+  ];
   const turn = { agentId: "agt_1", agentName: "Pip", turnId: "turn_1", status: "succeeded", reply: "Ready.", error: null };
   const bodies: Record<string, unknown>[] = [];
   const assignment = async (request: Request) => {

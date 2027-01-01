@@ -128,7 +128,7 @@ export function registerPersonalAgentSlackChannelRoutes<T extends { Variables: R
     })
 
   app.post("/v1/personal-agents/:id/slack-channels",
-    describe({ operationId: "addPersonalAgentSlackChannel", summary: "Put an agent in a Slack channel", description: "Sends mentions of OpenWork in one Slack channel to this agent. Pass the channel by #name or by id, and an optional displayName to post under any name. Up to 10 agents from the same organization can share a channel; mentions route by name or relevance. Invite OpenWork to the channel in Slack first.",
+    describe({ operationId: "addPersonalAgentSlackChannel", summary: "Put an agent in a Slack channel", description: "Sends mentions of OpenWork in one Slack channel to this agent. Pass the channel by #name or by id, and an optional displayName to post under any name. A channel has one agent at most. Invite OpenWork to the channel in Slack first.",
       responses: { ...responses, 200: jsonResponse("The channel now belongs to this agent.", personalAgentSlackChannelSchema), 400: jsonResponse("Invalid request.", invalidRequestSchema), 409: jsonResponse("Slack is not connected, needs channel lookup scope, or the channel already has an agent.", conflictSchema) } }),
     orgMemberRoute(), gate, manage, paramValidator(agentParams), jsonValidator(addBody), recentSignIn, async (c) => {
       const found = await managed(personalAgentCaller(c), c.req.valid("param").id, (id) => addAuditRequestResource(c, { type: "personal_agent", id }))

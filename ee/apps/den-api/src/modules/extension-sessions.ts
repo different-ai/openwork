@@ -4,10 +4,10 @@ import { sha256, type ExtensionSessionRequest, type ExtensionSessionResult, type
 import { z } from "zod"
 import { organizationFeatureEnabled } from "../features.js"
 import { DEFAULT_REMOTE_SESSION_DEPS, executeRemoteSessionCapability } from "../mcp/remote-session-capabilities.js"
-import { askTeammateAgent, listTeammateAgents } from "../personal-agents/ask-agent.js"
 import { chatCellDeps, chatCellEngineRequest, chatCellRequest } from "../remote-sessions/chat-cell.js"
 import { cloudChatOperation } from "../remote-sessions/cloud-chats.js"
 import { signalCloudChatChanged } from "../remote-sessions/work-signal.js"
+import { askExtensionAgent, listExtensionAgents } from "./extension-agents.js"
 import { InstallationError, readInstallation, type Principal, type Reference } from "./extension-registry.js"
 import { normalizeActor } from "./registry.js"
 
@@ -117,7 +117,7 @@ export async function extensionSession(
       await check()
       return { op: "agents", agents: [] }
     }
-    const agents = await listTeammateAgents({ organizationId, memberId, userId }, { includePaused: true })
+    const agents = await listExtensionAgents({ organizationId, memberId, userId }, signal)
     await check()
     return { op: "agents", agents }
   }
@@ -126,30 +126,15 @@ export async function extensionSession(
     await requireWebAccess()
     if (!await organizationFeatureEnabled(organizationId, "personalAgents")) throw new InstallationError(403, "forbidden")
     const askKey = await derive("ask", `${input.agentId}:${input.requestId}`)
-    const outcome = await askTeammateAgent({
+    const outcome = await askExtensionAgent({
       actor: { organizationId, memberId, userId },
-      target: input.agentId,
+      agentId: input.agentId,
       message: input.message,
-      requestId: `ext_ask_${askKey.slice(0, 32)}`,
-      waitMs: 20_000,
+      clientMessageId: `ext_ask_${askKey.slice(0, 32)}`,
       signal,
     })
-    if (!outcome.ok) {
-      if (outcome.error === "agent_not_found") throw new InstallationError(409, "agent_unavailable")
-      if (outcome.error === "agent_paused") throw new InstallationError(409, "agent_paused")
-      if (outcome.error === "agent_busy") throw new InstallationError(409, "agent_busy")
-      throw new InstallationError(503, "agent_unavailable")
-    }
     await check()
-    return {
-      op: "ask",
-      agentId: outcome.agentId,
-      agentName: outcome.agentName,
-      turnId: outcome.turnId,
-      status: outcome.status,
-      reply: outcome.reply,
-      error: outcome.error,
-    }
+    return outcome
   }
 
   const ref = input.op === "create" || input.op === "find" ? await derive("assignment", input.requestId) : input.ref

@@ -13,7 +13,6 @@ import { createMcpApp, isActiveMcpApp, listAccessibleMcpApps, loadMcpAppServerDe
 import { tokenRoute } from "../middleware/index.js"
 import { getOrganizationContextForUser } from "../orgs.js"
 import { ensurePersonalAgentMember, listSponsoredAgentSkills, SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME } from "../personal-agents/agent-member.js"
-import { askTeammateAgent, listTeammateAgents } from "../personal-agents/ask-agent.js"
 import { personalAgentChatDispatchContext, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
 import { PluginArchAuthorizationError, type PluginArchActorContext } from "../routes/org/plugin-system/access.js"
 import { PluginArchRouteFailure } from "../routes/org/plugin-system/store.js"
@@ -244,26 +243,6 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
     })
     registerAgentConnectorRequestTool(server, { execution: { kind: "chat", id: turnId }, capabilityContext, member })
     registerAgentMemoryTools(server, { organizationId, execution: { kind: "chat", id: turnId }, memberId: identity.orgMembershipId, userId: principal.userId })
-    if (organizationFeatures.personalAgents) {
-      const actor = { organizationId, memberId: identity.orgMembershipId, userId: principal.userId }
-      server.registerTool("list_teammate_agents", {
-        description: "List other active agents you share access to in this organization, with each agent's id, name, one-line summary and Slack channels so you know who to ask for help.",
-        inputSchema: z.object({}).strict(),
-      }, async () => {
-        const agents = await listTeammateAgents(actor, { excludeAgentId: context.agentId })
-        return textResult({ agents })
-      })
-      server.registerTool("ask_agent", {
-        description: "Ask another accessible agent in this organization for help or delegate a scoped question. The helper runs under its own brief, memory, tools and permissions and returns its reply. Capped at 3 handoff hops with cycle protection.",
-        inputSchema: z.object({
-          to: z.string().trim().min(1).max(160).describe("Target agent id or name from list_teammate_agents."),
-          message: z.string().trim().min(1).max(16_000).describe("Specific question or scoped subtask for the teammate agent."),
-        }).strict(),
-      }, async ({ to, message }) => {
-        const outcome = await askTeammateAgent({ actor, target: to, message, callerAgentId: context.agentId, callerAgentName: context.agentName, callerTurnId: turnId, signal: raw.signal })
-        return textResult(outcome, !outcome.ok)
-      })
-    }
     if (artifactsEnabled) {
       const appActor = async (): Promise<PluginArchActorContext> => {
         const actorContext = await loadLibraryContext()
