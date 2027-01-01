@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "
 import { join, resolve } from "node:path"
 import { oneArg, type Context } from "../context.ts"
 import { extensionTypes } from "../extension-source.ts"
-import { starterFiles } from "../extension-starter-files.ts"
+import starterFiles from "../extension-starter-files.json" with { type: "json" }
 import { CliError } from "../io.ts"
 import { emit } from "../output.ts"
 

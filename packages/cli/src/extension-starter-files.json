@@ -1,4 +1,4 @@
-export const starterFiles = [
+[
   "openwork.json",
   "notes.ts",
   "notes.test.ts",
@@ -9,4 +9,4 @@ export const starterFiles = [
   "tsconfig.json",
   "package.json",
   "README.md"
-] as const
+]
