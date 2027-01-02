@@ -7,9 +7,9 @@ import { AuthSessionTable, ExtensionInstallationsTable as installs, ExtensionWri
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
 import {
-  extensionAssigned, extensionAudience, extensionCatalog, extensionManifest, extensionPin, extensionSourceCatalog, extensionStatus,
+  extensionAssigned, extensionAudience, extensionCatalog, extensionGuideResponse, extensionManifest, extensionPin, extensionSourceCatalog, extensionStatus,
   MAX_EXTENSIONS, modelBehaviorCatalog, nativeGatewayEffort, sha256, verifyExtensionRelease, type ExtensionAudience, type ExtensionAudienceChange,
-  type ExtensionChange, type ExtensionInvocation, type ExtensionManifest, type ExtensionPin, type ExtensionSnapshot,
+  type ExtensionChange, type ExtensionGuideQuery, type ExtensionInvocation, type ExtensionManifest, type ExtensionPin, type ExtensionSnapshot,
 } from "@openwork/types/extensions"
 import { db } from "../db.js"
 import { env } from "../env.js"
@@ -79,7 +79,7 @@ function pinFor(organizationId: string, reference: Reference, manifest: Extensio
   return pin.data
 }
 
-export async function listInstallations(principal: Principal, source = false) {
+export async function listInstallations(principal: Principal, source = false, guidesOnly = false) {
   const { actor } = principal
   const allowed = await access(principal, source)
   const rows = await db.$primary.select({
@@ -93,7 +93,7 @@ export async function listInstallations(principal: Principal, source = false) {
   for (const { id, digest, revision, manifest, client, audience, audienceRevision } of rows) {
     if (!source && !extensionAssigned(audience, actor.memberId)) continue
     const parsed = extensionManifest.safeParse(manifest)
-    if (!digest || !parsed.success || !await allowed(parsed.data)) continue
+    if (!digest || !parsed.success || (guidesOnly && !parsed.data.guide) || !await allowed(parsed.data)) continue
     try {
       const pin = pinFor(actor.organizationId, { id, digest, revision }, parsed.data, Boolean(client), source)
       const { permissions, requiredPermissions, workspacePermissions } = parsed.data
@@ -197,6 +197,28 @@ async function loadInstallation(principal: Principal, ref: Reference, activate?:
   }
   if (!await currentPin(actor, ref)) throw new InstallationError(409, "revision_conflict")
   return snapshot
+}
+
+export async function readGuide(principal: Principal, input: ExtensionGuideQuery, signal: AbortSignal) {
+  const { installations } = await listInstallations(principal, false, true)
+  signal.throwIfAborted()
+  const summary = ({ id, name, version, revision, digest }: ExtensionPin) => ({ id, name, version, revision, digest })
+  const response = (result: unknown) => extensionGuideResponse.parse({ ...principal.actor, result })
+  if (!input.extensionId) return response({ kind: "list", guides: installations.map(summary) })
+  const pin = installations.find(item => item.id === input.extensionId)
+  if (!pin) throw new InstallationError(403, "forbidden")
+  if (input.digest && input.digest !== pin.digest) throw new InstallationError(409, "revision_conflict")
+  const snapshot = await loadInstallation(principal, pin)
+  signal.throwIfAborted()
+  const guide = snapshot.release.guide
+  if (!guide) throw new InstallationError(403, "forbidden")
+  const source = summary(snapshot.pin)
+  const memberActions = snapshot.pin.actions
+  if (!input.section) return response({ kind: "outline", source, memberActions,
+    sections: guide.sections.map(({ id, title }) => ({ id, title })) })
+  const section = guide.sections.find(item => item.id === input.section)
+  if (!section) throw new InstallationError(400, "invalid_request")
+  return response({ kind: "section", source, memberActions, section })
 }
 
 export function readInstallation(principal: Principal, ref: Reference, signal: AbortSignal) {

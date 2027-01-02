@@ -4,6 +4,7 @@ import * as ReactDOM from "react-dom";
 import * as modules from "@openwork/ui/modules";
 import {
   CHANNEL_FRAME_TYPE, extensionCatalog, extensionInvocation, extensionSessionAsk, extensionSessionCreate, extensionSessionFollowUp, extensionSessionRequest, extensionSessionResult, extensionSnapshot, sha256, verifyExtensionRelease,
+  extensionGuideQuery, extensionGuideResponse, matchingGuide,
   type ExtensionCatalog, type ExtensionPin, type MediaAccess,
 } from "@openwork/types/extensions";
 import { z } from "zod";
@@ -108,6 +109,21 @@ export function extensionSession(client: Client, organizationId: string, userId:
       approved = installations;
       for (const pin of installations) newest.set(pin.id, pin);
       return { pins, models: catalog.installations.filter(pin => !pin.client && !pin.actions.length && active(pin)) };
+    }
+
+    async function guide(args: unknown, current: Check) {
+      const signal = AbortSignal.timeout(12_000);
+      check(current, signal);
+      const parsed = extensionGuideQuery.safeParse(args ?? {});
+      if (!parsed.success) throw new Error("Use an extension ID and an optional section or digest from the guide list.");
+      const query = new URLSearchParams();
+      for (const [name, value] of Object.entries(parsed.data)) if (value) query.set(name, value);
+      const response = await client.requestOrganization(organizationId, path + "/guides" + (query.size ? "?" + query : ""), { signal });
+      if (!response.ok) throw new Error("This guide is unavailable. List the assigned guides again.");
+      const data = extensionGuideResponse.parse(await response.json());
+      check(current, signal);
+      if (!sameMember(data) || !matchingGuide(parsed.data, data, organizationId)) throw unavailable();
+      return data.result;
     }
 
     async function read(pin: ExtensionPin, signal: AbortSignal) {
@@ -448,7 +464,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
       };
     }
 
-    return { organizationId, discover, bind, behavior, holds };
+    return { organizationId, discover, bind, behavior, holds, guide };
   };
 }
 

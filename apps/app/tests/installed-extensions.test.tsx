@@ -231,6 +231,41 @@ function backgroundChecks() {
   });
 }
 
+test("guide lookup rejects late, unassigned and mismatched sections without running a client", async () => {
+  const { id, name, revision, digest, version } = pin;
+  const source = { id, name, revision, digest, version };
+  let memberId = actor.memberId;
+  let current = true;
+  let after = () => {};
+  let section = { id: "start", title: "Start", body: "Review one row." };
+  const requests: string[] = [];
+  const connection = extensionSession({
+    requestOrganization: async (organizationId, route) => {
+      requests.push(route);
+      expect(organizationId).toBe(actor.organizationId);
+      after();
+      if (route.includes("extensionId=unknown")) return new Response(null, { status: 403 });
+      return Response.json({ ...actor, memberId, result: { kind: "section", source, memberActions: pin.actions, section } });
+    },
+  }, actor.organizationId, actor.userId)(actor.memberId);
+  const load = (extensionId = source.id) => connection.guide({ extensionId, section: "start", digest }, () => current);
+  expect(await load()).toEqual({ kind: "section", source, memberActions: pin.actions, section });
+  expect(requests).toEqual(["/v1/org/extensions/guides?extensionId=demo&section=start&digest=" + digest]);
+  await expect(load("unknown")).rejects.toThrow();
+  await expect(connection.guide({ section: "start" }, () => true)).rejects.toThrow();
+  expect(requests).toHaveLength(2);
+  memberId = "another-member";
+  await expect(load()).rejects.toThrow();
+  memberId = actor.memberId;
+  section = { ...section, id: "other" };
+  await expect(load()).rejects.toThrow();
+  section = { ...section, id: "start" };
+  after = () => { current = false; };
+  await expect(load()).rejects.toThrow();
+  await expect(load()).rejects.toThrow();
+  expect(requests).toHaveLength(5);
+});
+
 test("background work refreshes access until the last hold ends, independently of recording", async () => {
   const state = server();
   await addNotes(state);

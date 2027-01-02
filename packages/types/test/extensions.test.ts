@@ -14,6 +14,21 @@ const source = {
 const release = extensionRelease.parse(source)
 const digest = await extensionDigest(release)
 
+test("guide sections are bounded, unique and covered by release approval", async () => {
+  const section = { id: "overview", title: "Optional setup", body: "Open the page.\nCheck access.", examples: ["How do I open the page?"] }
+  const withGuide = { ...release, guide: { sections: [section] } }
+  const signed = await verifyExtensionRelease(withGuide)
+  assert.notEqual(await extensionDigest(signed), digest)
+  await assert.rejects(verifyExtensionRelease(withGuide, digest))
+  await assert.rejects(verifyExtensionRelease(release, await extensionDigest(signed)))
+  for (const sections of [[], [section, section], [{ ...section, actions: ["rpc-daily-brief.write@1"] }],
+    [{ ...section, body: "Hidden\u202eaction" }], [{ ...section, body: "Leading\u001btext" }],
+    [{ ...section, body: "📝".repeat(1100) }], [{ ...section, examples: ["x".repeat(361)] }],
+    Array.from({ length: 6 }, (_, i) => ({ ...section, id: "page-" + i, body: "x".repeat(3000) }))]) {
+    assert.equal(extensionRelease.safeParse({ ...release, guide: { sections } }).success, false)
+  }
+})
+
 test("approval covers metadata, permissions, code and the exact backend independently of object key order", async () => {
   const reordered = { client: release.client, ...Object.fromEntries(Object.entries(source).reverse()) }
   assert.deepEqual(await verifyExtensionRelease(reordered, digest), source)
