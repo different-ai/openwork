@@ -1,18 +1,21 @@
 import type { SidebarSessionItem } from "../../../../app/types";
+import { sessionLastActivityAt } from "./session-activity";
 
-const createdAt = (session: SidebarSessionItem) => {
-  const value = session.time?.created;
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-};
+const EMPTY_WORKED_AT: Readonly<Record<string, number>> = {};
 
-export function getSessionOrder(sessions: SidebarSessionItem[], savedIds: string[]): string[] {
+export function getSessionOrder(
+  sessions: SidebarSessionItem[],
+  savedIds: string[],
+  workedAtById: Readonly<Record<string, number>> = EMPTY_WORKED_AT,
+): string[] {
   const saved = new Set(savedIds);
+  const activityAt = (session: SidebarSessionItem) => sessionLastActivityAt(session, workedAtById[session.id]);
   const arrivals = sessions.filter(session => !saved.has(session.id)).sort((left, right) =>
-    createdAt(right) - createdAt(left) || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+    activityAt(right) - activityAt(left) || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
   return [...new Set([
-    ...arrivals.filter(session => createdAt(session) > 0).map(session => session.id),
+    ...arrivals.filter(session => activityAt(session) > 0).map(session => session.id),
     ...saved,
-    ...arrivals.filter(session => createdAt(session) <= 0).map(session => session.id),
+    ...arrivals.filter(session => activityAt(session) <= 0).map(session => session.id),
   ])];
 }
 
