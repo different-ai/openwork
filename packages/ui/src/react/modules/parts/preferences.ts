@@ -18,6 +18,8 @@ export type Parts = {
 
   "settings.general.preferences.model.heading": { label: string }
   /** @preserve */
+  "settings.general.preferences.model.default": { label: string; disabled: boolean }
+  /** @preserve */
   "settings.general.preferences.model.reasoning": { label: string; disabled: boolean }
   /** @preserve */
   "settings.general.preferences.model.compaction": { label: string; disabled: boolean }

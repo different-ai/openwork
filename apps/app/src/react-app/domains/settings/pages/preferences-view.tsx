@@ -8,6 +8,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 
 import { t } from "@/i18n";
@@ -36,6 +37,7 @@ import { DesktopIntegrationSection } from "../desktop-integration-section";
 export type PreferencesViewProps = {
   scope?: string;
   busy: boolean;
+  defaultModel?: { label: string; onChange: () => void };
   showThinking: boolean;
   onToggleShowThinking: () => void;
   autoCompactContext: boolean;
@@ -80,6 +82,8 @@ export function PreferencesView(props: PreferencesViewProps) {
     label: desktopNotificationPreferenceLabel(value),
   }));
 
+  const defaultModel = props.defaultModel;
+
   return (
     <LayoutStack>
       <LayoutSection>
@@ -91,6 +95,31 @@ export function PreferencesView(props: PreferencesViewProps) {
             </LayoutSectionHeader>
           )}
         </PublicPart>
+
+        {defaultModel ? (
+          <PublicPart path="settings.general.preferences.model.default" value={{ label: t("project_settings.default_model"), disabled: props.busy }}>
+            {({ label }) => (
+              <LayoutSectionItem>
+                <LayoutSectionItemHeader>
+                  <LayoutSectionItemTitle>{label}</LayoutSectionItemTitle>
+                  <LayoutSectionItemDescription>{t("settings.default_model_desc")}</LayoutSectionItemDescription>
+                  <LayoutSectionItemHeaderActions>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="max-w-64"
+                      aria-label={t("settings.default_model_change", { model: defaultModel.label })}
+                      disabled={props.busy}
+                      onClick={defaultModel.onChange}
+                    >
+                      <span className="truncate">{defaultModel.label}</span>
+                    </Button>
+                  </LayoutSectionItemHeaderActions>
+                </LayoutSectionItemHeader>
+              </LayoutSectionItem>
+            )}
+          </PublicPart>
+        ) : null}
 
         <PublicPart path="settings.general.preferences.model.reasoning" value={{ label: t("settings.show_model_reasoning"), disabled: props.busy }}>
           {({ label }) => (

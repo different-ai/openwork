@@ -3,7 +3,7 @@ import { GatewayProviderQuota } from "./gateway-provider-quota";
 import { useChatEngineClient } from "@/react-app/domains/models/use-chat-engine-client";
 import { cloudMcpModelContext } from "@/react-app/domains/connections/cloud-mcp-model-context";
 import { newChatDefaultModel, orgDefaultModelForEngine } from "@/react-app/domains/models/org-default-model";
-import { modelTitle } from "@/react-app/domains/models/model-catalog";
+import { hasExplicitModelChoice, modelTitle, shouldSelectInitialAuto, starterModel } from "@/react-app/domains/models/model-catalog";
 import { useSessionModelStore } from "@/react-app/domains/session/surface/session-model-store";
 import { projectModelScope, setWorkspaceDefaultModel, useWorkspaceDefaultModel, workspaceModelScope } from "@/react-app/kernel/model-config";
 import { workspaceDefaultModelPayload } from "@/react-app/kernel/workspace-default-model-sync";
@@ -206,7 +206,6 @@ import {
   isMacPlatform,
   normalizeDirectoryPath,
   resolveModelDisplayName,
-  resolveProviderDisplayName,
   safeStringify,
 } from "@/app/utils";
 import { RenameWorkspaceModal } from "@/react-app/domains/workspace/rename-workspace-modal";
@@ -1754,21 +1753,25 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const appScope = project ? t("project_settings.scope") : undefined;
   const projectDefaultScope = projectModelScope(workspaceDefaultScope, project?.groupId);
   const projectDefault = useWorkspaceDefaultModel(projectDefaultScope);
-  const defaultModel = project && route.tab === "project"
-    ? newChatDefaultModel({ workspaceDefault: projectDefault ?? workspaceDefault, orgDefault: orgModel,
-      appDefault: { model: local.prefs.defaultModel, variant: local.prefs.modelVariant ?? null } })
-    : { model: local.prefs.defaultModel, variant: local.prefs.modelVariant ?? null };
+  const changesAppDefault = project ? route.tab !== "project" : !workspaceDefaultScope;
+  const appDefault = { model: local.prefs.defaultModel, variant: local.prefs.modelVariant ?? null };
+  const savedDefault = newChatDefaultModel({ workspaceDefault: projectDefault ?? workspaceDefault, orgDefault: orgModel, appDefault });
+  const startsWithStarter = shouldSelectInitialAuto({ available: modelPicker.actionOptions, current: savedDefault.model,
+    empty: true, explicit: hasExplicitModelChoice() });
+  const newChatDefault = startsWithStarter
+    ? { model: starterModel(modelPicker.actionOptions) ?? null, variant: null } : savedDefault;
+  const defaultModel = changesAppDefault ? appDefault : newChatDefault;
   const changeDefaultModel = (model: ModelRef, behavior?: string | null) => {
-    if (!project || route.tab !== "project") {
+    if (changesAppDefault) {
       local.setPrefs((previous) => applyDefaultModelPreference(previous, model, behavior));
       return;
     }
     const { modelVariant } = applyDefaultModelPreference({ defaultModel: defaultModel.model, modelVariant: defaultModel.variant }, model, behavior);
-    if (!setWorkspaceDefaultModel(project.groupId ? projectDefaultScope : workspaceDefaultScope, model, modelVariant)) {
+    if (!setWorkspaceDefaultModel(project?.groupId ? projectDefaultScope : workspaceDefaultScope, model, modelVariant)) {
       toast.error(t("project_settings.default_model_failed"));
       return;
     }
-    if (!project.groupId && selectedWorkspaceEndpoint?.client) {
+    if (!project?.groupId && selectedWorkspaceEndpoint?.client) {
       void selectedWorkspaceEndpoint.client.setWorkspaceDefaultModel(selectedWorkspaceEndpoint.workspaceId, workspaceDefaultModelPayload(model, modelVariant))
         .catch((error: unknown) => console.warn("[workspace-default-model] sync failed", error));
     }
@@ -2048,19 +2051,15 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     color: workspaceSwatchColor(workspace.id),
   }));
   const selectedWorkspaceColor = workspaceSwatchColor(selectedWorkspaceId);
-  const defaultModelLabel = local.prefs.defaultModel
-    ? (() => {
-        const provider = providers.find((item) => item.id === local.prefs.defaultModel?.providerID);
-        const model = provider?.models?.[local.prefs.defaultModel.modelID];
-        const providerLabel = provider?.name ?? resolveProviderDisplayName(local.prefs.defaultModel.providerID);
-        const modelLabel = model?.name ?? resolveModelDisplayName(local.prefs.defaultModel.modelID);
-        return `${providerLabel} - ${modelLabel}`;
-      })()
-    : t("session.default_model");
-  const defaultModelRef = local.prefs.defaultModel
-    ? `${local.prefs.defaultModel.providerID}/${local.prefs.defaultModel.modelID}`
-    : t("settings.default_label");
-  const defaultModelVariantLabel = local.prefs.modelVariant ?? t("settings.default_label");
+  const defaultModelLabel = (() => {
+    const chosen = defaultModel.model;
+    if (!chosen) return t("session.default_model");
+    const option = modelPicker.actionOptions.find((item) => item.providerID === chosen.providerID && item.modelID === chosen.modelID);
+    const providerModel = providers.find((item) => item.id === chosen.providerID)?.models?.[chosen.modelID];
+    const modelName = modelTitle(option ?? { ...chosen, title: providerModel?.name ?? resolveModelDisplayName(chosen.modelID) });
+    const behavior = option?.behaviorOptions?.find((item) => item.value === defaultModel.variant)?.label;
+    return defaultModel.variant && behavior ? `${modelName} · ${behavior}` : modelName;
+  })();
   const providerStatusLabel = providerConnectedIds.length > 0 ? t("status.connected") : t("status.disconnected_label");
   const providerStatusStyle = providerConnectedIds.length > 0
     ? "bg-green-7/10 text-green-11 border-green-7/20"
@@ -2500,13 +2499,6 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       case "project": {
         if (!project || project.status === "loading") return null;
         if (project.status === "missing") return <SettingsNotice>{t("project_settings.missing")}</SettingsNotice>;
-        const option = modelPicker.actionOptions.find((item) =>
-          item.providerID === defaultModel.model?.providerID && item.modelID === defaultModel.model.modelID);
-        const providerModel = providers.find((item) => item.id === defaultModel.model?.providerID)?.models?.[defaultModel.model?.modelID ?? ""];
-        const modelName = option ? modelTitle(option) : defaultModel.model
-          ? modelTitle({ ...defaultModel.model, title: providerModel?.name ?? resolveModelDisplayName(defaultModel.model.modelID) })
-          : t("session.default_model");
-        const behavior = option?.behaviorOptions?.find((item) => item.value === defaultModel.variant)?.label;
         return (
           <ProjectSettingsView
             key={`${selectedWorkspaceId}:${project.groupId ?? ""}`}
@@ -2517,7 +2509,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             sharing={project.sharing}
             client={selectedWorkspaceEndpoint?.client ?? null}
             workspaceId={runtimeWorkspaceId}
-            modelLabel={defaultModel.variant && behavior ? `${modelName} · ${behavior}` : modelName}
+            modelLabel={defaultModelLabel}
             onRename={project.sharing === "chats" ? undefined : async (name) => {
               if (project.groupId) return project.renameGroup(name);
               if (!openworkClient) throw new Error(t("context_panel.server_disconnected"));
@@ -2713,6 +2705,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           <PreferencesView
             scope={appScope}
             busy={busy}
+            defaultModel={project ? undefined : { label: defaultModelLabel, onChange: openModelPicker }}
             linkOpenDestination={local.prefs.linkOpenDestination}
             onLinkOpenDestinationChange={(linkOpenDestination) => {
               local.setPrefs((previous) => ({ ...previous, linkOpenDestination, askBeforeOpeningLinks: false }));
@@ -3265,8 +3258,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             changeDefaultModel(next);
             modelPicker.setOpen(false);
           }}
-          onBehaviorChange={project && route.tab === "project" ? changeDefaultModel
-            : (_model, value) => local.setPrefs((previous) => ({ ...previous, modelVariant: value }))}
+          onBehaviorChange={changesAppDefault ? (_model, value) => local.setPrefs((previous) => ({ ...previous, modelVariant: value }))
+            : changeDefaultModel}
           catalogState={modelPicker.catalogState}
           onRefreshOrganizationModels={async () => { await providerAuthStore.refreshCloudOrgProviders({ force: true }); }}
           onOpenSettings={() => {

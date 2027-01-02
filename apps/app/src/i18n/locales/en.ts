@@ -2394,6 +2394,8 @@ export default {
   "settings.loading": "Loading",
   "settings.deeplink_hint": "Accepts openwork:// or openwork-dev:// links.",
   "settings.default_label": "Default",
+  "settings.default_model_change": "Change default model: {model}",
+  "settings.default_model_desc": "New chats in this workspace start with this model.",
   "settings.desktop_notifications.all": "All",
   "settings.desktop_notifications.important": "Important",
   "settings.desktop_notifications.mode": "Notify me",

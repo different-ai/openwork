@@ -2628,6 +2628,7 @@ export type UI = {
         model?: {
           when?: PartCondition
           compaction?: PartChange<Parts["settings.general.preferences.model.compaction"], true>
+          default?: PartChange<Parts["settings.general.preferences.model.default"], true>
           heading?: PartChange<Parts["settings.general.preferences.model.heading"], false>
           reasoning?: PartChange<Parts["settings.general.preferences.model.reasoning"], true>
         }
@@ -4895,6 +4896,7 @@ export const partDefinitions = {
   "settings.general.help.feedback": { fields: ["icon","label","visible"], data: ["Icon","label"], preserve: false },
   "settings.general.help.reportIssue": { fields: ["label","visible"], data: ["label"], preserve: false },
   "settings.general.preferences.model.heading": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "settings.general.preferences.model.default": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "settings.general.preferences.model.reasoning": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "settings.general.preferences.model.compaction": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "settings.general.preferences.followUp.heading": { fields: ["label","visible"], data: ["label"], preserve: false },
