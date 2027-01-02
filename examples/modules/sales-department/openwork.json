@@ -4,6 +4,5 @@
   "version": "1.1.0",
   "client": "client.tsx",
   "permissions": [],
-  "requiredPermissions": [],
   "sessions": "Start private Cloud chats for virtual teammates and display their final answers in Sales Department."
 }

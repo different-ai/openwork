@@ -12,9 +12,9 @@ export const MAX_EXTENSION_CODE_BYTES = 786_432
 export const MAX_EXTENSIONS = 32
 export const EXTENSION_ABI = 1
 
-const slug = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)
+const slug = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/, "Use lowercase letters, numbers and hyphens, starting with a letter.")
 const label = z.string().min(1).max(90).regex(/^[^\p{Cc}\p{Cf}]+$/u).refine(s => s === s.trim())
-const version = z.string().max(80).regex(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/)
+const version = z.string().max(80).regex(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/, "Use three numbers, such as 1.0.0.")
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 const identifier = z.string().min(1).max(128)
 const action = z.string().max(112).regex(/^rpc-[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*@1$/)
@@ -63,7 +63,8 @@ const plans = z.array(modelBehaviorPlan).min(1).max(8).refine(items => distinct(
 const workspacePermissions = z.array(z.enum([
   "workspace.read", "workspace.write", "workspace.share", "workspace.guests", "workspace.app", "workspace.presence", "workspace.agent",
 ])).min(1).max(7).refine(distinct).refine(keys =>
-  keys.includes("workspace.read") && (!keys.includes("workspace.app") || keys.includes("workspace.guests")) && (!keys.includes("workspace.guests") || keys.includes("workspace.share")))
+  keys.includes("workspace.read") && (!keys.includes("workspace.app") || keys.includes("workspace.guests")) && (!keys.includes("workspace.guests") || keys.includes("workspace.share")),
+  "Include workspace.read. Use workspace.guests with workspace.share, and workspace.app with workspace.guests.")
 
 export const extensionOffers = z.strictObject({
   functions: z.array(z.string().regex(/^[a-z][a-zA-Z0-9]{0,63}$/)).min(1).max(128).refine(distinct).optional(),
@@ -77,6 +78,7 @@ export const extensionOffers = z.strictObject({
 
 export const servicePermission = z.string().max(150).regex(
   /^(?:service\.[a-z][a-z0-9-]{0,63}\.[a-z][a-zA-Z0-9]{0,63}|channel\.[a-z][a-z0-9-]{0,63}\.[a-z][a-z0-9-]{0,63}\.(?:watch|control))$/,
+  "Name one function or channel, such as service.my-service.readItem or channel.my-service.view.watch.",
 )
 const servicePermissions = z.array(servicePermission).min(1).max(128).refine(distinct).refine(keys =>
   keys.every(key => !key.startsWith("channel.") || !key.endsWith(".control") || keys.includes(key.slice(0, -7) + "watch")))

@@ -3,6 +3,5 @@
   "name": "Shared notes",
   "version": "1.0.0",
   "client": "client.tsx",
-  "permissions": ["workspace.read", "workspace.write", "workspace.share"],
-  "requiredPermissions": []
+  "permissions": ["workspace.read", "workspace.write", "workspace.share"]
 }

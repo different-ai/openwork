@@ -34,7 +34,6 @@
     "workspace.read", "workspace.write", "workspace.presence",
     "workspace.share", "workspace.guests", "workspace.app", "workspace.agent"
   ],
-  "requiredPermissions": [],
   "workspaceFormats": [
     { "collection": "notes", "fields": [{ "name": "text", "types": ["string"] }] },
     { "collection": "tasks", "fields": [

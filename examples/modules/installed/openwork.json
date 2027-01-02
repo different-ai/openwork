@@ -5,6 +5,5 @@
   "client": "client.tsx",
   "permissions": [
     "storage.read"
-  ],
-  "requiredPermissions": []
+  ]
 }
