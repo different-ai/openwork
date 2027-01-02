@@ -119,9 +119,6 @@ async function build(read: ReturnType<typeof moduleReader>, text: string, typesO
   const manifest = result.data
   runtime.checkBackend(manifest)
   if (!client || typesOnly) return manifest
-  if (packaged) {
-    throw new CliError("checkout_required", "Build TSX in an OpenWork source checkout and review or install the resulting release.json here.")
-  }
   const compiler: Compiler = await import(new URL("build.mjs", directory).href)
   try {
     const code = await compiler.compileClient(read, manifest, client)

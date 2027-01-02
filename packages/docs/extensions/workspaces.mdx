@@ -14,6 +14,24 @@ The [Meetings example](https://github.com/different-ai/openwork/tree/dev/example
 
 The extension supplies the React page and record types. OpenWork handles the database, live access checks, Gateway calls and guest sign-in. You can build and review the release offline. Running it needs a connected installation with the matching host, Den API, database migrations and Den Web guest page. The standalone `openwork dev` preview does not supply these hooks.
 
+## Start with a local notebook
+
+In a CLI with `openwork extensions init`, create a small project in an empty or new directory. Node.js 24.24 or newer in the 24.x series runs the tests. You can build and review the project without signing in, downloading dependencies or choosing a model.
+
+```sh
+openwork extensions init my-notes
+cd my-notes
+npm test
+openwork extensions build . --out release.json
+openwork extensions review release.json
+```
+
+Check that both digests match. The [starter](https://github.com/different-ai/openwork/tree/dev/examples/modules/shared-notes) includes a record guard, tests and a copy of the SDK types. Use `--dry-run` to see which files would be written. Existing files are never replaced.
+
+For a local browser preview, run `npm install`, `npm run typecheck` and `npm run dev`. The editor displays one example note and a notice for a record with an older shape. Changes in this preview disappear on reload. The installed client uses the same editor with authorized workspace data. Preview records and local test files stay out of the release.
+
+Give the project a unique ID and name before installation. Request only the permissions the page uses. The CLI compiles local client files using the same import restrictions as the checkout. A backend requires a reviewed descriptor and an operator binding. [Model behaviors](/extensions/model-behaviors) have their own permissions and usage charges.
+
 ## Request the services
 
 Declare the permissions in `openwork.json`. Remove anything you do not use. The build includes these grants in the review digest and keeps them separate from remote backend permissions.

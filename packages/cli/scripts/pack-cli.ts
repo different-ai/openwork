@@ -1,6 +1,7 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { gzipSync } from "node:zlib";
+import starterFiles from "../src/extension-starter-files.json" with { type: "json" };
 
 function octal(value: number, width: number): string {
   return value.toString(8).padStart(width - 1, "0") + "\0";
@@ -35,7 +36,41 @@ function collectFiles(root: string, dir: string, out: PackedEntry[]): void {
   }
 }
 
+function addExtensionCompiler(cliRoot: string, files: PackedEntry[]) {
+  const host = join(cliRoot, "..", "module-host");
+  const modules = join(cliRoot, "node_modules");
+  const dom = realpathSync(join(modules, "react-dom"));
+  function dependency(name: string, root: string, paths: string[], license = "LICENSE") {
+    for (const part of ["package.json", license, ...paths]) {
+      files.push({ rel: "node_modules/" + name + "/" + part, full: join(root, part), mode: part === "bin/esbuild" ? 0o755 : 0o644 });
+    }
+  }
+  const wasm = join(modules, "esbuild-wasm");
+  const { version } = JSON.parse(readFileSync(join(wasm, "package.json"), "utf8"));
+  const native = JSON.parse(readFileSync(join(host, "package.json"), "utf8")).devDependencies.esbuild;
+  if (version !== native) throw new Error("Match the portable compiler version to the extension builder.");
+  dependency("esbuild", wasm, ["bin/esbuild", "esbuild.wasm", "wasm_exec.js", "wasm_exec_node.js"], "LICENSE.md");
+  const entry = readFileSync(join(wasm, "lib/main.js"), "utf8");
+  const standalone = entry.replace('return ["node", [path2.join(__dirname, "..", "bin", "esbuild")]]',
+    'return [process.execPath, [path2.join(__dirname, "..", "bin", "esbuild")]]');
+  if (entry === standalone) throw new Error("Check the portable compiler launcher. It must use the CLI's Node executable.");
+  files.push({ rel: "node_modules/esbuild/lib/main.js", content: Buffer.from(standalone), mode: 0o644 });
+  dependency("react", join(modules, "react"), [
+    "index.js", "jsx-runtime.js", "cjs/react.production.js", "cjs/react-jsx-runtime.production.js",
+  ]);
+  dependency("react-dom", dom, [
+    "index.js", "client.js", "cjs/react-dom.production.js", "cjs/react-dom-client.production.js",
+  ]);
+  dependency("scheduler", join(dom, "..", "scheduler"), [
+    "index.js", "cjs/scheduler.production.js",
+  ]);
+  for (const file of starterFiles) {
+    files.push({ rel: "shared-notes/" + file, full: join(cliRoot, "../../examples/modules/shared-notes", file), mode: 0o644 });
+  }
+}
+
 function addModuleRuntime(cliRoot: string, files: PackedEntry[]) {
+  addExtensionCompiler(cliRoot, files);
   const types = join(cliRoot, "..", "types");
   const manifest = JSON.parse(readFileSync(join(cliRoot, "package.json"), "utf8"));
   manifest.imports["#module-schema"] = "./src/module-schema.ts";
@@ -46,6 +81,7 @@ function addModuleRuntime(cliRoot: string, files: PackedEntry[]) {
   for (const rel of [
     "runtime/release.mjs", "backend/contract.mjs", "backend/generate.mjs", "backend/wire-json.mjs",
     "protocol.mjs", "source/resources.mjs", "source/wire-client.mjs",
+    "runtime/build.mjs", "runtime/guest-page.mjs", "runtime/variants.mjs", "source/bridge.mjs", "source/roots.generated.mjs",
   ]) {
     files.push({ rel: "module-host/" + rel, full: join(cliRoot, "..", "module-host", rel), mode: 0o644 });
   }
