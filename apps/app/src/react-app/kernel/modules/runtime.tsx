@@ -4,8 +4,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { moduleRun, moduleView, type ModuleView } from "@openwork/types/modules";
 import { z } from "zod";
 
-import { createDenClient, isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den";
-import { freshGrant, subscribeModuleSession, useDevelopmentGrant } from "./activation";
+import { createDenClient, DenApiError, isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den";
+import { confirmedGrant, freshGrant, subscribeModuleSession, useDevelopmentGrant } from "./activation";
 import { readOrgSelectionPending } from "@/app/lib/den-sign-in-intent";
 import { ORG_FEATURE_STALE_MS, orgFeatureRefetchInterval, useOrgFeatureInvalidation } from "@/react-app/infra/org-feature-polling";
 import { getVerifiedDenIdentity, useDenAuth } from "../den-auth-context";
@@ -128,10 +128,14 @@ export function ModuleProvider({ children, enabled, preview }: {
     enabled: sessionCurrent,
     queryFn: async ({ signal }) => {
       if (!scope?.isCurrent()) throw unavailable();
-      const org = await scope.client.readOrganization({ organizationId: scope.organizationId, representation: "settings", signal });
+      const org = await scope.client.readOrganization({ organizationId: scope.organizationId, representation: "settings", signal })
+        .catch(error => {
+          if (error instanceof DenApiError && [401, 403, 404].includes(error.status)) return null;
+          throw error;
+        });
       signal.throwIfAborted();
-      if (!scope.isCurrent() || org.currentMember.userId !== scope.principal) throw unavailable();
-      if (org.features.openworkModules !== true) return null;
+      if (!scope.isCurrent()) throw unavailable();
+      if (org?.currentMember.userId !== scope.principal || org.features.openworkModules !== true) return null;
       const memberId = org.currentMember.id;
       const reviewScope = JSON.stringify([scope.client.baseUrls, org.deploymentCapabilities.deployment, scope.organizationId, scope.principal, memberId]);
       return { memberId, reviewScope };
@@ -150,8 +154,19 @@ export function ModuleProvider({ children, enabled, preview }: {
       const state = cache.getQueryState<typeof member | null>(scope.featureKey);
       return scope.isCurrent() && freshGrant(state, ORG_FEATURE_STALE_MS) && state?.data === member;
     };
-    return { scope, queryKey, isCurrent, extensions: { connection: scope.extensions(member.memberId), scope: member.reviewScope, current: isCurrent } };
+    return { scope, queryKey, isCurrent };
   }, [cache, scope, member]);
+  const known = sessionCurrent ? access.data : null;
+  const extensionMember = known?.memberId;
+  const extensionScope = known?.reviewScope;
+  const extensions = useMemo(() => {
+    if (!scope || !extensionMember || !extensionScope) return undefined;
+    const current = () => {
+      const state = cache.getQueryState<typeof known>(scope.featureKey);
+      return scope.isCurrent() && confirmedGrant(state, ORG_FEATURE_STALE_MS) && state?.data?.reviewScope === extensionScope;
+    };
+    return { connection: scope.extensions(extensionMember), scope: extensionScope, current };
+  }, [cache, scope, extensionMember, extensionScope]);
   const discovery = useQuery({
     queryKey: grant?.queryKey ?? ["den", "modules"],
     enabled: grant !== null,
@@ -265,13 +280,13 @@ export function ModuleProvider({ children, enabled, preview }: {
   const current = useCallback(() => !!epoch && currentEpoch.current === epoch && epoch.isCurrent(), [epoch]);
   const runtime = useMemo((): Runtime => {
     if (!epoch || revision === undefined) {
-      if (grant) return { ...emptyRuntime, extensions: grant.extensions };
+      if (extensions) return { ...emptyRuntime, extensions };
       return development ? { ...emptyRuntime, enabled: true, current: development, grant: "local" } : emptyRuntime;
     }
     return {
-      enabled: true, current, modules: approved, revision, run, layout: activeLayout, setLayout, grant: reviewScope, extensions: epoch.grant.extensions,
+      enabled: true, current, modules: approved, revision, run, layout: activeLayout, setLayout, grant: reviewScope, extensions,
     };
-  }, [approved, revision, run, activeLayout, setLayout, reviewScope, epoch, grant, development, current]);
+  }, [approved, revision, run, activeLayout, setLayout, reviewScope, epoch, extensions, development, current]);
 
   return (
     <ModulesContext.Provider value={runtime}>

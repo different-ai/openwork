@@ -8,7 +8,7 @@ description: "Review a versioned React bundle, connect an optional backend and r
   **Alpha.** The `openworkModules` feature is off by default on Cloud and self-hosted Den. Native React runs with the privileges of the signed-in page. Approve code you would trust in the application itself. Read [Security](/extensions/security) first.
 </Warning>
 
-A trusted administrator installs one approved release in Den. Assigned members restart Desktop or refresh Web. The host supplies React and the public OpenWork UI SDK. Members need no checkout, local preview server or extension process.
+A trusted administrator installs one approved release in Den. Assigned members see it within a minute, without a restart. The host supplies React and the public OpenWork UI SDK. Members need no checkout, local preview server or extension process.
 
 Both clients need a build with the organization loader and the same supported UI ABI. Use a regular host build without a fixed `OPENWORK_UI_RELEASE`. Self-hosted operators also deploy the matching Den API and database migrations. Access requires an active member session and the effective feature grant. Installation and withdrawal require a recent sign-in by an organization owner or administrator with `agent_permissions.manage`.
 
@@ -85,7 +85,7 @@ await sessions.open(ref)
 
 Call `sessions.send(ref, { requestId?, prompt, delivery? })` to send a follow-up (pass `delivery: "queue"` or `"steer"` when a run is already active), or `sessions.stop(ref)` to stop an active run. Pass a stable `requestId` when you want retries to be idempotent.
 
-Use `sessions.get(ref)` to read a structured summary and `sessions.subscribe(ref, onState, { onError? })` to watch for live updates. The summary reports `status` (`idle`, `working`, `needs_input` or `error`), `waitingFor`, `latestStep`, `computerId`, optional `questionCount` and `errorCode`, never a transcript. Pass `{ includeFinalText: true }` to `get` or `subscribe` to receive the last assistant answer (up to 20,000 characters) as `finalText` when that extension chat is idle. Disclose this in your sessions description. Call the function returned by `subscribe` when the view no longer needs updates.
+Use `sessions.get(ref)` to read a structured summary and `sessions.subscribe(ref, onState, { onError? })` to watch for live updates. The summary reports `status` (`idle`, `working`, `needs_input` or `error`), `waitingFor`, `latestStep`, `computerId`, optional `questionCount` and `errorCode`, never a transcript. Pass `{ includeFinalText: true }` to `get` or `subscribe` to receive the last assistant answer (up to 20,000 characters) as `finalText` when that extension chat is idle. Disclose this in your sessions description. Call the function returned by `subscribe` when the view no longer needs updates. Watching a chat does not delay an extension update. If one is approved while the page is open, the watch ends and `onError` asks the member to update.
 
 `sessions.agents()` lists accessible Personal Agents with their IDs and summaries, or returns `[]` when Personal Agents are off. Use `sessions.ask(agentId, { message, requestId? })` with the exact ID returned by `sessions.agents()`, not a display name. The agent runs under its own brief, memory and permissions.
 
@@ -175,7 +175,7 @@ node "$cli" extensions install "$out/release.json" --org "$org" --approve "$appr
 node "$cli" extensions audience team-home --org "$org"
 ```
 
-As the tester, restart Desktop or refresh Web, open **Team home** and press **Count**. Check that **Back to chat** returns to your conversation. An administrator outside the pilot can manage it. An excluded teammate should see only the usual controls.
+As the tester, wait up to a minute for **Team home** to appear in the sidebar. Open it and press **Count**. Check that **Back to chat** returns to your conversation. An administrator outside the pilot can manage it. An excluded teammate should see only the usual controls.
 
 ### Change who can use it
 
@@ -202,7 +202,7 @@ Run `node "$cli" extensions why team-home --org "$org"` in the affected member�
 | --- | --- |
 | No assignment | Verify the account, organization and extension ID with an administrator. |
 | Feature unavailable or permission missing | Check the member’s effective alpha grant and required privileges. |
-| Release available but no link | Restart Desktop or refresh Web. Check the client version and any display conditions. A backend-only release has no page. |
+| Release available but no link | Wait a minute for the next check. Then check the client version and any display conditions. Older clients need a restart or refresh. A backend-only release has no page. |
 | Release or backend unavailable | Ask the operator to verify the approved bytes, binding and service. Restore them and reload. |
 
 A temporary error during a call leaves an already loaded page open. The host never replays a write. Verify whether the change took effect before starting another request. To recover from faulty native code, add `?openwork-ui=native` to the Web URL or before the Desktop URL hash.
@@ -289,7 +289,20 @@ For a backend-only installation, omit `client`. Authorized members can discover 
 
 ## Upgrade or withdraw
 
-Change the version, build a new release, inspect it and approve its new release digest. Repeat `extensions install` without audience flags to retain the existing assignments. Reinstalling the identical digest leaves the revision unchanged. Clients pin the initial versions for that session. They periodically check their grants and withdraw stale contributions. A new version loads after refresh or restart. A disabled flag, missing permissions, an invalid digest or a failed service check leaves the native UI available.
+Change the version, build a new release, inspect it and approve its new release digest. Repeat `extensions install` without audience flags to retain the existing assignments. Reinstalling the identical digest leaves the revision unchanged. A disabled flag, missing permissions, an invalid digest or a failed service check leaves the native UI available.
+
+Open clients check for changes about every ten seconds and update in place. The new version is downloaded, verified and started while the current one stays on screen, then replaces it in one step. The rest of the app, including other extensions and unsent messages, is not reloaded.
+
+| When an update arrives | What the member sees |
+| --- | --- |
+| The extension is idle | The new version replaces the old one. |
+| Its page is open | A notice on the page with an **Update** button. Leaving the page also applies the update. |
+| It is recording, holding background work or waiting for a call | The update waits until that ends. |
+| The new version cannot start | The earlier version stays, with a notice. Publish a corrected version to replace it. |
+| Access is withdrawn | The extension is removed at the next check, even while its page is open. |
+| Den cannot be reached | Pages stay on screen. Calls stop once access can no longer be confirmed and resume when it is. |
+
+Den accepts calls only from the installed version. A page still showing the earlier version cannot save after you publish, so release breaking changes when few people are working. State inside a page does not carry over to the new version. [Save it or clean up](/extensions/ui#clean-up-when-a-version-is-replaced) in the extension.
 
 The CLI reads the release and audience revisions together before each upgrade or rollback. If another administrator changes either one before the update is saved, Den rejects the update. Run `extensions install` again with `--dry-run` and review the latest audience before retrying. For a direct API update, pass the installation’s `revision` and `audienceRevision` from `GET /v1/org/extensions/source` as `expectedRevision` and `expectedAudienceRevision`. Omit `expectedAudienceRevision` on first install and removal.
 
@@ -306,7 +319,7 @@ node "$cli" extensions list --org "$org"
 node "$cli" extensions remove team-home --org "$org" --approve "$approved"
 ```
 
-Removal requires the currently installed digest. If the installation changed, review the current release again. Den stores up to 32 active installations per organization. This alpha excludes hot swapping, marketplace distribution and managed provisioning of extension workers.
+Removal requires the currently installed digest. If the installation changed, review the current release again. Den stores up to 32 active installations per organization. This alpha excludes marketplace distribution and managed provisioning of extension workers.
 
 ## Use an existing workspace from a provider
 

@@ -216,8 +216,8 @@ function accessHint(status: ExtensionStatus) {
     case "service_unavailable": return "The extension service is unavailable. Ask your operator to check the approved backend binding."
     case "invalid_release": return "The installed release could not be verified. Ask an administrator to review it."
     case "available":
-      if (status.client) return "Restart Desktop or refresh Web to load this release."
-      if (status.backend) return "This extension provides backend actions only. Restart Desktop or refresh Web before using them."
+      if (status.client) return "Open clients load this release within a minute. Older versions need a restart or refresh."
+      if (status.backend) return "This extension provides backend actions only. Open clients pick them up within a minute."
       return "Restart Desktop or refresh Web. Model options also require an approved provider route and a compatible engine."
   }
 }
@@ -283,7 +283,7 @@ function confirmedRevision(reply: unknown, key: "revision" | "audienceRevision",
   return revision
 }
 
-const activation = "Members also need the openworkModules feature grant and required permissions. Restart Desktop or refresh Web to load changes."
+const activation = "Members also need the openworkModules feature grant and required permissions. Open clients load changes within a minute. Older versions need a restart or refresh."
 
 function privileges(release: ExtensionSourcePin | ExtensionRelease) {
   const { permissions, requiredPermissions } = release

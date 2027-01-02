@@ -192,6 +192,14 @@ class Guard extends Component<GuardProps, { failed: boolean }> {
   }
 }
 
+const renderers = new WeakMap<object, number>()
+let nextRenderer = 0
+function renderKey(host: PartHost, { id, render }: PartElement) {
+  const known = renderers.get(render) ?? ++nextRenderer
+  renderers.set(render, known)
+  return [host.instance, id, known].join("|")
+}
+
 function isGlyph(value: unknown): value is Glyph {
   return typeof value === "function" || (!!value && typeof value === "object" && "$$typeof" in value)
 }
@@ -290,13 +298,13 @@ export function PublicPart<P extends PartPath>({ path, value, children, active =
     let body: ReactNode = native
     const replacement = part.render
     if (replacement) {
-      body = <Guard key={env.host.instance + replacement.id} host={env.host} id={replacement.id} owner={replacement.owner} renderer={renderer} fallback={native}>
+      body = <Guard key={renderKey(env.host, replacement)} host={env.host} id={replacement.id} owner={replacement.owner} renderer={renderer} fallback={native}>
         {createElement(replacement.render, { ...input, native })}
       </Guard>
     }
     for (let i = part.wrap.length - 1; i >= 0; i--) {
       const wrapper = part.wrap[i]
-      body = <Guard key={env.host.instance + wrapper.id} host={env.host} id={wrapper.id} owner={wrapper.owner} fallback={body}>
+      body = <Guard key={renderKey(env.host, wrapper)} host={env.host} id={wrapper.id} owner={wrapper.owner} fallback={body}>
         {createElement(wrapper.render, { ...input, children: body })}
       </Guard>
     }
@@ -306,12 +314,12 @@ export function PublicPart<P extends PartPath>({ path, value, children, active =
     if (!env) return null
     const extra = { ...props }
     if ("slots" in extra) Reflect.deleteProperty(extra, "slots")
-    return <Guard key={env.host.instance + p.id} host={env.host} id={p.id} owner={p.owner}>
+    return <Guard key={renderKey(env.host, p)} host={env.host} id={p.id} owner={p.owner}>
       {createElement(p.render, extra)}
     </Guard>
   }
   const body = env && required?.length && part && (part.render || part.wrap.length) && hasSlots(props)
-    ? <RequiredSlots key={[env.host.instance, part.render?.id, ...part.wrap.map(w => w.id)].join("|")}
+    ? <RequiredSlots key={[part.render, ...part.wrap].map(p => p ? renderKey(env.host, p) : "native").join("|")}
         host={env.host} path={path} slots={props.slots} required={required}
         render={slots => render({ ...props, slots })} restore={() => fallback(props)} />
     : render(props)

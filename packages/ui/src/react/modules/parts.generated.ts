@@ -302,6 +302,7 @@ export type UI = {
   }
   app?: {
     when?: PartCondition
+    extensionUpdate?: PartChange<Parts["app.extensionUpdate"], true>
     layout?: PartChange<Parts["app.layout"], false> & {
       navigation?: PartChange<Parts["app.layout.navigation"], false>
     }
@@ -4549,6 +4550,7 @@ export const partDefinitions = {
   "chat.message.documents.card": { fields: ["icon"], data: ["Icon","hasExcerpt"], preserve: true },
   "chat.message.documents.card.open": { fields: ["label"], data: ["label"], preserve: true },
   "app.session": { fields: [], data: [], preserve: true },
+  "app.extensionUpdate": { fields: ["action","label"], data: ["disabled","inPage","invoke","label","name"], preserve: true },
   "app.layout": { fields: [], data: ["mobile","navigationOpen","section","slots"], preserve: false },
   "app.layout.navigation": { fields: [], data: ["mobile","navigationOpen","section","slots"], preserve: false },
   "settings.frame.heading": { fields: ["title","visible"], data: ["title"], preserve: false },

@@ -27,10 +27,17 @@ export function subscribeModuleSession(changed: () => void) {
   };
 }
 
-export function freshGrant(state: QueryState | undefined, ttl: number) {
-  if (!state || state.status !== "success" || state.fetchStatus === "paused" || state.isInvalidated) return false;
+function within(state: QueryState, ttl: number) {
   const age = Date.now() - state.dataUpdatedAt;
-  return age >= 0 && age < ttl;
+  return state.fetchStatus !== "paused" && age >= 0 && age < ttl;
+}
+
+export function freshGrant(state: QueryState | undefined, ttl: number) {
+  return state?.status === "success" && !state.isInvalidated && within(state, ttl);
+}
+
+export function confirmedGrant(state: QueryState | undefined, ttl: number) {
+  return freshGrant(state, ttl) || (state?.status === "error" && state.data !== undefined && within(state, ttl));
 }
 
 function signedOut() {
