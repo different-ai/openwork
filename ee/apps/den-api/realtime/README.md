@@ -46,7 +46,8 @@ To typecheck the worker, run these from `ee/apps/den-api/realtime`.
 
 - Run one instance. Render sends each new connection to a random instance, and two instances would not share rooms.
 - The service keeps nothing on disk that matters. A restart closes every page's connection. Pages go back to ordinary reads, reconnect and catch up.
-- During a deploy the old and new instances overlap briefly. A page still connected to the old one can miss a change until that instance stops and the page reconnects.
+- Render keeps the old instance for about two minutes after a deploy goes live. A page still connected to it can miss changes until it stops. The page then reconnects within a few seconds and catches up, so deploy when few people are working.
+- On the 512 MB plan, 1,000 open pages used about 240 MB and 4,000 used about 490 MB. Move to a 2 GB plan before 2,000 pages are open at once.
 
 ## Operate
 
