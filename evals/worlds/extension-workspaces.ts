@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, realpath, rm, unlink } from "node:fs/promises";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { Seed } from "@openwork/env";
 import { z } from "zod";
@@ -36,7 +36,8 @@ export async function buildWorkspaceExample(seed: Seed, project = "examples/modu
 
 export async function extensionStarter(seed: Seed) {
   if (process.env.OPENWORK_EVAL_DEN_API_URL?.trim()) throw new Error("This proof requires a disposable Den.");
-  const starter = await mkdtemp(seed.tmpPath("project") + "-");
+  const project = await mkdtemp(seed.tmpPath("project") + "-");
+  const starter = join(project, "Shared notes");
   const cwd = resolve(import.meta.dirname, "../..");
   async function fromTemplate() {
     try {
@@ -45,7 +46,7 @@ export async function extensionStarter(seed: Seed) {
       ], { cwd });
       return await buildWorkspaceExample(seed, await realpath(starter));
     } finally {
-      await rm(starter, { recursive: true, force: true });
+      await rm(project, { recursive: true, force: true });
     }
   }
   const { release, digest } = await fromTemplate();
@@ -89,7 +90,10 @@ export async function extensionStarter(seed: Seed) {
     den, webPort, as: "admin", name: "shared-notes", workspacePath: seed.tmpPath("author"),
     engine: "v2", headless: true, env: { OPENWORK_HOST_TOKEN: token, VITE_OPENWORK_HOST_TOKEN: token },
   });
-  return { app, stored, legacy, home: app.webUrl + "/workspace/" + encodeURIComponent(workspace.workspaceId) + "/session" };
+  const network = (offline: boolean) => app.client.send("Network.emulateNetworkConditions", {
+    offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+  });
+  return { app, stored, legacy, network, home: app.webUrl + "/workspace/" + encodeURIComponent(workspace.workspaceId) + "/session" };
 }
 
 export async function extensionWorkspaces(seed: Seed) {

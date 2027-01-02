@@ -12,7 +12,7 @@ For a browser preview, run `npm install`, `npm run typecheck` and `npm run dev`.
 
 Edit `notes.ts` and its test together. Read new fields defensively. Render the accepted records in `editor.tsx`. The local fixture and installed client use that same editor. The installed client receives its workspace and sharing controls from OpenWork. The host counts rows that fail your record guard without erasing them.
 
-Choose your own extension ID and name in `openwork.json` before installing. Keep that ID stable across versions. Review `workspace.read`, `workspace.write` and `workspace.share`. Remove the sharing permission and control if your extension has no owner-managed sharing.
+`openwork extensions init` names the project after its folder. Check the ID and name in `openwork.json` before installing. Keep that ID stable across versions, because saved records belong to it. Keep the editor mounted while the connection is down so an unsaved note stays on the page. Review `workspace.read`, `workspace.write` and `workspace.share`. Remove the sharing permission and control if your extension has no owner-managed sharing.
 
 ## Build one reviewable file
 
