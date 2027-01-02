@@ -13,6 +13,7 @@ import {
   ExtensionInstallationsTable,
   ExtensionWorkspaceGuestTable,
   ExtensionWorkspaceMemberTable,
+  ExtensionWorkspaceNoticeTable,
   ExtensionWorkspaceTeamTable,
   ExtensionWorkspaceTable,
   ExtensionWriteReservationsTable,
@@ -34,6 +35,7 @@ import {
   TelemetrySessionDimensionTable,
 } from "@openwork-ee/den-db/schema"
 import { db } from "../../db.js"
+import { enqueueOrganizationWakes, flushWakes } from "../../modules/workspace-wakes.js"
 
 type OrganizationId = typeof OrganizationTable.$inferSelect.id
 
@@ -130,10 +132,12 @@ export async function purgeOrganizationHistory(organizationId: OrganizationId): 
   await deleteInBatches((limit) => db.delete(ConnectorSyncEventTable).where(eq(ConnectorSyncEventTable.organizationId, organizationId)).limit(limit))
   await deleteInBatches((limit) => db.delete(ScimSyncEventTable).where(eq(ScimSyncEventTable.organizationId, organizationId)).limit(limit))
   await deleteInBatches((limit) => db.delete(DesktopStartupReportTable).where(eq(DesktopStartupReportTable.organizationId, organizationId)).limit(limit))
-  for (const table of [ExtensionWorkspaceGuestTable, ExtensionWorkspaceTeamTable, ExtensionWorkspaceMemberTable, ExtensionWorkspaceTable]) {
+  for (const table of [ExtensionWorkspaceNoticeTable, ExtensionWorkspaceGuestTable, ExtensionWorkspaceTeamTable, ExtensionWorkspaceMemberTable, ExtensionWorkspaceTable]) {
     await unlessTableMissing(() => deleteInBatches((limit) => db.delete(table).where(eq(table.organizationId, organizationId)).limit(limit)))
   }
+  await unlessTableMissing(() => db.transaction(tx => enqueueOrganizationWakes(tx, organizationId)))
   await unlessTableMissing(() => deleteInBatches((limit) => db.delete(ExtensionInstallationsTable).where(eq(ExtensionInstallationsTable.organizationId, organizationId)).limit(limit)))
+  flushWakes()
   await unlessTableMissing(() => deleteInBatches((limit) => db.delete(ExtensionWriteReservationsTable).where(eq(ExtensionWriteReservationsTable.organizationId, organizationId)).limit(limit)))
   await unlessTableMissing(() => deleteInBatches((limit) => db.delete(ModelsAnalyticsEventTable).where(eq(ModelsAnalyticsEventTable.org_id, organizationId)).limit(limit)))
   await unlessTableMissing(() => deleteInBatches((limit) => db.delete(HeadlessSessionIndexTable).where(eq(HeadlessSessionIndexTable.organizationId, organizationId)).limit(limit)))

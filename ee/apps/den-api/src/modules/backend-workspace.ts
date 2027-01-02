@@ -3,7 +3,7 @@ import { permits, workspaceState, workspaceOperation, workspaceData } from "@ope
 import { z } from "zod"
 import type { Principal, Reference } from "./extension-registry.js"
 import { db } from "../db.js"
-import { signalWorkspaceChange } from "../remote-sessions/work-signal.js"
+import { committed } from "./workspace-wakes.js"
 import { authorize, denied, resource, workspaceAccess, type Resource } from "./workspace-access.js"
 import { projection } from "./workspace-records.js"
 import { change } from "./workspace-store.js"
@@ -48,7 +48,7 @@ export async function openWorkspace(principal: Principal, pin: Reference, id: st
       signal.throwIfAborted()
       return room.scope
     })
-    if (scope) signalWorkspaceChange(scope)
+    if (scope) committed(scope)
   }
   return { snapshot, commit }
 }

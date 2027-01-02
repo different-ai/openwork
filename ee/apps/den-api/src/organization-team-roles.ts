@@ -2,6 +2,7 @@ import { and, eq, isNull, or } from "@openwork-ee/den-db/drizzle"
 import { listAuthoritativeTeamMemberships } from "@openwork-ee/den-db/permissions"
 import { InvitationTable, MemberTable, OrganizationTable, TeamMemberTable, TeamTable } from "@openwork-ee/den-db/schema"
 import { cache } from "./cache.js"
+import { enqueueOrganizationWakes, flushWakes } from "./modules/workspace-wakes.js"
 import { db } from "./db.js"
 import { randomUUID } from "node:crypto"
 import { withGatewayUsageEntitlementMutation } from "@openwork-ee/den-db/gateway-usage-limits"
@@ -23,8 +24,10 @@ export async function withOrganizationTeamMutation<T>(
     const value = await mutation(tx)
     await tx.update(OrganizationTable).set({ teamMembershipRevision: randomUUID() })
       .where(eq(OrganizationTable.id, organizationId))
+    await enqueueOrganizationWakes(tx, organizationId)
     return value
   })
+  flushWakes()
   await cache.inventory.bump([organizationId], { providerInventory: true })
   return result
 }

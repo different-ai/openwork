@@ -28,6 +28,7 @@ import { startAdminMetricsRefreshLoop } from "./admin-metrics/worker.js"
 import { startComputerFleetSampler } from "./computer-fleet/service.js"
 import { startRunnerFleetSampler } from "./runner-fleet/service.js"
 import { startConfigBlobWorker } from "./config-blobs/worker.js"
+import { startWakes } from "./modules/workspace-wakes.js"
 import { configureRemoteSessionSignalRedis } from "./remote-sessions/work-signal.js"
 import { startRemoteSessionTailSweepLoop } from "./remote-sessions/tails.js"
 import { env } from "./env.js"
@@ -61,6 +62,7 @@ export function startBackgroundWork() {
   configureRemoteSessionSignalRedis(env.databaseRedisUrl)
   stopLoops.push(() => configureRemoteSessionSignalRedis(null))
   for (const start of [
+    startWakes,
     startSlackAssistantWorker,
     startTeamsBot,
     startSlackDesktopHandoffWorker,

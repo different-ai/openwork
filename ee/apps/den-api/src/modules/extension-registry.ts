@@ -22,6 +22,7 @@ import { adminReauthMaxAgeMs } from "../session-security-settings.js"
 import { sessionTokenMatches } from "../session-token.js"
 import { backendActions, invokeBackend, validateBackend } from "./extension-backend.js"
 import { InvalidExtensionInput } from "./extension-service.js"
+import { enqueueWake, flushWakes } from "./workspace-wakes.js"
 import { activeMember, lockModuleAdministrator, moduleAccess, normalizeActor, type Actor } from "./registry.js"
 
 export type Principal = { actor: Actor; sessionId: string; sessionToken: string }
@@ -36,7 +37,7 @@ export class InstallationError extends Error {
 
 export async function activeSession(principal: Principal, tx?: Transaction) {
   const { organizationId, userId } = normalizeActor(principal.actor)
-  const query = (tx ?? db.$primary).select({ createdAt: AuthSessionTable.createdAt, metadata: OrganizationTable.metadata })
+  const query = (tx ?? db.$primary).select({ createdAt: AuthSessionTable.createdAt, expiresAt: AuthSessionTable.expiresAt, metadata: OrganizationTable.metadata })
     .from(AuthSessionTable).innerJoin(OrganizationTable, eq(OrganizationTable.id, organizationId))
     .where(and(
       eq(AuthSessionTable.id, normalizeDenTypeId("session", principal.sessionId)),
@@ -401,7 +402,7 @@ export async function changeAudience(principal: Principal, id: string, input: Ex
   if (input.organizationId !== organizationId) throw new InstallationError(403, "forbidden")
   await access(principal, true, true)
   const key = and(eq(installs.organizationId, organizationId), eq(installs.extensionId, id))
-  return db.transaction(async tx => {
+  const result = await db.transaction(async tx => {
     await lockAccess(tx, principal)
     const [current] = await tx.select({
       revision: installs.revision, digest: installs.digest, manifest: installs.manifest, audience: installs.audience, audienceRevision: installs.audienceRevision,
@@ -423,8 +424,11 @@ export async function changeAudience(principal: Principal, id: string, input: Ex
     if (audienceRevision >= 0xffff_ffff) throw new InstallationError(409, "revision_limit")
     signal.throwIfAborted()
     await tx.update(installs).set({ audience, audienceRevision: audienceRevision + 1, updatedBy: memberId }).where(key)
+    await enqueueWake(tx, { organizationId, extensionId: id })
     return { revision, audienceRevision: audienceRevision + 1 }
   })
+  flushWakes()
+  return result
 }
 
 const installationVersion = {
@@ -454,7 +458,7 @@ export async function changeInstallation(principal: Principal, input: ExtensionC
   }
   const release = await reviewedRelease(input, signal, existing)
   signal.throwIfAborted()
-  return db.transaction(async tx => {
+  const result = await db.transaction(async tx => {
     await lockAccess(tx, principal)
     const [previous] = await tx.select({ ...installationVersion, audience: installs.audience }).from(installs)
       .where(key).limit(1).for("update")
@@ -482,6 +486,9 @@ export async function changeInstallation(principal: Principal, input: ExtensionC
     signal.throwIfAborted()
     if (previous) await tx.update(installs).set(values).where(key)
     else await tx.insert(installs).values({ ...values, organizationId, extensionId: input.id })
+    await enqueueWake(tx, { organizationId, extensionId: input.id })
     return { revision }
   })
+  flushWakes()
+  return result
 }
