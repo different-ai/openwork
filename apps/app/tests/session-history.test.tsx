@@ -1,7 +1,7 @@
 /** @jsxImportSource react */
 import { afterAll, afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { act, StrictMode, useEffect, useRef, type ReactNode } from "react";
+import { act, StrictMode, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { focusManager, notifyManager, onlineManager, QueryClientProvider, skipToken, useQuery } from "@tanstack/react-query";
@@ -144,6 +144,7 @@ function fixture(navigation = false) {
   const root = createRoot(host);
   let historyPages: ReturnType<typeof useOpeningSessionHistory>["pages"] | undefined;
   const panePages = new Map<string, ReturnType<typeof useOpeningSessionHistory>["pages"]>();
+  const commits: string[][] = [];
   let openingError: Error | null = null;
   let findRequested = false;
   let ensureFullSnapshot: (() => Promise<OpenworkSessionHistory>) | undefined;
@@ -182,6 +183,7 @@ function fixture(navigation = false) {
     const transcript = useQuery<UIMessage[]>({ queryKey: transcriptKey(workspaceId, owner), queryFn: skipToken });
     const messages = opening.pageMessages ?? deriveRenderedSessionMessages({ snapshot: current, transcriptState: transcript.data, historyComplete: Boolean(full.data), latestHistory: opening.latestHistory });
     const pending = !current || (!opening.complete && Boolean(current.session.revert));
+    useLayoutEffect(() => { commits.push([...host.querySelectorAll("[data-message-id]")].map((message) => message.textContent ?? "")); });
     const unanswered = opening.complete && resolveAdmissionOutcome({ messages, statusType: "idle", sending: false,
       hasActiveQuestion: false, hasActivePermission: false, hasSessionError: false }) === "unresolved";
     const failed = Boolean(opening.openingError) || full.isError && !full.isFetching || opening.pages.failed;
@@ -207,7 +209,7 @@ function fixture(navigation = false) {
   }
   cleanups.push(async () => { await act(async () => root.unmount()); client.clear(); host.remove(); });
   return {
-    reads, latestReads, host, client, input, renderInput, panePages,
+    reads, latestReads, commits, host, client, input, renderInput, panePages,
     get controls() {
       if (!scrollControls) throw new Error("Navigation is not mounted");
       return scrollControls;
@@ -282,6 +284,8 @@ describe("recent thread viewport", () => {
     await view.render();
     await view.resolve(0, initial);
     await view.render("b");
+    // Zero-delay cleanup does not run under fake timers after a file's first test.
+    view.client.removeQueries({ predicate: (query) => query.queryKey.at(-1) === "pages" && !query.getObserversCount() });
     await act(async () => { jest.advanceTimersByTime(delay); });
   }
 
@@ -355,6 +359,180 @@ describe("recent thread viewport", () => {
     expect(viewport?.scrollTop).toBe(400);
     await view.resolve(2, page(["first", "tail", "added"], null, "older"));
     expect(viewport?.scrollTop).toBe(700);
+  });
+
+  const reply = { id: "reply", sessionID: "a", role: "assistant", time: { created: 100 } };
+  const replyText = { id: "reply-text", sessionID: "a", messageID: "reply", type: "text", text: "" };
+
+  function messageTexts(view: ReturnType<typeof fixture>) {
+    return [...view.host.querySelectorAll("[data-message-id]")].map((message) => message.textContent);
+  }
+
+  test("a chat that kept replying while away returns with its new messages", async () => {
+    const view = fixture(true);
+    const event = sessionEvents();
+    await leave(view, page(["first", "cached"], null, "older"));
+    await event({ type: "message.updated", properties: { info: reply } });
+    await event({ type: "message.part.updated", properties: { part: { ...replyText, text: "Done", time: { start: 1, end: 2 } } } });
+    await view.render();
+    expect(messageTexts(view)).toEqual(["first", "cached", "Done"]);
+    expect(view.host.querySelector("[data-thread-scroll]")?.scrollTop).toBe(700);
+    await view.resolve(2, page(["first", "cached", "server"], null, "older"));
+    expect(visibleIds(view)).toEqual(["first", "cached", "server"]);
+  });
+
+  for (const hovered of [false, true]) test(`a reply that is still streaming keeps growing through a return and its slower history read (hovered first=${hovered})`, async () => {
+    const view = fixture();
+    const event = sessionEvents();
+    const initial = page(["cached", "reply"], null, "older");
+    initial.messages[1].info.role = "assistant";
+    initial.messages[1].parts = [{ id: "reply-text", sessionID: "a", messageID: "reply", type: "text", text: "" }];
+    await leave(view, initial);
+    const delta = async (text: string) => {
+      await event({ type: "message.part.delta", properties: { sessionID: "a", messageID: "reply", partID: "reply-text", field: "text", delta: text } });
+      await act(async () => { jest.advanceTimersByTime(1_000); });
+      await paint();
+    };
+    await delta("Working");
+    if (hovered) {
+      await view.resolve(1, page(["other"], null, "older", "b"));
+      prefetchOpeningSessionHistory(view.client, view.input());
+      await settle();
+      await view.resolve(2, structuredClone(initial));
+      await act(async () => { jest.advanceTimersByTime(2_001); });
+    }
+    await view.render();
+    expect(messageTexts(view)).toEqual(["cached", "Working"]);
+    const seen = view.commits.length;
+    await view.resolve(view.reads.length - 1, structuredClone(initial));
+    expect(new Set(view.commits.slice(seen).map((texts) => texts.join("|")))).toEqual(new Set(["cached|Working"]));
+    await delta(" on it");
+    expect(messageTexts(view)).toEqual(["cached", "Working on it"]);
+    await event({ type: "message.part.updated", properties: { part: { ...replyText, text: "Working on it, done", time: { start: 1, end: 2 } } } });
+    expect(messageTexts(view)).toEqual(["cached", "Working on it, done"]);
+  });
+
+  test("a renamed chat returns with its messages", async () => {
+    const view = fixture();
+    const event = sessionEvents();
+    await view.render("a", "history-test");
+    await view.resolve(0, page(["cached"], null, "older"));
+    await view.render("b", "history-test");
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await event({ type: "session.updated", properties: { info: { id: "a", title: "Renamed" } } });
+    await view.render("a", "history-test");
+    expect(visibleIds(view)).toEqual(["cached"]);
+  });
+
+  test("a chat stays ready to return to after a long visit", async () => {
+    const view = fixture();
+    await view.render();
+    await view.resolve(0, page(["cached"], null, "older"));
+    await act(async () => { jest.advanceTimersByTime(45 * 60_000); });
+    await view.render("b");
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await view.render();
+    expect(visibleIds(view)).toEqual(["cached"]);
+  });
+
+  test("passing the pointer over a visited chat keeps it ready to return to", async () => {
+    const view = fixture();
+    const event = sessionEvents();
+    await leave(view);
+    await view.resolve(1, page(["other"], null, "older", "b"));
+    prefetchOpeningSessionHistory(view.client, view.input());
+    await settle();
+    await event({ type: "message.updated", properties: { info: reply } });
+    await event({ type: "message.part.updated", properties: { part: { ...replyText, text: "Done", time: { start: 1, end: 2 } } } });
+    await view.resolve(2, page(["cached"], null, "older"));
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await view.render();
+    expect(messageTexts(view)).toEqual(["cached", "Done"]);
+  });
+
+  for (const hovered of [false, true]) test(`a message that lands just before a quick return is shown (hovered first=${hovered})`, async () => {
+    const view = fixture();
+    const event = sessionEvents();
+    await leave(view, undefined, hovered ? 2_001 : 100);
+    if (hovered) {
+      await view.resolve(1, page(["other"], null, "older", "b"));
+      prefetchOpeningSessionHistory(view.client, view.input());
+      await settle();
+      await view.resolve(2, page(["cached"], null, "older"));
+    }
+    await event({ type: "message.updated", properties: { info: reply } });
+    await event({ type: "message.part.updated", properties: { part: { ...replyText, text: "Done", time: { start: 1, end: 2 } } } });
+    await view.render();
+    expect(messageTexts(view)).toEqual(["cached", "Done"]);
+  });
+
+  test("a message deleted while away does not reappear on return", async () => {
+    const view = fixture();
+    const event = sessionEvents();
+    await leave(view, page(["cached", "deleted"], null, "older"));
+    await event({ type: "message.removed", properties: { sessionID: "a", messageID: "deleted" } });
+    await view.render();
+    expect(visibleIds(view)).not.toContain("deleted");
+  });
+
+  test("a long run while away returns only its latest messages, and only to an anchor among them", async () => {
+    const view = fixture();
+    const event = sessionEvents();
+    await leave(view, page(fullWindow, null, "older"));
+    for (let index = 0; index < 5; index++) {
+      await event({ type: "message.updated", properties: { info: { ...reply, id: `new-${index}`, time: { created: 100 + index } } } });
+    }
+    await view.render();
+    expect(visibleIds(view)).toEqual([...fullWindow.slice(5), "new-0", "new-1", "new-2", "new-3", "new-4"]);
+    await view.render("b");
+    const store = useSessionScrollStore.getState();
+    store.setManualScroll("a", 0, null, { messageId: "w0", offset: 0 });
+    store.setGeometry("a", { owner: "a", scrollHeight: 700, viewportWidth: 400, before: 0, after: 0,
+      messageIds: ["w0"], page: { before: null, limit: 24, lineage: [null] } });
+    await view.render();
+    expect(visibleIds(view)).toEqual([]);
+  });
+
+  async function leaveFollowed(view: ReturnType<typeof fixture>) {
+    const input = { workspaceId: "workspace", baseUrl: "https://history.example/opencode", openworkToken: "history-test" };
+    const dispose = __createWorkspaceSessionSyncForTest(input);
+    cleanups.push(async () => { dispose(); });
+    const release = trackWorkspaceSessionSync(input, "a");
+    await leave(view);
+    release();
+    return async (event: OpencodeEvent) => {
+      await act(async () => __applySessionSyncEventForTest(input, event));
+      await settle();
+    };
+  }
+
+  for (const minutes of [11, 29]) test(`a quiet chat returns with its messages after ${minutes} minutes in another chat`, async () => {
+    const view = fixture();
+    await leaveFollowed(view);
+    await act(async () => { jest.advanceTimersByTime(minutes * 60_000); });
+    await view.render();
+    expect(visibleIds(view)).toEqual(["cached"]);
+  });
+
+  test("a chat whose run ended while away returns with the finished reply", async () => {
+    const view = fixture();
+    const event = await leaveFollowed(view);
+    await event({ type: "message.updated", properties: { info: reply } });
+    await event({ type: "message.part.updated", properties: { part: { ...replyText, text: "Done", time: { start: 1, end: 2 } } } });
+    await event({ type: "session.status", properties: { sessionID: "a", status: { type: "idle" } } });
+    await act(async () => { jest.advanceTimersByTime(5 * 60_000); });
+    await view.render();
+    expect(messageTexts(view)).toEqual(["cached", "Done"]);
+  });
+
+  test("a chat is no longer followed once its saved messages expire", async () => {
+    const view = fixture();
+    await leaveFollowed(view);
+    expect(view.client.getQueryData(view.input().transcriptQueryKey)).toBeDefined();
+    await act(async () => { jest.advanceTimersByTime(41 * 60_000); });
+    expect(view.client.getQueryData(view.input().transcriptQueryKey)).toBeUndefined();
+    await view.render();
+    expect(visibleIds(view)).toEqual([]);
   });
 
   test("revoking the runtime prevents a completed page from previewing after reauthorization", async () => {

@@ -6,14 +6,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { hasFencedCodeBlock, readHighlightedMarkdownHtml, renderHighlightedMarkdownHtml } from "@/components/markdown/markdown-primitive";
 import { whenIdle } from "@/react-app/infra/when-idle";
 import type { UIMessage } from "ai";
-import { applyHistorySourceChanges, mergeHistoryWindow, projectHistoryRead, reconcileHistoryRead, type LatestSessionHistory } from "./session-render-state";
+import { applyHistorySourceChanges, keepStreamingText, mergeHistoryWindow, projectHistoryRead, reconcileHistoryRead, type LatestSessionHistory } from "./session-render-state";
 import { snapshotToUIMessages } from "../sync/usechat-adapter";
 import type { OpenworkSessionHistory } from "@/app/lib/openwork-server";
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "@/app/types";
-import { sessionHistoryCredential, snapshotKey } from "../sync/session-sync";
+import { sessionHistoryCredential, snapshotKey, transcriptKey } from "../sync/session-sync";
 import { composerAutoSendScopeKey } from "./composer-auto-send";
 import { getSessionScrollState, useSessionScrollStore, type SessionScrollState } from "./scroll-store";
-import { MAX_RECENT_VIEWPORTS, MAX_WARM_SIZE, viewportSize } from "./history-page-cache";
+import { MAX_WARM_SIZE, viewportSize } from "./history-page-cache";
 import { HISTORY_RETENTION_MS, readSessionHistoryPage, useSessionHistoryPages } from "./session-history-pages";
 
 export type OpeningHistoryWindow = { limit?: number; before?: string; messageIds?: readonly string[] };
@@ -36,6 +36,7 @@ export function sessionHistoryIdentity(input: {
     owner: composerAutoSendScopeKey({ ...input, workspaceId: input.runtimeWorkspaceId }),
     runtimeOwner: sessionHistoryRuntimeOwner(input),
     snapshotQueryKey: snapshotKey(input.runtimeWorkspaceId, input.sessionId),
+    transcriptQueryKey: transcriptKey(input.runtimeWorkspaceId, input.sessionId),
   };
 }
 
@@ -61,6 +62,7 @@ type OpeningHistoryInput = {
   ignoreCached?: boolean;
   metadataQueryKey?: readonly unknown[];
   snapshotQueryKey: readonly unknown[];
+  transcriptQueryKey?: readonly unknown[];
   readSnapshot: (signal: AbortSignal, window?: OpeningHistoryWindow, options?: { desktopTransport: "main" }) => Promise<OpenworkSessionHistory>;
   readOpening?: (signal: AbortSignal, window: OpeningHistoryWindow) => Promise<OpenworkSessionHistory>;
 };
@@ -229,7 +231,11 @@ function retainOpeningHistory(client: QueryClient, input: OpeningHistoryInput, q
   signal.addEventListener("abort", finish, { once: true });
   unsubscribe = cache.subscribe((event) => {
     if (event.query === query) {
-      if (event.type === "removed") { entry.dispose(); return; }
+      if (event.type === "removed") {
+        entry.dispose();
+        client.removeQueries({ queryKey: readKey, exact: true });
+        return;
+      }
       if (event.type === "observerAdded" || event.type === "observerRemoved") update();
       if (event.type === "updated" && (event.action.type === "success" || event.action.type === "error")) finish();
     }
@@ -268,12 +274,13 @@ export function openingSessionHistoryOptions(input: OpeningHistoryInput, saved =
       const baseline = client.getQueryData<LatestSessionHistory>([
         "react-session-latest", ...input.snapshotQueryKey, input.owner, credential, "pages",
       ])?.messages ?? EMPTY_HISTORY;
+      const live = input.transcriptQueryKey ? client.getQueryData<UIMessage[]>(input.transcriptQueryKey) : undefined;
       if (input.ignoreCached) await Promise.resolve();
       signal.throwIfAborted();
       retainOpeningHistory(client, input, queryKey, readKey, signal);
       let readWindow = window;
       const read = () => readSessionHistoryPage(client, {
-        queryKey: readKey, ownerKey: queryKey,
+        queryKey: readKey, ownerKey: queryKey, gcTime: Infinity,
         signal, sessionId: input.sessionId, read: (signal) => (input.readOpening ?? input.readSnapshot)(signal, readWindow),
       });
       let snapshot = await read().catch((error: unknown) => {
@@ -301,10 +308,17 @@ export function openingSessionHistoryOptions(input: OpeningHistoryInput, saved =
         || snapshot.pagination.nextCursor !== null && snapshot.pagination.nextCursor === snapshot.pagination.before)) {
         throw new Error("Conversation pagination did not advance.");
       }
+      if (live) rememberViewport(snapshot, live);
       return { snapshot, baseline };
     },
-    staleTime: (query) => query.state.data?.snapshot && (!cache
-      || cache.getQueryData<{ snapshot?: OpenworkSessionHistory }>(readKey)?.snapshot === query.state.data.snapshot) ? 2_000 : 0,
+    staleTime: (query) => {
+      const snapshot = query.state.data?.snapshot;
+      if (!snapshot) return 0;
+      if (!cache) return 2_000;
+      const recent = recentViewports.get(snapshot);
+      const unchanged = !recent || !input.transcriptQueryKey || recent.source === cache.getQueryData(input.transcriptQueryKey);
+      return unchanged && cache.getQueryData<{ snapshot?: OpenworkSessionHistory }>(readKey)?.snapshot === snapshot ? 2_000 : 0;
+    },
     structuralSharing: false,
     gcTime: HISTORY_RETENTION_MS,
     retry: false,
@@ -411,54 +425,46 @@ export function useSessionPrefetchIntent(prefetch: SessionPrefetch, intent?: Ses
 
 type CachedPage = { snapshot?: OpenworkSessionHistory; messages: UIMessage[] };
 
-type RecentViewport = {
-  snapshot: WeakRef<OpenworkSessionHistory>;
-  transcript: WeakRef<UIMessage[]>;
-  metadataVersion: number;
-};
-const recentViewports = new WeakMap<QueryClient, Map<string, RecentViewport>>();
+type RecentViewport = { source: UIMessage[]; followed?: LatestSessionHistory };
+const recentViewports = new WeakMap<OpenworkSessionHistory, RecentViewport>();
 
 function isLatestViewport(snapshot: OpenworkSessionHistory) {
   return Boolean(snapshot.pagination) && snapshot.pagination?.before === undefined && !snapshot.session.revert
     && !snapshot.session.time.archived && snapshot.messages.length > 0 && snapshot.messages.length <= LATEST_HISTORY_WINDOW;
 }
 
-function rememberViewport(client: QueryClient, input: OpeningHistoryInput & { transcriptQueryKey?: readonly unknown[] }, snapshot: OpenworkSessionHistory) {
-  if (!input.transcriptQueryKey || !isLatestViewport(snapshot)) return;
-  const transcript = client.getQueryData<UIMessage[]>(input.transcriptQueryKey);
-  if (!transcript || viewportSize(snapshot) === null) return;
-  let recent = recentViewports.get(client);
-  if (!recent) { recent = new Map(); recentViewports.set(client, recent); }
-  recent.delete(input.owner);
-  recent.set(input.owner, {
-    snapshot: new WeakRef(snapshot),
-    transcript: new WeakRef(transcript),
-    metadataVersion: input.metadataQueryKey ? client.getQueryState(input.metadataQueryKey)?.dataUpdateCount ?? 0 : 0,
-  });
-  if (recent.size > MAX_RECENT_VIEWPORTS) {
-    const oldest = recent.keys().next();
-    if (!oldest.done) recent.delete(oldest.value);
-  }
+function rememberViewport(snapshot: OpenworkSessionHistory, source: UIMessage[]) {
+  if (recentViewports.has(snapshot) || !isLatestViewport(snapshot) || viewportSize(snapshot) === null) return;
+  recentViewports.set(snapshot, { source });
 }
 
-function recentViewport(client: QueryClient, input: OpeningHistoryInput & { transcriptQueryKey?: readonly unknown[] },
-  saved: SessionScrollState, page: CachedPage | undefined, updatedAt: number) {
+function followViewport(page: CachedPage, recent: RecentViewport, live: UIMessage[]) {
+  if (recent.followed?.source === live) return recent.followed.messages;
+  const shown = recent.followed ?? { messages: keepStreamingText(page.messages, live), source: recent.source };
+  const liveIds = new Set(live.map(({ id }) => id));
+  if (shown.source.some(({ id }) => !liveIds.has(id))) return null;
+  const size = Math.max(LATEST_HISTORY_WINDOW, page.messages.length);
+  const messages = applyHistorySourceChanges(shown, live.slice(-size)).messages.slice(-size);
+  recent.followed = { messages, source: live };
+  return messages;
+}
+
+function recentViewport(client: QueryClient, input: OpeningHistoryInput, saved: SessionScrollState,
+  page: CachedPage | undefined, updatedAt: number) {
   const snapshot = page?.snapshot;
-  if (!page || !snapshot || input.ignoreCached || !input.transcriptQueryKey
-    || Date.now() - updatedAt >= HISTORY_RETENTION_MS || snapshot.session.id !== input.sessionId
+  if (!page || !snapshot || input.ignoreCached || !input.transcriptQueryKey || snapshot.session.id !== input.sessionId
     || client.getQueryState(input.snapshotQueryKey)?.isInvalidated) return null;
-  const recent = recentViewports.get(client)?.get(input.owner);
-  const transcript = client.getQueryState<UIMessage[]>(input.transcriptQueryKey);
   const metadata = input.metadataQueryKey ? client.getQueryState<OpenworkSessionHistory["session"]>(input.metadataQueryKey) : undefined;
   if (metadata?.isInvalidated || metadata?.data?.revert || metadata?.data?.time?.archived) return null;
-  if (recent) {
-    if (recent.snapshot.deref() !== snapshot || !transcript?.data || transcript.isInvalidated
-      || recent.transcript.deref() !== transcript.data || (metadata?.dataUpdateCount ?? 0) !== recent.metadataVersion) return null;
-  } else if (!isLatestViewport(snapshot) || transcript?.data
+  const live = client.getQueryState<UIMessage[]>(input.transcriptQueryKey);
+  const recent = recentViewports.get(snapshot);
+  if (recent ? !live?.data || live.isInvalidated : !isLatestViewport(snapshot) || live?.data
+    || Date.now() - updatedAt >= HISTORY_RETENTION_MS
     || (metadata?.data?.time?.updated ?? 0) > snapshot.session.time.updated) return null;
-  if (saved.mode === "manual" && (!saved.anchor || saved.geometry?.owner !== input.owner
-    || !page.messages.some(({ id }) => id === saved.anchor?.messageId || `${id}:steps` === saved.anchor?.messageId))) return null;
-  return page;
+  const messages = recent && live?.data ? followViewport(page, recent, live.data) : page.messages;
+  if (!messages || saved.mode === "manual" && (!saved.anchor || saved.geometry?.owner !== input.owner
+    || !messages.some(({ id }) => id === saved.anchor?.messageId || `${id}:steps` === saved.anchor?.messageId))) return null;
+  return { snapshot, messages };
 }
 
 function cachedReadingPage(client: QueryClient, input: OpeningHistoryInput, saved: SessionScrollState,
@@ -482,7 +488,6 @@ function unavailableHistory(error: Error | null) {
 }
 
 export function useOpeningSessionHistory(input: OpeningHistoryInput & {
-  transcriptQueryKey?: readonly unknown[];
   readLatest?: (signal: AbortSignal, options?: { desktopTransport: "main" }) => Promise<Pick<OpenworkSessionHistory, "session" | "messages">>;
 }) {
   const client = useQueryClient();
@@ -589,7 +594,7 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
     if (snapshot === reusableOpening) {
       if (pages.ready) pages.seedSnapshot(seed);
       else seed();
-      rememberViewport(client, input, snapshot);
+      rememberViewport(snapshot, readSource());
       return;
     }
     if (pages.ready && !hasFullSnapshot) { pages.seedSnapshot(seed); return; }
@@ -769,7 +774,7 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
     paginated,
     previewing: Boolean(preview),
     pageMessages: preview ? preview.messages : !hasFullSnapshot && paginated ? needsRevertHistory || unavailable ? EMPTY_HISTORY
-      : pages.messages ?? (snapshot ? snapshotToUIMessages(snapshot) : EMPTY_HISTORY) : undefined,
+      : pages.messages ?? (snapshot ? keepStreamingText(snapshotToUIMessages(snapshot), readSource()) : EMPTY_HISTORY) : undefined,
     ensureFullSnapshot,
     refreshFullSnapshot,
     readSendHistory,

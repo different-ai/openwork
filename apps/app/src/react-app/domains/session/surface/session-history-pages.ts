@@ -90,6 +90,7 @@ export async function readSessionHistoryPage(client: QueryClient, input: {
   ownerKey: readonly unknown[];
   signal: AbortSignal;
   sessionId: string;
+  gcTime?: number;
   read: (signal: AbortSignal) => Promise<OpenworkSessionHistory>;
 }) {
   input.signal.throwIfAborted();
@@ -109,7 +110,7 @@ export async function readSessionHistoryPage(client: QueryClient, input: {
         return { snapshot, messages: snapshotToUIMessages(snapshot), source: EMPTY };
       },
       staleTime: 0,
-      gcTime: HISTORY_RETENTION_MS,
+      gcTime: input.gcTime ?? HISTORY_RETENTION_MS,
       retry: false,
       structuralSharing: false,
       networkMode: "always",
