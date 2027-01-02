@@ -334,7 +334,7 @@ Open clients check for changes about every ten seconds and update in place. The 
 | --- | --- |
 | The extension is idle | The new version replaces the old one. |
 | Its page is open | A notice on the page with an **Update** button. Leaving the page also applies the update. |
-| It is recording, holding background work or waiting for a call | The update waits until that ends. |
+| It is recording, holding background work, [protecting unsaved work](/extensions/design#protect-unsaved-work) or waiting for a call | The update waits until that ends. |
 | The new version cannot start | The earlier version stays, with a notice. Publish a corrected version to replace it. |
 | Access is withdrawn | The extension is removed at the next check, even while its page is open. |
 | Den cannot be reached | Pages stay on screen. Calls stop once access can no longer be confirmed and resume when it is. |

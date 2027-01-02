@@ -1,13 +1,8 @@
 import { useState } from "react"
 import { PublicPart } from "@openwork/ui/modules"
-import type { PageProps, WorkspaceItem } from "./contract"
+import type { MemberLinkProps } from "./page-api"
 
-type Props = Pick<PageProps, "Button" | "items"> & {
-  label: string
-  target(): WorkspaceItem
-}
-
-export function MemberLink({ Button, items, label, target }: Props) {
+export function MemberLink({ Button, items, label, target }: MemberLinkProps) {
   const [link, show] = useState<{ url: string; copied: boolean }>()
   const [busy, wait] = useState(false)
   const [error, report] = useState("")

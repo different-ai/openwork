@@ -1,12 +1,8 @@
-import { createContext, useContext, type ComponentType, type ReactNode } from "react"
+import { createContext, useContext } from "react"
 import type { SurfaceHost } from "./floating-surface"
-import type { ActionButtonProps, PageProps } from "./contract"
+import type { PagePrimitives, PageProps } from "./page-api"
 
-export type Primitives = {
-  openSurface?: SurfaceHost
-  Button: ComponentType<ActionButtonProps>
-  Badge: ComponentType<{ children: ReactNode; variant?: "secondary" | "outline" | "default" }>
-}
+export type Primitives = PagePrimitives & { openSurface?: SurfaceHost }
 export type ComponentServices = Pick<PageProps, "call" | "discover">
 export type ServiceAccess = (source: string) => ComponentServices
 

@@ -26,11 +26,11 @@ openwork extensions build . --out release.json
 openwork extensions review release.json
 ```
 
-Check that both digests match. The [starter](https://github.com/different-ai/openwork/tree/dev/examples/modules/shared-notes) includes a record guard, tests and a copy of the SDK types. Use `--dry-run` to see which files would be written. Existing files are never replaced.
+Check that both digests match. The [starter](https://github.com/different-ai/openwork/tree/dev/examples/modules/shared-notes) includes a record guard, tests and types for the [host components](/extensions/design) and workspace hooks. Use `--dry-run` to see which files would be written. Existing files are never replaced.
 
 For a local browser preview, run `npm install`, `npm run typecheck` and `npm run dev`. The editor displays one example note and a notice for a record with an older shape. Changes in this preview disappear on reload. The installed client uses the same editor with authorized workspace data. Preview records and local test files stay out of the release.
 
-Give the project a unique ID and name before installation. Request only the permissions the page uses. The CLI compiles local client files using the same import restrictions as the checkout. A backend requires a reviewed descriptor and an operator binding. [Model behaviors](/extensions/model-behaviors) have their own permissions and usage charges.
+The folder name becomes the ID and name. Check both in `openwork.json` before installation. Request only the permissions the page uses. The CLI compiles local client files using the same import restrictions as the checkout. A backend requires a reviewed descriptor and an operator binding. [Model behaviors](/extensions/model-behaviors) have their own permissions and usage charges.
 
 ## Rehearse access before installation
 
@@ -103,7 +103,7 @@ openwork extensions guide shared-meetings share --org "$org"
 
 ## Request the services
 
-Declare the permissions in `openwork.json`. Remove anything you do not use. The build includes these grants in the review digest and keeps them separate from remote backend permissions.
+Declare the permissions in `openwork.json`. Remove anything you do not use. The build includes these grants in the review digest and keeps them separate from remote backend permissions. `extensions review` lists them as `workspacePermissions`, and its `permissions` list covers only a backend.
 
 ```json
 {
@@ -205,9 +205,9 @@ Call `await space.people()` to list up to 500 organization members for a teammat
 
 Call `await space.share(email, "editor")` to add an assigned member or change their role. Use `space.members` to find the stable ID for `await space.revoke(memberId)`. These calls do not invite people to the organization. A view such as **My items** filters records locally. Use a separate workspace or private storage for data other members must never see.
 
-### Check effective access
+### Share from the page
 
-Use `WorkspaceSharing` inside an installed page. Pass the owner’s workspace handle, a short noun for the workspace and a list of saved IDs with labels. These labels stay in the page. The host looks up the current record path, including nested collections.
+`WorkspaceSharing` is a complete access control for the owner. It adds a teammate or team, changes their role, checks what they can do and removes them. It appears only when `space.canShare` is true, so you don't need to call `space.share` yourself. Use it inside an installed page. Pass the owner’s workspace handle, a short noun for the workspace and a list of saved IDs with labels. These labels stay in the page. The host looks up the current record path, including nested collections.
 
 ```tsx
 import { WorkspaceSharing, type Workspace, type Row } from "openwork:workspace"
@@ -218,7 +218,7 @@ function Share({ space, decisions }: { space: Workspace; decisions: readonly Row
 }
 ```
 
-Open **Manage access**, choose a teammate and optionally one item, then choose **Check access**. A direct grant overrides teams. Removing someone who currently inherits access blocks that access. A new direct grant can restore it. An item-only grant replaces the current grant and includes the workspace title. Check the scope before confirming.
+Open **Manage access** and choose a teammate who has the extension. Choose **New access** and then **Share whole project**, or pick one item first to share only that item. The roles are viewer, participant and editor. **Check access** shows what someone can read and change. A direct grant overrides teams. Removing someone who currently inherits access blocks that access. A new direct grant can restore it. An item-only grant replaces the current grant and includes the workspace title. Check the scope before confirming.
 
 For a custom interface, call `await space.explain(memberId, recordId?)`. Den returns counts for viewing, editing and deleting the selected saved items, the source of the grant, and what a question from this person could include. It applies the actual record projection, including restrictions on derived items. The report describes the workspace policy at the current revision. Sign-in, an available model and the question size limit still apply. Recheck after an organization or team change.
 

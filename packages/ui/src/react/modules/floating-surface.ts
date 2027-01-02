@@ -1,7 +1,7 @@
 import { useContext, useMemo, useSyncExternalStore } from "react"
 import { Kit } from "./component-scope"
+import type { SurfaceOptions } from "./page-api"
 
-export type SurfaceOptions = { title: string; width: number; height: number }
 export type SurfaceHost = (options: SurfaceOptions, onClose: () => void) => {
   container: HTMLElement
   close(): void

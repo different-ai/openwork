@@ -14,8 +14,8 @@ test("a new shared notes project keeps previous records and explains access with
     await user.navigate(world.home);
     await user.see({ text: "Shared notes" }, ready);
     await user.click({ text: "Shared notes" });
-    await user.see({ role: "button", label: "Reading list" }, ready);
-    await user.click({ role: "button", label: "Reading list" });
+    await user.see({ role: "button", label: "Open Reading list" }, ready);
+    await user.click({ role: "button", label: "Open Reading list" });
     await user.see({ text: "Read the preface" }, ready);
     await user.see(warning);
     await user.notSee({ text: world.legacy.previous });
@@ -64,8 +64,8 @@ test("a new shared notes project keeps previous records and explains access with
     await user.see({ text: "Book recommendations" }, ready);
     await user.see({ text: "Saved notes · 0" }, ready);
     await user.click({ role: "button", label: "All notebooks" });
-    await user.see({ role: "button", label: "Reading list" }, ready);
-    await user.see({ role: "button", label: "Book recommendations" }, ready);
+    await user.see({ role: "button", label: "Open Reading list" }, ready);
+    await user.see({ role: "button", label: "Open Book recommendations" }, ready);
     await user.screenshot();
   });
 });

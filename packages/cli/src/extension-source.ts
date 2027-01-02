@@ -23,6 +23,7 @@ type Compiler = {
 const packaged = import.meta.resolve("#extension-schema") === new URL("./extension-schema.ts", import.meta.url).href
 const directory = new URL(packaged ? "../module-host/runtime/" : "../../module-host/runtime/", import.meta.url)
 const runtime: Runtime = await import(new URL("release.mjs", directory).href)
+const { namedRoots }: { namedRoots: readonly string[] } = await import(new URL("../source/roots.generated.mjs", directory).href)
 
 export function extensionTypes() {
   const file = new URL(packaged ? "./workspace-api.ts" : "../../types/src/workspace-api.ts", import.meta.url)
@@ -30,7 +31,7 @@ export function extensionTypes() {
   const hooks = ["useWorkspace", "useCollection", "usePresence", "useAgent"]
   const channels = new URL(packaged ? "./channel-api.ts" : "../../types/src/channel-api.ts", import.meta.url)
   const media = new URL(packaged ? "./media-api.ts" : "../../types/src/media-api.ts", import.meta.url)
-  return modelBehaviorTypes() + '\ndeclare module "openwork:permissions" {\n' +
+  return modelBehaviorTypes() + pageTypes() + '\ndeclare module "openwork:permissions" {\n' +
     '  export type SystemPermission = "accessibility" | "screenRecording"\n' +
     '  export function available(permission: SystemPermission): boolean\n' +
     '  export function request(permission: SystemPermission, options?: { signal?: AbortSignal }): Promise<{ ok: true } | { ok: false; reason: import("openwork:media").MediaFailure; message: string }>\n}\n' +
@@ -44,6 +45,22 @@ export function extensionTypes() {
       'export function WorkspaceSharing(props: SharingProps): import("react").ReactElement | null',
       'export function GuestReview(props: GuestReviewProps): import("react").ReactElement | null']
       .map(line => line ? "  " + line : "").join("\n") + "\n}\n"
+}
+
+function pageTypes() {
+  const file = new URL(packaged ? "./page-api.ts" : "../../ui/src/react/modules/page-api.ts", import.meta.url)
+  const typed = ["sidebar", "content", "composer"]
+  const parts = namedRoots.filter(name => !typed.includes(name)).map(name => JSON.stringify(name)).join(" | ")
+  const components = ["useLayoutProtection", "usePrimitives", "useModuleServices", "usePartRef", "useFloatingSurface", "MemberLink"]
+  return '\ndeclare module "@openwork/ui/modules" {\n' + [
+    ...readFileSync(file, "utf8").trimEnd().split("\n"),
+    ...components.map(name => "export const " + name + ': PageModule["' + name + '"]'),
+    "export type ClientExports = {",
+    "  sidebar?: Dynamic<SidebarExports>",
+    "  content?: Dynamic<ContentExports>",
+    "  composer?: Dynamic<ComposerExports>",
+    "} & { [Part in " + parts + "]?: Dynamic<object> }",
+  ].map(line => line ? "  " + line : "").join("\n") + "\n}\n"
 }
 
 export function modelBehaviorTypes() {
