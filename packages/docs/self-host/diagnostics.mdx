@@ -43,7 +43,7 @@ Installation administrators see each service and how long its check took:
 - **OpenWork server**: version, when it started and how long it took to start.
 - **Database**: a real query.
 - **AI Gateway**, **Headless runner**, **Workbot**: authenticated health checks. Resumable answers appear as a detail of the headless runner.
-- **Email**: OpenWork signs in to your SMTP server, or checks that your Resend key works and the `EMAIL_FROM` domain is verified. No message is sent.
+- **Email**: OpenWork signs in to your SMTP server, or checks that your Resend key works and the `EMAIL_FROM` domain is verified. For Amazon SES (`EMAIL_URL=ses://REGION`), it reads the SES account and the `EMAIL_FROM` address or domain with the server's AWS credentials. Email shows **Misconfigured** when the sender isn't verified, the SES account is still in the sandbox or paused, or `EMAIL_URL` can't be read. No message is sent.
 
 Installation administrators are the people on your installation's administrator list: the first administrator from setup, plus anyone in `DEN_BOOTSTRAP_ADMIN_EMAILS`. Organization owners and admins don't get installation details unless they are on that list.
 
