@@ -28,6 +28,9 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "esbuild-wasm": "0.25.12",
+    "react": "catalog:",
+    "react-dom": "catalog:",
     "typescript": "^5.9.0"
   },
   "engines": {

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readFile, realpath, unlink } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import type { Seed } from "@openwork/env";
@@ -15,7 +15,7 @@ const snapshot = z.object({
   snapshot: z.object({ rows: z.array(z.object({ data: z.object({ text: z.string() }), by: z.string() })) }),
 });
 
-async function build(seed: Seed) {
+async function build(seed: Seed, project = "examples/modules/meetings") {
   const cwd = resolve(import.meta.dirname, "../..");
   const out = seed.tmpPath("meeting-release") + ".json";
   async function cli(...args: string[]) {
@@ -24,7 +24,7 @@ async function build(seed: Seed) {
     ], { cwd });
     return z.object({ digest: z.string() }).parse(JSON.parse(stdout)).digest;
   }
-  const digest = await cli("build", "examples/modules/meetings", "--out", out);
+  const digest = await cli("build", project, "--out", out);
   try {
     if (digest !== await cli("review", await realpath(out))) throw new Error("Meeting release changed during review.");
     const release: unknown = JSON.parse(await readFile(out, "utf8"));
@@ -32,6 +32,64 @@ async function build(seed: Seed) {
   } finally {
     await unlink(out);
   }
+}
+
+export async function extensionStarter(seed: Seed) {
+  if (process.env.OPENWORK_EVAL_DEN_API_URL?.trim()) throw new Error("This proof requires a disposable Den.");
+  const starter = await mkdtemp(seed.tmpPath("project") + "-");
+  const cwd = resolve(import.meta.dirname, "../..");
+  async function fromTemplate() {
+    try {
+      await promisify(execFile)(process.execPath, [
+        "packages/cli/bin/openwork.mjs", "extensions", "init", starter, "--json",
+      ], { cwd });
+      return await build(seed, await realpath(starter));
+    } finally {
+      await rm(starter, { recursive: true, force: true });
+    }
+  }
+  const { release, digest } = await fromTemplate();
+  const { den, webPort } = await denForAppWeb(seed, {
+    web: false, env: { DEN_DEPLOYMENT: "cloud" }, org: { name: "Book club", members: { reviewer: { name: "Reader" } } },
+  });
+  const reader = den.members.reviewer;
+  if (!reader) throw new Error("The test reader is missing.");
+  const organizationId = await enableOrganizationCapabilities(seed, den.admin, { openworkModules: true });
+  const memberId = context.parse((await seed.api(den.admin, "/v1/org")).body).currentMember.id;
+  const reviewer = context.parse((await seed.api(reader, "/v1/org")).body).currentMember.id;
+  const base = "/v1/org/extensions";
+  const result = await seed.api(den.admin, base, {
+    method: "PUT", body: JSON.stringify({
+      organizationId, id: "shared-notes", expectedRevision: 0, approvedDigest: digest, release,
+      audience: { mode: "members", members: [memberId, reviewer] },
+    }),
+  });
+  if (!result.response.ok) throw new Error("Install Shared notes returned HTTP " + result.response.status);
+  const workspaceId = crypto.randomUUID();
+  const endpoint = base + "/shared-notes/1/" + digest + "/workspaces";
+  async function send(operation: { op: string } & Record<string, unknown>) {
+    const result = await seed.api(den.admin, endpoint + (operation.op === "sync" ? "/read" : ""), {
+      method: "POST", body: JSON.stringify({ memberId, operation: { workspaceId, ...operation } }),
+    });
+    if (!result.response.ok) throw new Error("Notebook operation returned HTTP " + result.response.status);
+    return result.body;
+  }
+  const stored = async () => z.object({ snapshot: z.object({
+    rows: z.array(z.object({ data: z.record(z.string(), z.unknown()) })),
+  }) }).parse(await send({ op: "sync", present: false })).snapshot.rows.map(row => row.data);
+  const legacy = { previous: "Archived title" };
+  await send({ op: "create", name: "Reading list" });
+  await send({ op: "put", id: crypto.randomUUID(), collection: "notes", data: legacy, expected: 0 });
+  const previous = z.object({ revision: z.number() }).parse(await send({
+    op: "put", id: crypto.randomUUID(), collection: "notes", data: { text: "Read the preface" }, expected: 0,
+  }));
+  await send({ op: "share", revision: previous.revision, email: reader.email, role: "viewer" });
+  const token = crypto.randomUUID();
+  const { app, workspace } = await signedInAppWeb(seed, {
+    den, webPort, as: "admin", name: "shared-notes", workspacePath: seed.tmpPath("author"),
+    engine: "v2", headless: true, env: { OPENWORK_HOST_TOKEN: token, VITE_OPENWORK_HOST_TOKEN: token },
+  });
+  return { app, stored, legacy, home: app.webUrl + "/workspace/" + encodeURIComponent(workspace.workspaceId) + "/session" };
 }
 
 export async function extensionWorkspaces(seed: Seed) {
