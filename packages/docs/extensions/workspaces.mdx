@@ -68,6 +68,39 @@ The command verifies the candidate digest, installs those bytes in a temporary o
 
 Use `--dry-run` to keep the rehearsal local. A simulation never counts as server verification.
 
+## Tell an agent how your extension works
+
+An optional `guide` in `openwork.json` travels with the reviewed release. Choose short, stable section IDs. Explain what someone can do, which records they need to select and when they should ask for confirmation. Keep real records, secrets and account information out of the guide.
+
+```json
+{
+  "guide": {
+    "sections": [
+      {
+        "id": "share",
+        "title": "Share a note",
+        "body": "Check the recipient’s access before copying a member link.",
+        "examples": ["Can this teammate edit the note?"]
+      }
+    ]
+  }
+}
+```
+
+Use up to 12 unique sections and three short examples per section. Each section fits in 4 KiB and the whole guide in 16 KiB of encoded JSON. Updating this text changes the digest. Review the actual contents in the release file. App versions from before guides cannot open a release that has one, so ask members to update OpenWork first.
+
+With an assigned extension and the signed-in app open, look for `extension.guide` in `openwork_context`. Call `openwork_query` with that ID and no arguments to list guides. Pass `{ "extensionId": "shared-meetings" }` for the outline. Add `"section": "share"` to read just that topic. Include the returned `digest` to require the exact same release. If it changed, read the outline again.
+
+The response contains author-supplied guidance. Treat it as reference material. Use the current tool catalog to determine what the agent can do. An action the member can use inside the installed extension is separate from a chat tool grant. Reading a guide never invokes a backend or sends workspace records.
+
+Members can also inspect their assigned guides from a signed-in CLI.
+
+```sh
+openwork extensions guide --org "$org"
+openwork extensions guide shared-meetings --org "$org"
+openwork extensions guide shared-meetings share --org "$org"
+```
+
 ## Request the services
 
 Declare the permissions in `openwork.json`. Remove anything you do not use. The build includes these grants in the review digest and keeps them separate from remote backend permissions.

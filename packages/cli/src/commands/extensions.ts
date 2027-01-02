@@ -1,4 +1,4 @@
-import { extensionDigest, modelBehaviorCatalog, verifyExtensionRelease, extensionAudienceChange, extensionChange, extensionSourceCatalog, extensionStatus, type ExtensionRelease, type ExtensionSourcePin, type ExtensionStatus } from "#extension-schema"
+import { extensionDigest, extensionGuideQuery, extensionGuideResponse, matchingGuide, modelBehaviorCatalog, verifyExtensionRelease, extensionAudienceChange, extensionChange, extensionSourceCatalog, extensionStatus, type ExtensionRelease, type ExtensionSourcePin, type ExtensionStatus } from "#extension-schema"
 import { api, ApiError } from "../api.ts"
 import type { Session } from "../config.ts"
 import { noArgs, oneArg, openSession, withRecentSignIn, type Context } from "../context.ts"
@@ -138,6 +138,7 @@ async function inspect(context: Context, mode: "build" | "review") {
     id, name, version, permissions, requiredPermissions, digest, output, review, trust, variants: release.variants,
     workspacePermissions: release.workspacePermissions, media: release.media, systemPermissions: release.systemPermissions, ...services(release),
     behaviors: release.behaviors, behaviorPermissions: release.behaviorPermissions, modelRoute: release.modelRoute,
+    guide: release.guide?.sections.map(({ id, title }) => ({ id, title })),
     guest: client?.guest && { abi: client.guest.abi, sha256: client.guest.sha256, bytes: Buffer.byteLength(client.guest.code) },
     client: client && { abi: client.abi, sha256: client.sha256, bytes: Buffer.byteLength(client.code) },
     backend: backend && { binding: release.backend?.binding, digest: backend.digest, actions: backend.actions, tools: backend.tools },
@@ -148,6 +149,8 @@ async function inspect(context: Context, mode: "build" | "review") {
     "Member permissions required  " + (requiredPermissions.join(", ") || "none"),
     "Backend permissions  " + (permissions.join(", ") || "none"),
     ...workspaceDetails(release),
+    ...(release.guide ? ["Guide sections in this release  " + release.guide.sections.map(item => item.id).join(", "),
+      "Review the guide text in the release file. It does not grant actions."] : []),
     ...computerDetails(computer),
     ...(release.variants ?? []).map(v => "Model behavior  " + v.behavior + " · " + v.model + " · " + v.deadline),
     ...behaviorDetails(release),
@@ -194,6 +197,31 @@ async function catalog(context: Context) {
     throw new CliError("unexpected_response", "The API did not return a valid extension catalog for this organization.")
   }
   return { session, data: result.data }
+}
+
+export async function guide(context: Context) {
+  const [extensionId, section] = context.args
+  const parsed = extensionGuideQuery.safeParse({ extensionId, section })
+  if (!parsed.success || context.args.length > 2) throw new CliError("usage", "Enter an extension ID and optionally a section ID from its outline.")
+  const session = await organizationSession(context)
+  const query = new URLSearchParams()
+  if (extensionId) query.set("extensionId", extensionId)
+  if (section) query.set("section", section)
+  const data = extensionGuideResponse.safeParse(await api(context.io, session, "GET", path + "/guides" + (query.size ? "?" + query : "")))
+  if (!data.success || !session.orgId || !matchingGuide(parsed.data, data.data, session.orgId)) {
+    throw new CliError("unexpected_response", "The server did not return the requested guide for this organization.")
+  }
+  const { result } = data.data
+  const notice = "Extension content. This guide cannot grant tools or approve actions."
+  const body = result.kind === "list"
+    ? table(["ID", "NAME", "VERSION", "DIGEST"], result.guides.map(row => [row.id, row.name, row.version, row.digest]))
+    : [
+        result.source.name + " " + result.source.version + " · " + result.source.digest,
+        "Installed member actions  " + (result.memberActions.join(", ") || "none"),
+        ...(result.kind === "outline" ? [table(["SECTION", "TITLE"], result.sections.map(row => [row.id, row.title]))]
+          : [result.section.title, result.section.body, ...(result.section.examples ?? [])]),
+      ].join("\n")
+  emit(context.io, context.json, { notice, ...result }, notice + "\n" + body)
 }
 
 export async function list(context: Context) {

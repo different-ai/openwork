@@ -1,6 +1,6 @@
 import { MAX_REQUEST_BEHAVIORS } from "@openwork-ee/den-db/persistent-approval"
 import {
-  CHANNEL_FRAME_TYPE, channelRequest, serviceInvocation, extensionAudienceChange, extensionCatalog, extensionChange, extensionInvocation, extensionPin,
+  CHANNEL_FRAME_TYPE, channelRequest, serviceInvocation, extensionAudienceChange, extensionCatalog, extensionChange, extensionGuideQuery, extensionGuideResponse, extensionInvocation, extensionPin,
   extensionSessionRequest, extensionSessionResult, extensionSnapshot, extensionSourceCatalog, extensionStatus, MAX_EXTENSION_BYTES, modelBehaviorCatalog,
 } from "@openwork/types/extensions"
 import {
@@ -17,7 +17,7 @@ import { z } from "zod"
 import { addAuditRequestResource, attributeAuditRequest, auditSessionUserAttribution } from "../../audit/request-capture.js"
 import { orgMemberRoute, paramValidator, queryValidator, userSessionRoute } from "../../middleware/index.js"
 import {
-  callInstallation, changeAudience, changeInstallation, InstallationError, installationStatus, listInstallations, modelBehaviors, readInstallation, type Principal,
+  callInstallation, changeAudience, changeInstallation, InstallationError, installationStatus, listInstallations, modelBehaviors, readGuide, readInstallation, type Principal,
 } from "../../modules/extension-registry.js"
 import { jsonResponse } from "../../openapi.js"
 import { actor, administrator, bodyErrors, directSession, enabled, limitJson, manage, moduleErrors, moduleJson, security, type ModuleRouteEnv } from "./module-access.js"
@@ -129,6 +129,14 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
     description: "List approved releases available to the signed-in member, including the exact revision and digest to load.",
     responses: { ...failures, 200: jsonResponse("Available installations.", extensionCatalog) },
   }), orgMemberRoute(), directSession, enabled, c => respond(c, principal => listInstallations(principal)))
+
+  app.get("/v1/org/extensions/guides", describeRoute({
+    "x-mcp": false, tags, security, summary: "Read help from an assigned extension",
+    description: "List guides, outline one extension or read a single section. A digest pins the lookup to one release. Guide content grants no actions.",
+    responses: { ...failures, 400: pinErrors[400], 409: pinErrors[409],
+      200: jsonResponse("Guide content from the current assigned release.", extensionGuideResponse) },
+  }), orgMemberRoute(), directSession, enabled, queryValidator(extensionGuideQuery), c =>
+    respond(c, (principal, signal) => readGuide(principal, c.req.valid("query"), signal)))
 
   app.get("/v1/org/extensions/behaviors", describeRoute({
     "x-mcp": false, tags, security, summary: "Discover approved model behaviors",

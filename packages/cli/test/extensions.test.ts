@@ -398,6 +398,34 @@ function admin(installations: unknown[] = [], organizationId = ORG.id, status = 
   })
 }
 
+test("guide review and lookup keep help outside action grants and verify the organization", async t => {
+  const { dir, root } = fixture()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const section = { id: "read", title: "Read", body: "Read one item.", examples: ["Show the latest item."] }
+  writeFileSync(join(dir, "openwork.json"), JSON.stringify({ ...metadata, client: "ui/client.tsx", guide: { sections: [section] } }))
+  const review = harness()
+  assert.equal(await review.run("extensions", "review", dir, "--json"), 0)
+  const { digest, guide } = JSON.parse(review.out.join(""))
+  assert.deepEqual(guide, [{ id: section.id, title: section.title }])
+  const source = { id: metadata.id, version: metadata.version, name: metadata.name, revision: 2, digest }
+  const result = { kind: "section", source, section, memberActions: [action] }
+  const command = ["extensions", "guide", metadata.id, "read", "--org", ORG.id, "--json"]
+  const make = (organizationId: string) => harness({
+    env: { OPENWORK_API_TOKEN: token }, routes: ({ path, method }) => {
+      if (method === "GET" && path === base + "/guides") return { body: { organizationId, memberId: "person", userId: "user", result } }
+    },
+  })
+  const cli = make(ORG.id)
+  assert.equal(await cli.run(...command), 0, cli.err.join("\n"))
+  const body = JSON.parse(cli.out.join(""))
+  assert.deepEqual(body.section, section)
+  assert.deepEqual(body.memberActions, [action])
+  assert.match(body.notice, /cannot grant/)
+  assert.equal(cli.sent("GET", base + "/guides")[0]?.query, "?extensionId=" + metadata.id + "&section=read")
+  assert.equal(await make(BETA.id).run(...command), 1)
+  assert.equal(await make(ORG.id).run("extensions", "guide", metadata.id, "edit", "--org", ORG.id), 1)
+})
+
 test("admin installs, lists and removes one approved UI-only release with org and revision checks", async () => {
   const { dir } = fixture()
   const clean = join(dir, "clean")

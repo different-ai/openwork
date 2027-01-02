@@ -1,7 +1,33 @@
 {
   "id": "shared-meetings",
   "name": "Meetings",
-  "version": "1.5.0",
+  "version": "1.6.0",
+  "guide": {
+    "sections": [
+      {
+        "id": "ask",
+        "title": "Ask about specific notes",
+        "body": "Open a meeting you can access. Select the saved notes relevant to your question. Check the selected count and size before asking the shared assistant. A selected question excludes previous turns and the member list. Ask the person to review the selection before sending. If the selection is unavailable, ask them to reselect the saved notes.",
+        "examples": [
+          "Which launch date did we settle on in these two notes?"
+        ]
+      },
+      {
+        "id": "share",
+        "title": "Share a note",
+        "body": "A member link opens a saved note for someone who already has access. Use Manage access to check a teammate’s permissions. For an external reviewer, choose the requested records and preview every visible field before creating a guest link. Copying a member link cannot grant access.",
+        "examples": [
+          "Can this teammate edit the note?",
+          "What would the invited reviewer see?"
+        ]
+      },
+      {
+        "id": "tasks",
+        "title": "Review action items",
+        "body": "Open the meeting and review the action items. Check who each item is assigned to against the notes. Suggested tasks may depend on notes the current member cannot read. Ask the meeting owner to check access if a source is missing."
+      }
+    ]
+  },
   "guest": "guest.tsx",
   "client": "client.tsx",
   "permissions": [
