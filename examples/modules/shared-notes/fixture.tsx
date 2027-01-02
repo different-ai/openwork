@@ -12,7 +12,7 @@ function Fixture() {
   return <main style={{ maxWidth: 640, margin: "5vh auto", padding: 20 }}>
     <p>Local example · Reload to reset</p>
     <h1>Shared notes</h1>
-    <Editor rows={rows} rejected={data.length - rows.length}
+    <Editor ready rows={rows} rejected={data.length - rows.length}
       save={async note => update(current => [...current, note])} />
   </main>
 }

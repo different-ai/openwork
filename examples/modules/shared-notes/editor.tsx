@@ -1,7 +1,8 @@
 import { useState } from "react"
 import { compatibility, type Note } from "./notes.ts"
 
-export function Editor({ rows, rejected, save }: {
+export function Editor({ ready, rows, rejected, save }: {
+  ready: boolean
   rows: readonly { id: string; data: Note }[]
   rejected: number
   save?: (note: Note) => Promise<void>
@@ -20,6 +21,11 @@ export function Editor({ rows, rejected, save }: {
       report(cause instanceof Error ? cause.message : "Check the notebook before trying again.")
     } finally { wait(false) }
   }
+  if (!ready) return draft ? <label style={{ display: "grid", gap: 8 }}>
+    Unsaved note
+    <textarea rows={4} readOnly data-unsaved value={draft}
+      style={{ background: "transparent", color: "inherit", font: "inherit", padding: 12, border: "1px solid #8888", borderRadius: 10 }} />
+  </label> : null
   return <section aria-label="Notes" style={{ display: "grid", gap: 16 }}>
     {save ? <form onSubmit={event => { event.preventDefault(); void add() }} style={{ display: "grid", gap: 8 }}>
       <label htmlFor="note">New note</label>
