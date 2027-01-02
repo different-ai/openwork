@@ -4,6 +4,8 @@ import type { Glyph } from "../contract"
 export type Parts = {
   /** @preserve */
   "app.session": {}
+  /** @preserve */
+  "app.extensionUpdate": { name: string; label: string; inPage: boolean; disabled: boolean; invoke: () => void }
   "app.layout": {
     section: "workspace" | "settings"
     mobile: boolean

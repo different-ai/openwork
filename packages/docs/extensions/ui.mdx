@@ -122,6 +122,20 @@ export const app = {
 
 Return `null` from `JobControls` while idle. Use `reportRecording` only to report real recording state, not to keep unrelated work active. Existing recording reports also keep permission checks fresh.
 
+## Clean up when a version is replaced
+
+An open client [updates an extension in place](/extensions/install#upgrade-or-withdraw). React unmounts the earlier version's components first, so effect cleanups run as usual. For anything you started outside React, such as a timer, socket or shared store, export `dispose` from the client entry.
+
+```tsx
+import { connect } from "./live-updates"
+
+const updates = connect()
+
+export const dispose = () => updates.close()
+```
+
+OpenWork calls `dispose` once, after the version is replaced or withdrawn. It is not called when the app closes. Do not start work there that needs the network, because calls from the earlier version have ended. Keep durable state in a [workspace](/extensions/workspaces) or your backend; in-memory state starts fresh in the new version.
+
 ## Change just one control
 
 You can change the composer microphone without writing a page. Replace the contents of `client.tsx` with this one export to try it on its own.

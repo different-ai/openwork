@@ -124,13 +124,18 @@ export async function compileClient(read, manifest, entry) {
     if (output.exports.length !== 1 || !source) throw new Error("Install model variants separately from native UI.")
     return { variants: modelVariants(entry, source.contents) }
   }
-  if (bundle.outputFiles.length !== 1 || output.imports.length || !output.exports.length ||
-      output.exports.some(root => root !== "default" && !namedRoots.includes(root))) {
+  const roots = output.exports.filter(root => root !== "dispose")
+  if (bundle.outputFiles.length !== 1 || output.imports.length || !roots.length ||
+      roots.some(root => root !== "default" && !namedRoots.includes(root))) {
     throw new Error("Export a default feature group or named OpenWork UI roots.")
   }
   return activation(bundle.outputFiles[0].text, {
     parameter: "__openworkPeers,__openworkCall",
-    result: entry => "return (({default:features={},...exports})=>({features,exports}))(" + entry + ")",
+    result: entry => roots.length === output.exports.length
+      ? "return (({default:features={},...exports})=>({features,exports}))(" + entry + ")"
+      : "return (({default:features={},dispose,...exports})=>{" +
+        '__openworkPeers["openwork:lifetime"]?.addEventListener("abort",()=>dispose(),{once:true});' +
+        "return {features,exports}})(" + entry + ")",
   })
 }
 
