@@ -1,13 +1,12 @@
 import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
-import { build } from "esbuild"
-import { renderConfig } from "../../../packages/cell-host/src/workerd-config.mjs"
+import { roomArguments, writeRoomConfig } from "./config.mjs"
 
 function binary() {
   if (process.env.WORKERD_BIN) return process.env.WORKERD_BIN
@@ -26,15 +25,8 @@ export async function localRooms({ key = randomBytes(32).toString("hex"), port =
     await rm(directory, { recursive: true, force: true })
   }
   try {
-    const bundle = JSON.parse(await readFile(new URL("wrangler.json", import.meta.url), "utf8"))
-    await build({ absWorkingDir: import.meta.dirname, entryPoints: [bundle.main], bundle: true, platform: "node",
-      format: "esm", target: "es2022", external: ["cloudflare:workers"], outfile: join(directory, "index.js") })
-    bundle.main = "index.js"
-    bundle.vars = { WORKSPACE_ROOM_KEY: key }
-    const config = renderConfig({ kind: "standalone", bundle, outbound: "127.0.0.1/32" })
-    await writeFile(join(directory, "config.capnp"), config, { mode: 0o600 })
-    child = spawn(binary(), ["serve", "config.capnp", "--directory-path", "do-storage=.",
-      "--socket-addr", "http=127.0.0.1:" + port, "--control-fd", "3"], {
+    await writeRoomConfig(directory, key)
+    child = spawn(binary(), [...roomArguments("127.0.0.1:" + port), "--control-fd", "3"], {
       env: { PATH: process.env.PATH }, cwd: directory, stdio: ["ignore", "pipe", "pipe", "pipe"],
     })
     exited = once(child, "close")

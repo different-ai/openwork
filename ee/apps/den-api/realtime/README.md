@@ -29,7 +29,7 @@ pnpm dev:den:api
 Run these from `ee/apps/den-api`. The first command needs no database. The API tests need local MySQL.
 
 ```sh
-node --conditions=development --import tsx --test realtime/admission.test.ts realtime/worker.test.ts test/workspace-socket.test.ts
+node --conditions=development --import tsx --test realtime/admission.test.ts realtime/worker.test.ts realtime/serve.test.ts test/workspace-socket.test.ts
 node --conditions=development --import tsx --test test/api/extension-realtime.api.test.ts test/api/extension-wakes.api.test.ts test/api/extension-room-recovery.api.test.ts
 ```
 
@@ -39,6 +39,15 @@ To typecheck the worker, run these from `ee/apps/den-api/realtime`.
 ../../headless-runner/node_modules/.bin/wrangler types
 ../node_modules/.bin/tsc --noEmit -p tsconfig.json
 ```
+
+## Host it
+
+`serve.mjs` runs the room as a service. It needs `OPENWORK_WORKSPACE_ROOM_KEY`, `PORT` and a workerd binary on `PATH` or in `WORKERD_BIN`. `GET /health` answers without a key. [`render.yaml`](render.yaml) describes a small public Render web service. Deploys are started by hand.
+
+- Run one instance. Render sends each new connection to a random instance, and two instances would not share rooms.
+- The service keeps nothing on disk that matters. A restart closes every page's connection. Pages go back to ordinary reads, reconnect and catch up.
+- Render keeps the old instance for about two minutes after a deploy goes live. A page still connected to it can miss changes until it stops. The page then reconnects within a few seconds and catches up, so deploy when few people are working.
+- On the 512 MB plan, 1,000 open pages used about 240 MB and 4,000 used about 490 MB. Move to a 2 GB plan before 2,000 pages are open at once.
 
 ## Operate
 
