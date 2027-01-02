@@ -1,5 +1,11 @@
 [
   {
+    "file": "ee/apps/landing/components/landing-home.tsx",
+    "owner": "PhoneWelcome",
+    "reviewer": "Landing site maintainers",
+    "reason": "The public site renders before a member or extension host exists. Its phone sign-in destination and desktop email form must stay first-party so a replacement cannot redirect sign-in or collect the visitor's email address."
+  },
+  {
     "file": "ee/apps/den-web/app/(den)/_components/auth-screen.tsx",
     "owner": "WebAccountChoice",
     "reviewer": "Dashboard platform",
