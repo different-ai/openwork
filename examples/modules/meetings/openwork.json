@@ -1,7 +1,7 @@
 {
   "id": "shared-meetings",
   "name": "Meetings",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "guide": {
     "sections": [
       {
@@ -34,5 +34,13 @@
     "workspace.read", "workspace.write", "workspace.presence",
     "workspace.share", "workspace.guests", "workspace.app", "workspace.agent"
   ],
-  "requiredPermissions": []
+  "requiredPermissions": [],
+  "workspaceFormats": [
+    { "collection": "notes", "fields": [{ "name": "text", "types": ["string"] }] },
+    { "collection": "tasks", "fields": [
+      { "name": "text", "types": ["string"] },
+      { "name": "assignedTo", "types": ["string", "null"] },
+      { "name": "done", "types": ["boolean"], "optional": true }
+    ] }
+  ]
 }

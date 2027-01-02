@@ -81,6 +81,7 @@ function addModuleRuntime(cliRoot: string, files: PackedEntry[]) {
     .replaceAll("@openwork/types/workspace-realtime", "./workspace-realtime.ts")
     .replaceAll("@openwork/types/resource-access", "./resource-access.ts");
   const extensions = readFileSync(join(types, "src", "extensions.ts"), "utf8")
+    .replaceAll("@openwork/types/workspace-formats", "./workspace-formats.ts")
     .replaceAll("@openwork/types/model-behavior", "./model-behavior-schema.ts")
     .replace("@openwork/types/den/permissions", "./extension-permissions.ts");
   for (const rel of [
@@ -92,6 +93,7 @@ function addModuleRuntime(cliRoot: string, files: PackedEntry[]) {
   }
   files.push(
     { rel: "src/extension-schema.ts", content: Buffer.from(extensions), mode: 0o644 },
+    { rel: "src/workspace-formats.ts", full: join(types, "src", "workspace-formats.ts"), mode: 0o644 },
     { rel: "src/extension-workspace.ts", content: Buffer.from(workspace), mode: 0o644 },
     { rel: "src/resource-access.ts", full: join(types, "src", "resource-access.ts"), mode: 0o644 },
     { rel: "src/workspace-realtime.ts", full: join(types, "src", "workspace-realtime.ts"), mode: 0o644 },

@@ -6,6 +6,7 @@ import type { Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { extensionDigest, extensionRelease, sha256, type ExtensionPin, type ExtensionRelease } from "@openwork/types/extensions";
 import { compileClient } from "../../../packages/module-host/runtime/build.mjs";
+import savedRelease from "../../../packages/types/test/fixtures/shared-notes-1.0.0.json";
 import { interceptRequests } from "./composition-fetch";
 import type { DenAuthStore } from "../src/react-app/kernel/den-auth-context";
 
@@ -23,7 +24,7 @@ const { extensionSession } = await import("../src/react-app/kernel/modules/insta
 const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
-const actor = { organizationId: "org_01j00000000000000000000000", userId: "user", memberId: "member" };
+const actor = { organizationId: "org_01j00000000000000000000000", userId: "user", memberId: "om_01j00000000000000000000000" };
 const auth = {
   status: "signed_in", user: { id: actor.userId, email: "user@example.test", name: "User" }, isSignedIn: true,
   verifiedIdentity: { principalId: actor.userId, organizationId: actor.organizationId },
@@ -154,6 +155,7 @@ function server(reply?: (request: Request) => Promise<Response>) {
         if (reply) return reply(request);
         return Response.json({ result: "Welcome!" }, { status: config.status });
       }
+      if (reply && url.pathname.includes("/workspaces")) return reply(request);
       throw new Error("Unpinned request");
     }
     return Response.json({
@@ -580,6 +582,29 @@ test("the signed-in composition mounts a separately built React bundle, scopes R
   expect(host.querySelector("input")).toBe(native);
   expect(ui).toBeNull();
   expect(host.textContent).toBe("");
+});
+
+test("a release saved from an earlier version still opens and shows saved notes", async () => {
+  const release = extensionRelease.parse(savedRelease);
+  const target = { ...pin, id: release.id, name: release.name, actions: [], digest: await extensionDigest(release) };
+  const workspaceId = crypto.randomUUID();
+  const state = server(async request => {
+    const { operation } = await request.json();
+    if (operation.op === "list") return Response.json({ kind: "index", spaces: [{ id: workspaceId, name: "Field trip", role: "viewer", revision: 1 }] });
+    return Response.json({ kind: "sync", revision: 1, cursor: "a".repeat(64), online: [], snapshot: {
+      id: workspaceId, name: "Field trip", revision: 1, role: "viewer", members: [], turns: [], pending: null, guests: [], externalSharing: false,
+      rows: [{ id: crypto.randomUUID(), revision: 1, by: actor.memberId, origin: "member", collection: "notes", data: { text: "Pack two tents." } }],
+    } });
+  });
+  state.snapshots.set([path, target.id, 1, target.digest].join("/"), { ...actor, pin: target, release });
+  state.catalog = [target];
+  await show();
+  const open = [...host.querySelectorAll("button")].find(button => button.textContent === "Field trip");
+  expect(open).toBeDefined();
+  await act(async () => open?.click());
+  await settle();
+  expect(host.textContent).toContain("Pack two tents.");
+  expect(host.querySelector('[role="alert"]')).toBeNull();
 });
 
 test("invalid input and transient service failures preserve edits and the selected pin without replaying requests", async () => {

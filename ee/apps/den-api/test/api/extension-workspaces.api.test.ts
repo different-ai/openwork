@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { eq } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, ExtensionWorkspaceGuestTable as guests, MemberTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
-import { extensionDigest, extensionRelease, sha256 } from "@openwork/types/extensions"
+import { extensionDigest, extensionImpact, extensionRelease, extensionSourceCatalog, sha256 } from "@openwork/types/extensions"
 import { workspaceEndpoint, workspaceGuestView, workspaceOperation, workspaceResult } from "@openwork/types/extension-workspace"
 import { bootDen, summary, type Member } from "./harness.js"
 import { gatewayFixtureEnv, grantGatewayModels, memberGatewayKey, stubPublicModelCatalog } from "./gateway-fixture.js"
@@ -306,13 +306,58 @@ test("two people share records and an agent, while a guest sees one collection u
   assert.notEqual((await call(owner, sync)).status, 200)
   assert.equal((await den.setFeature(orgId, "openworkModules", true)).status, 200)
   await amend({ op: "invite", email: guest.email, collection: "notes" })
+  const legacy = { ...note, id: crypto.randomUUID(), data: { oldField: "A private older record" } }
+  await ok(owner, legacy)
+  await ok(owner, { ...note, id: crypto.randomUUID(), collection: "custom", data: { opaque: 1 } })
   const upgradeLink = (await open(owner)).guests[0]
-  const limited = extensionRelease.parse({ ...release, version: "2.0.0", workspacePermissions: ["workspace.read"] })
+  const workspaceFormats = [{ collection: "notes", fields: [{ name: "text", types: ["string"] }] }]
+  const limited = extensionRelease.parse({ ...release, version: "2.0.0", workspacePermissions: ["workspace.read"], workspaceFormats })
   const digest = await extensionDigest(limited)
+  const compare = root + "/meetings/impact"
+  const candidate = {
+    organizationId: orgId, expectedRevision: 1, expectedAudienceRevision: 5,
+    previousDigest: approvedDigest, candidateDigest: digest, workspaceFormats,
+  }
+  assert.equal((await den.as(editor, orgId)("POST", compare, candidate)).status, 403)
+  assert.equal((await admin("POST", compare, { ...candidate, organizationId: foreign.orgId })).status, 403)
+  for (const change of [{ expectedRevision: 2 }, { expectedAudienceRevision: 4 }, { previousDigest: digest }]) {
+    assert.equal((await admin("POST", compare, { ...candidate, ...change })).status, 409)
+  }
+  const estimate = await admin("POST", compare, candidate)
+  assert.equal(estimate.status, 200, summary(estimate))
+  const impact = extensionImpact.parse(estimate.body)
+  assert.equal(impact.records.incompatible, 1)
+  assert.ok(impact.records.compatible > 0)
+  assert.ok(impact.records.unchecked > 0)
+  assert.deepEqual(impact.invitations, { current: 1, ending: 1, expired: 0, ended: 0 })
+  for (const hidden of [legacy.data.oldField, legacy.id, workspaceId, guest.email, upgradeLink.id, code]) {
+    assert.ok(!estimate.text.includes(hidden))
+  }
+  const sameRelease = extensionImpact.parse((await admin("POST", compare, {
+    ...candidate, candidateDigest: approvedDigest, workspaceFormats: undefined,
+  })).body)
+  assert.equal(sameRelease.invitations.ending, 0)
+  assert.equal(sameRelease.records.compatible + sameRelease.records.incompatible, 0)
+  assert.equal(sameRelease.records.unchecked, impact.records.unchecked + impact.records.compatible + 1)
+  assert.notEqual((await admin("PUT", root, {
+    ...install, expectedRevision: 1, expectedAudienceRevision: 5, audience: undefined, release: limited, approvedDigest,
+  })).status, 200)
+  assert.ok((await open(owner)).rows.some(row => row.id === legacy.id))
+  assert.equal((await den.request(guest.token, "POST", "/v1/me/extension-shares/" + upgradeLink.id + "/view")).status, 200)
   const result = await admin("PUT", root, {
     ...install, expectedRevision: 1, expectedAudienceRevision: 5, audience: undefined, release: limited, approvedDigest: digest,
   })
   assert.equal(result.status, 200, summary(result))
+  assert.equal((await admin("POST", compare, candidate)).status, 409)
+  const afterUpdate = extensionImpact.parse((await admin("POST", compare, {
+    ...candidate, expectedRevision: 2, previousDigest: digest, candidateDigest: approvedDigest,
+  })).body)
+  assert.deepEqual(afterUpdate.invitations, { current: 0, ending: 0, expired: 0, ended: 1 })
+  const installedAfter = extensionSourceCatalog.parse((await admin("GET", root + "/source")).body)
+    .installations.find(item => item.id === release.id)
+  assert.ok(installedAfter && installedAfter.audience.mode === "members")
+  assert.deepEqual([...installedAfter.audience.members].sort(), [...audience.members].sort())
+  assert.equal(installedAfter.audienceRevision, 5)
   assert.equal((await call(owner, sync)).status, 403)
   assert.equal((await den.request(guest.token, "POST", "/v1/me/extension-shares/" + upgradeLink.id + "/view")).status, 403)
   const run = (operation: object) => admin("POST", root + "/meetings/2/" + digest + endpoint(operation), { memberId: owner.memberId, operation })
@@ -332,6 +377,10 @@ test("two people share records and an agent, while a guest sees one collection u
   assert.ok(ended.kind === "guestPreview")
   assert.equal(ended.preview.ended, 1)
   assert.equal(ended.preview.replace, undefined)
+  assert.ok(ended.preview.page.rows.some(row => row.id === legacy.id && row.data.oldField === legacy.data.oldField))
+  await db.update(guests).set({ expiresAt: new Date(0x6000000000) }).where(eq(guests.id, upgradeLink.id))
+  const expiredEstimate = extensionImpact.parse((await admin("POST", compare, { ...candidate, expectedRevision: 3 })).body)
+  assert.deepEqual(expiredEstimate.invitations, { current: 0, ending: 0, expired: 1, ended: 0 })
   assert.equal((await den.request(guest.token, "POST", "/v1/me/extension-shares/" + upgradeLink.id + "/view")).status, 403)
   assert.equal((await rollback({ op: "delete", workspaceId, revision: reduced.revision })).status, 200)
   assert.equal((await rollback(sync)).status, 403)

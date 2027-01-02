@@ -9,7 +9,7 @@ import { readOrganizationMetadata } from "@openwork/types/den/managed-models-pol
 import {
   extensionAssigned, extensionAudience, extensionCatalog, extensionGuideResponse, extensionManifest, extensionPin, extensionSourceCatalog, extensionStatus,
   MAX_EXTENSIONS, modelBehaviorCatalog, nativeGatewayEffort, sha256, verifyExtensionRelease, type ExtensionAudience, type ExtensionAudienceChange,
-  type ExtensionChange, type ExtensionGuideQuery, type ExtensionInvocation, type ExtensionManifest, type ExtensionPin, type ExtensionSnapshot,
+  type ExtensionChange, type ExtensionGuideQuery, type ExtensionImpactRequest, type ExtensionInvocation, type ExtensionManifest, type ExtensionPin, type ExtensionSnapshot,
 } from "@openwork/types/extensions"
 import { db } from "../db.js"
 import { env } from "../env.js"
@@ -21,6 +21,7 @@ import { withPrimaryReads } from "../read-routing.js"
 import { adminReauthMaxAgeMs } from "../session-security-settings.js"
 import { sessionTokenMatches } from "../session-token.js"
 import { backendActions, invokeBackend, validateBackend } from "./extension-backend.js"
+import { reviewImpact } from "./extension-impact.js"
 import { InvalidExtensionInput } from "./extension-service.js"
 import { enqueueWake, flushWakes } from "./workspace-wakes.js"
 import { activeMember, lockModuleAdministrator, moduleAccess, normalizeActor, type Actor } from "./registry.js"
@@ -106,6 +107,15 @@ export async function listInstallations(principal: Principal, source = false, gu
     }
   }
   return (source ? extensionSourceCatalog : extensionCatalog).parse({ ...actor, installations })
+}
+
+export async function installationImpact(principal: Principal, id: string, input: ExtensionImpactRequest, signal: AbortSignal) {
+  if (principal.actor.organizationId !== input.organizationId) throw new InstallationError(403, "forbidden")
+  await access(principal, true)
+  const report = await reviewImpact(principal.actor, id, input, signal)
+  if (!report) throw new InstallationError(409, "revision_conflict")
+  await access(principal, true)
+  return report
 }
 
 export async function modelBehaviors(principal: Principal, signal: AbortSignal, native = false) {

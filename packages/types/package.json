@@ -146,6 +146,14 @@
       "development": "./src/resource-access.ts",
       "default": "./src/resource-access.ts"
     },
+    "./workspace-formats": {
+      "types": {
+        "openwork-build": "./dist/types/src/workspace-formats.d.ts",
+        "default": "./src/workspace-formats.ts"
+      },
+      "development": "./src/workspace-formats.ts",
+      "default": "./src/workspace-formats.ts"
+    },
     "./extensions": {
       "types": {
         "openwork-build": "./dist/types/src/extensions.d.ts",
