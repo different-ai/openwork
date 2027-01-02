@@ -253,6 +253,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     ui: { usage: `preview ui --revision <revision> --edit <json> ${UI_SURFACE} [--dry-run]`, summary: "Propose one UI change for a person to review in the local app", run: async (context) => (await import("./commands/modules.ts")).previewUI(context) },
   },
   extensions: {
+    impact: { usage: "extensions impact <source> --org <id>", summary: "Review changes to permissions, the retained audience, guest links and saved record formats before updating", run: async (context) => (await import("./commands/extensions.ts")).impact(context) },
     guide: { usage: "extensions guide [<id> [<section>]] --org <id>", summary: "List assigned guides or read one outline or section from the current release", run: async (context) => (await import("./commands/extensions.ts")).guide(context) },
     rehearse: { usage: "extensions rehearse <local-source> [--mode local|den] [--file <fixture.json>] [--dry-run]", summary: "Simulate workspace access or verify it with a disposable local Den in a checkout", run: async (context) => (await import("./commands/extension-rehearsal.ts")).rehearse(context) },
     init: { usage: "extensions init <directory> [--dry-run]", summary: "Start a typed shared notes project with a local fixture and tests", run: async (context) => (await import("./commands/extension-init.ts")).init(context) },

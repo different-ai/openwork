@@ -1,4 +1,5 @@
-import { extensionDigest, extensionGuideQuery, extensionGuideResponse, matchingGuide, modelBehaviorCatalog, verifyExtensionRelease, extensionAudienceChange, extensionChange, extensionSourceCatalog, extensionStatus, type ExtensionRelease, type ExtensionSourcePin, type ExtensionStatus } from "#extension-schema"
+import { extensionDigest, extensionGuideQuery, extensionGuideResponse, extensionImpact, extensionImpactRequest, matchingGuide, modelBehaviorCatalog, verifyExtensionRelease, extensionAudienceChange, extensionChange, extensionSourceCatalog, extensionStatus, type ExtensionRelease, type ExtensionSourcePin, type ExtensionStatus } from "#extension-schema"
+import { lstatSync } from "node:fs"
 import { api, ApiError } from "../api.ts"
 import type { Session } from "../config.ts"
 import { noArgs, oneArg, openSession, withRecentSignIn, type Context } from "../context.ts"
@@ -222,6 +223,79 @@ export async function guide(context: Context) {
           : [result.section.title, result.section.body, ...(result.section.examples ?? [])]),
       ].join("\n")
   emit(context.io, context.json, { notice, ...result }, notice + "\n" + body)
+}
+
+function sourceOrigin(source: string) {
+  if (/^git\+https:/i.test(source)) {
+    const url = new URL(source.slice(4))
+    return "Git " + url.origin + " @ " + url.hash.slice(1, 41)
+  }
+  return /^https:/i.test(source) ? new URL(source).origin : lstatSync(source).isDirectory() ? "Local project" : "Local release"
+}
+
+function capabilities(release: ExtensionSourcePin | ExtensionRelease, behavior: readonly string[], tools: readonly string[]) {
+  const { provides, sessions, servicePermissions } = services(release)
+  return new Set([
+    ...(release.client ? ["native client"] : []), ...(sessions ? ["assignment chats"] : []),
+    ...release.permissions, ...release.requiredPermissions.map(key => "member." + key),
+    ...(release.workspacePermissions ?? []), ...(servicePermissions ?? []), ...behavior,
+    ...Object.keys(release.media ?? {}).map(key => "media." + key),
+    ...Object.keys(release.systemPermissions ?? {}).map(key => "system." + key),
+    ...tools.map(tool => "tool." + tool),
+    ...(provides?.functions ?? []).map(name => "provides." + name),
+    ...(provides?.channels ?? []).flatMap(item => ["provides." + item.id + ".watch", ...(item.control ? ["provides." + item.id + ".control"] : [])]),
+    ...(provides?.machines ?? []).flatMap(item => item.tools.map(tool => "machine." + item.id + "." + tool)),
+  ])
+}
+
+export async function impact(context: Context) {
+  const source = oneArg(context, "source")
+  const { release, digest, backend } = await loadExtension(source)
+  const origin = sourceOrigin(source)
+  const { session, data } = await catalog(context)
+  const { id, version } = release
+  const { organizationId } = data
+  const current = data.installations.find(entry => entry.id === id)
+  if (!current) throw new CliError("not_installed", "No active release to compare. Use extensions review for a first install.")
+  const pin = {
+    organizationId, expectedRevision: current.revision, expectedAudienceRevision: current.audienceRevision,
+    previousDigest: current.digest, candidateDigest: digest,
+  }
+  const input = extensionImpactRequest.parse({ ...pin, workspaceFormats: release.workspaceFormats })
+  const response = extensionImpact.safeParse(await api(context.io, session, "POST", path + "/" + id + "/impact", input))
+  if (!response.success || response.data.id !== id || Object.entries(pin).some(([key, value]) => field(response.data, key) !== value)) {
+    throw new CliError("unexpected_response", "The comparison did not match this organization and release. Check the installation again.")
+  }
+  const { records, workspaces, invitations, binding, behaviorPermissions } = response.data
+  const previous = capabilities(current, behaviorPermissions ?? [], binding?.tools ?? [])
+  const next = capabilities(release, release.behaviorPermissions ?? [], backend?.tools ?? [])
+  const added = [...next].filter(key => !previous.has(key)).sort()
+  const removed = [...previous].filter(key => !next.has(key)).sort()
+  const candidateBinding = release.backend && backend ? {
+    name: release.backend.binding, descriptorDigest: backend.digest, tools: backend.tools,
+  } : null
+  const describe = (value: typeof binding) => value ? value.name + " (" + value.descriptorDigest + ")" : "none"
+  const audience = audienceLabel(current.audience)
+  const unchanged = current.digest === digest
+  const restore = "openwork extensions install previous-release.json --org " + organizationId + " --approve " + current.digest
+  const recovery = "Keep the previous artifact. Restoring code leaves saved edits in place and does not reopen guest links."
+  const caution = "Counts reflect saved records at review time. Declared field types cannot verify the behavior of custom readers."
+  emit(context.io, context.json, {
+    ...pin, id, origin, previousVersion: current.version, version, unchanged, audience,
+    added, removed, previousBinding: binding, candidateBinding, workspaces, records, invitations, restore, recovery, caution,
+  }, [
+    release.name + " (" + id + ") in " + organizationId,
+    "Source  " + origin, "Installed  " + current.version + "  " + current.digest,
+    "Candidate  " + version + "  " + digest + (unchanged ? " (unchanged)" : ""),
+    "Audience retained  " + audience + " (revision " + current.audienceRevision + ")",
+    "Added  " + (added.join(", ") || "none"), "Removed  " + (removed.join(", ") || "none"),
+    "Backend binding  " + describe(binding) + " → " + describe(candidateBinding),
+    "Saved data  " + workspaces + " workspaces · " + records.compatible + " compatible · " +
+      records.incompatible + " incompatible · " + records.unchecked + " unchecked",
+    "Guest links  " + invitations.ending + " of " + invitations.current + " current links will end · " +
+      invitations.expired + " expired · " + invitations.ended + " ended by earlier releases",
+    caution, recovery, restore,
+  ].join("\n"))
 }
 
 export async function list(context: Context) {

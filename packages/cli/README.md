@@ -834,6 +834,8 @@ Members can run `extensions why` to check their own access. Open clients load a 
 
 ### Author a model behavior
 
+Before approving an update, run `openwork extensions impact release.json --org "$ORG"`. It compares the retained audience, capabilities, bindings, declared record formats and affected guest links with the installed release. A previous artifact can restore code. It cannot undo saved edits or reactivate guest links.
+
 Use `openwork extensions client ./provider --shared --out ./client/provider.d.ts` to generate types for functions published by a second extension. The [browser walkthrough](../docs/extensions/live-services.mdx) connects a live view and a read-only Cloud chat computer. It requires a reviewed private operator binding.
 
 Create a small shared notebook with `openwork extensions init my-notes`. Choose a new or empty directory. Add `--dry-run` to list the files first. In the new folder run `npm test`, then `openwork extensions build . --out release.json` and `openwork extensions review release.json`. These steps run offline with Node.js 24.24 or newer in the 24.x series. The installed CLI includes a portable compiler. It accepts the same client and guest imports as the source checkout and does not run the project's setup scripts.

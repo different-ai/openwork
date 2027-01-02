@@ -1,4 +1,6 @@
 import { z } from "zod"
+import { workspaceFormats } from "@openwork/types/workspace-formats"
+export { recordCompatibility } from "@openwork/types/workspace-formats"
 import { behaviorLabelKey, modelBehaviorPlan } from "@openwork/types/model-behavior"
 export * from "@openwork/types/model-behavior"
 export type { Channel, OpenChannel } from "./channel-api.js"
@@ -103,6 +105,7 @@ export const extensionManifest = z.strictObject({
   behaviors: plans.optional(),
   behaviorPermissions: behaviorPermissions.optional(),
   workspacePermissions: workspacePermissions.optional(),
+  workspaceFormats: workspaceFormats.optional(),
   systemPermissions: z.partialRecord(z.enum(["accessibility", "screenRecording"]), permissionPurpose)
     .refine(value => Object.keys(value).length > 0).optional(),
   media: z.partialRecord(z.enum(["microphone", "camera", "screen", "tabAudio", "appAudio"]), permissionPurpose)
@@ -129,6 +132,7 @@ export const extensionRelease = extensionManifest.extend({
   }).optional(),
 }).refine(value => {
   if (!!value.client?.guest !== !!value.workspacePermissions?.includes("workspace.app")) return false
+  if (value.workspaceFormats && !value.workspacePermissions?.includes("workspace.read")) return false
   if ((value.workspacePermissions || value.media || value.systemPermissions || value.sessions) && !value.client) return false
   if (value.servicePermissions && (!value.client || value.servicePermissions.some(key => key.split(".")[1] === value.id))) return false
   const published = value.backend?.provides?.functions
@@ -240,6 +244,19 @@ export const extensionSourcePin = extensionPin.extend({
 export const extensionSourceCatalog = extensionCatalog.extend({
   installations: z.array(extensionSourcePin).max(MAX_EXTENSIONS).refine(items => distinct(items.map(item => item.id))),
 })
+const tally = z.int().nonnegative()
+const impactPin = {
+  organizationId: identifier, expectedRevision: z.int().positive(), expectedAudienceRevision: z.int().positive(),
+  previousDigest: digest, candidateDigest: digest,
+}
+export const extensionImpactRequest = z.strictObject({ ...impactPin, workspaceFormats: workspaceFormats.optional() })
+export const extensionImpact = z.strictObject({
+  ...impactPin, id: slug, binding: z.strictObject({ name: slug, descriptorDigest: digest, tools: z.array(z.string()).max(128) }).nullable(), behaviorPermissions: behaviorPermissions.optional(),
+  workspaces: tally, records: z.strictObject({ compatible: tally, incompatible: tally, unchecked: tally }),
+  invitations: z.strictObject({ current: tally, ending: tally, expired: tally, ended: tally }),
+})
+export type ExtensionImpactRequest = z.infer<typeof extensionImpactRequest>
+
 export const extensionAudienceChange = z.strictObject({
   organizationId: identifier, approvedDigest: digest,
   expectedRevision: z.int().positive(), expectedAudienceRevision: z.int().positive(),

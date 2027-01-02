@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import {
   extensionAssigned, extensionCatalog, extensionChange, extensionDigest, extensionInvocation, extensionRelease,
-  MAX_EXTENSION_BYTES, MAX_EXTENSION_CODE_BYTES, sha256, verifyExtensionRelease,
+  MAX_EXTENSION_BYTES, MAX_EXTENSION_CODE_BYTES, recordCompatibility, sha256, verifyExtensionRelease,
 } from "../src/extensions.ts"
 
 const code = 'export default function activate() {return "👋"}'
@@ -13,6 +14,30 @@ const source = {
 }
 const release = extensionRelease.parse(source)
 const digest = await extensionDigest(release)
+
+test("a release saved from an earlier version keeps its digest and still verifies", async () => {
+  const saved = JSON.parse(readFileSync(new URL("./fixtures/shared-notes-1.0.0.json", import.meta.url), "utf8"))
+  const approved = "47defa9a7e7870b52540601b4c1c3f8843e8dfafe87b4336c38c0e7c098bf2a5"
+  assert.deepEqual(await verifyExtensionRelease(saved, approved), saved)
+})
+
+test("saved records are compared with the fields a release can read", () => {
+  const formats = [
+    { collection: "notes", fields: [
+      { name: "text", types: ["string" as const], nonBlank: true }, { name: "topic", types: ["string" as const, "null" as const], optional: true },
+    ] },
+  ]
+  const check = (data: Record<string, unknown>, collection = "notes") => recordCompatibility(formats, collection, data)
+  assert.equal(check({ text: "Two copies", extra: 1 }), "compatible")
+  assert.equal(check({ text: "Two copies", topic: null }), "compatible")
+  for (const data of [{}, { text: " " }, { text: 2 }, { text: "Two copies", topic: 3 }]) assert.equal(check(data), "incompatible")
+  assert.equal(check({ text: "Two copies" }, "tasks"), "unchecked")
+  assert.equal(recordCompatibility(undefined, "notes", {}), "unchecked")
+  const client = { ...source, permissions: [], workspacePermissions: ["workspace.read"] }
+  assert.equal(extensionRelease.safeParse({ ...client, workspaceFormats: formats }).success, true)
+  assert.equal(extensionRelease.safeParse({ ...client, workspaceFormats: [...formats, ...formats] }).success, false)
+  assert.equal(extensionRelease.safeParse({ ...source, workspaceFormats: formats }).success, false)
+})
 
 test("guide sections are bounded, unique and covered by release approval", async () => {
   const section = { id: "overview", title: "Optional setup", body: "Open the page.\nCheck access.", examples: ["How do I open the page?"] }

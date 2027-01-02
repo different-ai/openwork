@@ -289,6 +289,44 @@ For a backend-only installation, omit `client`. Authorized members can discover 
 
 ## Upgrade or withdraw
 
+Before approving a change, keep the previous release file and run an impact check against the organization where it is installed.
+
+```sh
+node "$cli" extensions review "$out/candidate.json"
+node "$cli" extensions impact "$out/candidate.json" --org "$org"
+node "$cli" extensions audience team-home --org "$org"
+```
+
+The report names both versions and digests, the retained audience, added and removed capabilities, and the previous and proposed backend binding. A binding name and descriptor digest identify the intended contract. Installation checks the operator's actual configuration. To see individual assignments use the audience command.
+
+The impact check sends the extension ID, digests, revisions and declared field formats to Den. It does not send client code or request record contents. A stale revision or audience calls for a new comparison. Review the same artifact again if the assignments or data change before you approve it.
+
+The counts cover all stored workspaces for that extension in this organization. Current guest links end when the release digest changes. Expired links and links ended by a previous change appear separately while their records are retained. A current link still requires a verified recipient and eligible sponsor.
+
+### Check saved records
+
+Add optional `workspaceFormats` to `openwork.json` alongside `workspace.read`. For example, a notebook could use this declaration.
+
+```json
+{
+  "workspaceFormats": [
+    {
+      "collection": "notes",
+      "fields": [
+        { "name": "text", "types": ["string"], "nonBlank": true },
+        { "name": "category", "types": ["string", "null"], "optional": true }
+      ]
+    }
+  ]
+}
+```
+
+Each collection supports up to 24 field checks. A required field must exist. Allowed types are `string`, `number`, `boolean` and `null`. Extra fields are allowed. Collections without a declaration are unchecked. Keep these declarations in step with your reader and test it against old records. The comparison runs no extension code and changes no data. It cannot prove that every reader will render every compatible record. App versions from before `workspaceFormats` cannot open a release that has it, so ask members to update OpenWork first.
+
+### Recover a release
+
+If an update fails, check the installed digest. To restore code after a successful update, review the previous artifact, check its impact against the current data, and install it with its digest. Reinstalling leaves intervening writes in place. It cannot revive guest invitations ended by a revision change. Review and issue fresh invitations for guests who still need access.
+
 Change the version, build a new release, inspect it and approve its new release digest. Repeat `extensions install` without audience flags to retain the existing assignments. Reinstalling the identical digest leaves the revision unchanged. A disabled flag, missing permissions, an invalid digest or a failed service check leaves the native UI available.
 
 Open clients check for changes about every ten seconds and update in place. The new version is downloaded, verified and started while the current one stays on screen, then replaces it in one step. The rest of the app, including other extensions and unsent messages, is not reloaded.

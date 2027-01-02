@@ -1,6 +1,6 @@
 import { MAX_REQUEST_BEHAVIORS } from "@openwork-ee/den-db/persistent-approval"
 import {
-  CHANNEL_FRAME_TYPE, channelRequest, serviceInvocation, extensionAudienceChange, extensionCatalog, extensionChange, extensionGuideQuery, extensionGuideResponse, extensionInvocation, extensionPin,
+  CHANNEL_FRAME_TYPE, channelRequest, serviceInvocation, extensionAudienceChange, extensionCatalog, extensionChange, extensionGuideQuery, extensionGuideResponse, extensionImpact, extensionImpactRequest, extensionInvocation, extensionPin,
   extensionSessionRequest, extensionSessionResult, extensionSnapshot, extensionSourceCatalog, extensionStatus, MAX_EXTENSION_BYTES, modelBehaviorCatalog,
 } from "@openwork/types/extensions"
 import {
@@ -17,7 +17,7 @@ import { z } from "zod"
 import { addAuditRequestResource, attributeAuditRequest, auditSessionUserAttribution } from "../../audit/request-capture.js"
 import { orgMemberRoute, paramValidator, queryValidator, userSessionRoute } from "../../middleware/index.js"
 import {
-  callInstallation, changeAudience, changeInstallation, InstallationError, installationStatus, listInstallations, modelBehaviors, readGuide, readInstallation, type Principal,
+  callInstallation, changeAudience, changeInstallation, InstallationError, installationImpact, installationStatus, listInstallations, modelBehaviors, readGuide, readInstallation, type Principal,
 } from "../../modules/extension-registry.js"
 import { jsonResponse } from "../../openapi.js"
 import { actor, administrator, bodyErrors, directSession, enabled, limitJson, manage, moduleErrors, moduleJson, security, type ModuleRouteEnv } from "./module-access.js"
@@ -152,6 +152,18 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
   }), orgMemberRoute(), directSession, enabled, administrator, c => respond(c, principal => listInstallations(principal, true)))
 
   const extension = z.object({ id: extensionPin.shape.id })
+  app.post("/v1/org/extensions/:id/impact", describeRoute({
+    "x-mcp": false, tags, security, summary: "Review an extension update",
+    description: "Compare declared record formats with saved workspaces and count guest links for the installed release. This read requires source access and the current audience and installation revisions. No client or service runs.",
+    responses: { ...failures, ...bodyErrors, 409: pinErrors[409], 200: jsonResponse("Counts for this installation.", extensionImpact) },
+  }), orgMemberRoute(), directSession, enabled, administrator, paramValidator(extension),
+  limitJson(128 * 1024), moduleJson(extensionImpactRequest), c => {
+    const { id } = c.req.valid("param")
+    const request = c.req.valid("json")
+    addAuditRequestResource(c, { type: "extension_release", id: request.candidateDigest })
+    return respond(c, (principal, signal) => installationImpact(principal, id, request, signal))
+  })
+
   app.get("/v1/org/extensions/:id/status", describeRoute({
     "x-mcp": false, tags, security, summary: "Check my extension access",
     description: "Explain whether this member can use an assigned extension. Unknown and unassigned extensions return the same status.",

@@ -634,6 +634,66 @@ function pilots({
   })
 }
 
+test("impact compares the saved pilot and candidate without sharing customer records, client bytes or granting access", async t => {
+  const { root, dir, path } = fixture()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const workspaceFormats = [{ collection: "notes", fields: [{ name: "text", types: ["string"] }] }]
+  writeFileSync(join(dir, "openwork.json"), JSON.stringify({
+    ...metadata, client: "ui/client.tsx", permissions: ["storage.read", "workspace.read"], workspaceFormats,
+  }))
+  const { release, digest, backend } = await loadExtension(dir)
+  writeFileSync(path, JSON.stringify(release))
+  const pin = {
+    organizationId: ORG.id, expectedRevision: 14, expectedAudienceRevision: 7,
+    previousDigest: installation.digest, candidateDigest: digest,
+  }
+  const route = base + "/" + release.id + "/impact"
+  const result = {
+    ...pin, id: release.id, workspaces: 3,
+    binding: { name: "old-service", descriptorDigest: "b".repeat(64), tools: ["oldTool"] },
+    records: { compatible: 7, incompatible: 1, unchecked: 3 }, invitations: { current: 2, ending: 2, expired: 1, ended: 0 },
+  }
+  const session = (change?: object, interactive = false) => harness({
+    interactive, env: { OPENWORK_API_TOKEN: token, OPENWORK_ORG_ID: ORG.id },
+    routes: ({ path, method }) => {
+      if (method === "POST" && path === route) return { body: { ...result, ...change } }
+      if (path === base + "/source") return { body: {
+        organizationId: ORG.id, userId: "user_1", memberId: ownerId, installations: [{ ...installation, sessions: "Assignment chats" }],
+      } }
+    },
+  })
+  const cli = session()
+  const args = ["extensions", "impact", path, ...orgOption]
+  assert.equal(await cli.run(...args, "--json"), 0, cli.err.join("\n"))
+  assert.deepEqual(cli.sent("POST", route).map(call => call.body), [{ ...pin, workspaceFormats }])
+  assert.ok(!cli.calls.some(call => call.method === "PUT"))
+  const report = JSON.parse(cli.out.join(""))
+  assert.equal(report.origin, "Local release")
+  assert.equal(report.candidateDigest, digest)
+  assert.equal(report.previousDigest, installation.digest)
+  assert.equal(report.audience, "1 selected member")
+  assert.deepEqual(report.added, ["workspace.read"])
+  assert.deepEqual(report.removed, ["assignment chats", "tool.oldTool"])
+  assert.equal(report.candidateBinding.descriptorDigest, backend?.digest)
+  assert.equal(report.previousBinding.name, "old-service")
+  assert.deepEqual(report.records, result.records)
+  assert.deepEqual(report.invitations, result.invitations)
+  assert.ok(report.restore.includes("--approve " + installation.digest))
+  assert.doesNotMatch(cli.out.join(""), /synthetic-server-secret|client.code|import \{/)
+  assert.ok(!cli.out.join("").includes(root))
+  const human = session({}, true)
+  assert.equal(await human.run(...args), 0, human.err.join("\n"))
+  assert.match(human.out.join(""), /1 incompatible · 3 unchecked/)
+  assert.match(human.out.join(""), /2 of 2 current links will end/)
+  for (const change of [{ organizationId: BETA.id }, { candidateDigest: "b".repeat(64) }, { expectedAudienceRevision: 8 }]) {
+    assert.equal(await session(change).run(...args), 1)
+  }
+  const invalid = session()
+  writeFileSync(path, JSON.stringify({ ...release, workspaceFormats: [...workspaceFormats, ...workspaceFormats] }))
+  assert.equal(await invalid.run(...args), 1)
+  assert.equal(invalid.sent("POST", route).length, 0)
+})
+
 test("first install requires one explicit audience, resolves active members and previews privileges without writing", async () => {
   const { dir, path } = fixture()
   const { digest, release } = await loadExtension(dir)
