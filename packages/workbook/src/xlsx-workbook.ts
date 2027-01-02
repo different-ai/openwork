@@ -194,7 +194,7 @@ function sharedStringText(xml: string): string {
 function parseSharedStrings(xml: string | null): string[] {
   if (!xml) return [];
   const strings: string[] = [];
-  for (const block of xmlBlocks(xml, "si")) {
+  for (const block of xmlElements(xml, "si")) {
     if (strings.length >= XLSX_MAX_SHARED_STRINGS) break;
     strings.push(sharedStringText(block.inner));
   }
