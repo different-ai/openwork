@@ -1,4 +1,5 @@
-import { listZipEntries, readZipEntryData, utf8Text, xmlText, zipEntryMap, type ZipEntry } from "./ooxml-package.js";
+import { Parser } from "htmlparser2";
+import { assertSafeOfficeXml, listZipEntries, readZipEntryData, utf8Text, zipEntryMap, type ZipEntry } from "./ooxml-package.js";
 import { extractOfficeOutline, type OfficeOutline } from "./office-outline.js";
 import {
   columnLetters,
@@ -61,6 +62,32 @@ function relevantXmlEntry(kind: OfficeKind, name: string): boolean {
       || name === "word/comments.xml";
   }
   return /^ppt\/slides\/slide\d+\.xml$/.test(name) || /^ppt\/notesSlides\/notesSlide\d+\.xml$/.test(name);
+}
+
+const TEXT_SEPARATORS = new Set(["p", "tab", "ptab", "br", "cr"]);
+
+/** Word and PowerPoint split one word over several runs, so only paragraphs, tabs, and line breaks separate text. */
+function runText(xml: string): string {
+  assertSafeOfficeXml(xml);
+  let text = "";
+  let insideText = false;
+  const localName = (name: string) => name.slice(name.lastIndexOf(":") + 1);
+  const parser = new Parser({
+    onopentag(name) {
+      if (localName(name) === "t") insideText = true;
+    },
+    ontext(value) {
+      if (insideText) text += value;
+    },
+    onclosetag(name) {
+      const tag = localName(name);
+      if (tag === "t") insideText = false;
+      else if (tag === "noBreakHyphen") text += "-";
+      else if (TEXT_SEPARATORS.has(tag)) text += " ";
+    },
+  }, { decodeEntities: true, xmlMode: true });
+  parser.end(xml);
+  return text.replace(/\s+/g, " ").trim();
 }
 
 function compareEntryName(left: ZipEntry, right: ZipEntry): number {
@@ -148,7 +175,7 @@ export async function extractOfficeText(kind: OfficeKind, bytes: Uint8Array, opt
   let remaining = MAX_OFFICE_TEXT_CHARS;
   for (const entry of entries) {
     if (remaining <= 0) break;
-    const text = xmlText(utf8Text(await readZipEntryData(bytes, entry)));
+    const text = runText(utf8Text(await readZipEntryData(bytes, entry)));
     if (!text) continue;
     const chunk = text.slice(0, remaining);
     pieces.push(`[${entry.name}]\n${chunk}`);
