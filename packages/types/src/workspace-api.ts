@@ -84,8 +84,23 @@ export type GuestPageProps = {
 }
 export type Resource = { id: string; name: string; role: Role; revision: number }
 export type Turn = { id: string; by: string; model: string; message: string }
+export type WorkspaceConnection = {
+  state: "connecting" | "current" | "recovering" | "reconnecting" | "offline" | "unavailable" | "access-ended" | "update-required"
+  transport: "socket" | "poll" | "none"
+  reconnects: number
+  snapshots: number
+  patches: number
+  duplicates: number
+  fallbacks: number
+  checks?: number
+  checkMs?: number
+  recoveryMs?: number
+}
+export type Presence = Person & { idle?: boolean; editing?: string; typing?: boolean }
 export type Workspace = {
   status: "loading" | "ready" | "offline" | "revoked"
+  connection?: Readonly<WorkspaceConnection>
+  setActivity?(editing: RecordRef | null, typing?: boolean): void
   memberId: string
   spaces: readonly Resource[]
   current: Resource | null
@@ -143,7 +158,7 @@ export type SharedAgent = {
 }
 export type WorkspaceHooks = {
   useWorkspace(id?: string | null): Workspace
-  usePresence(space: Workspace): readonly Person[]
+  usePresence(space: Workspace, options?: { includeIdle?: boolean }): readonly Presence[]
   useCollection<T extends Fields>(space: Workspace, collection: string, accepts: (data: Fields) => data is T, parent?: Path): Collection<T>
   useAgent(space: Workspace): SharedAgent
 }

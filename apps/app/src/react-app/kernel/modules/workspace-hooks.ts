@@ -1,9 +1,10 @@
 import { useRef } from "react";
+import { useWorkspaceChannel } from "@openwork/ui/workspace-channel";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ExtensionManifest } from "@openwork/types/extensions";
 import { registerItemSource } from "./extension-items";
 import {
-  pathOf, permits, roleRules, samePath, resourceRules, type Path, type Action,
+  applyWorkspacePatch, type LiveRead, pathOf, permits, roleRules, samePath, resourceRules, type Path, type Action,
   selectedRecords, workspaceInput, workspaceInputLimit, workspaceSelection,
   workspaceEndpoint, workspaceRequest, workspaceResult, type Workspace, type WorkspaceHooks, type WorkspaceOperation, type WorkspaceResult,
   type WorkspaceSnapshot, type Fields, type Row,
@@ -15,9 +16,14 @@ type Connection = {
   permissions: Permissions;
   send: (body: string, signal: AbortSignal, path: ReturnType<typeof workspaceEndpoint>) => Promise<Response>;
   current: () => boolean;
+  superseded?: () => boolean;
   source?: { id: string; name: string; signal: AbortSignal };
 };
-type Read = { cursor?: string; snapshot?: WorkspaceSnapshot; online: string[]; spaces: Workspace["spaces"] };
+type Read = {
+  cursor?: string; snapshot?: WorkspaceSnapshot; layout?: string; presence?: string; online: string[]; spaces: Workspace["spaces"];
+  activity?: Extract<WorkspaceResult, { kind: "sync" }>["activity"];
+  revoked?: boolean;
+};
 type Scope = {
   state: Read;
   save: (operation: WorkspaceOperation) => Promise<void>;
@@ -38,8 +44,12 @@ const messages = new Map([
   ["question_source_unavailable", "A selected record changed or isn’t available to the assistant. Check the selection and try again."],
 ]);
 
+class LegacyRead extends Error {}
+
 class AccessEnded extends Error {
-  constructor() { super("You no longer have access to this workspace."); }
+  constructor(readonly reason: "access-ended" | "update-required" = "access-ended") {
+    super(reason === "update-required" ? "Update this extension to continue." : "You no longer have access to this workspace.");
+  }
 }
 
 function room(workspace: Workspace) {
@@ -49,6 +59,8 @@ function room(workspace: Workspace) {
 
 export function workspaceHooks(connection: Connection): WorkspaceHooks {
   const { memberId, permissions, current } = connection;
+  const superseded = () => connection.superseded?.() === true;
+  const noLongerCurrent = () => new AccessEnded(superseded() ? "update-required" : "access-ended");
   const session = crypto.randomUUID();
   const scopes = new WeakMap<Workspace, Scope>();
   const empty: Read = { online: [], spaces: [] };
@@ -58,16 +70,18 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
     return scope;
   }
 
-  async function request(operation: WorkspaceOperation, signal: AbortSignal): Promise<WorkspaceResult> {
-    if (!current()) throw new AccessEnded();
+  async function request(operation: WorkspaceOperation, signal: AbortSignal, live?: LiveRead): Promise<WorkspaceResult> {
+    if (!current()) throw noLongerCurrent();
     const input = workspaceRequest.safeParse({ memberId, operation });
     if (!input.success) throw new Error("Check the values and lengths, then try again.");
-    const response = await connection.send(JSON.stringify(input.data), signal, workspaceEndpoint(input.data.operation));
+    const response = await connection.send(JSON.stringify({ ...input.data, live }), signal, workspaceEndpoint(input.data.operation));
     const payload: unknown = await response.json().catch(() => null);
     signal.throwIfAborted();
-    if (!current()) throw new AccessEnded();
+    if (!current()) throw noLongerCurrent();
     if (response.ok) return workspaceResult.parse(payload);
     const code = payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string" ? payload.error : "";
+    if (live && response.status === 400) throw new LegacyRead();
+    if (response.status === 403 && code === "workspace_update_required") throw new AccessEnded("update-required");
     const message = messages.get(code);
     if (message) throw new Error(message);
     if ([401, 403, 404, 410].includes(response.status)) throw new AccessEnded();
@@ -80,29 +94,80 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
     const client = useQueryClient();
     const key = ["extension-workspace", session, id ?? null];
     const force = useRef(false);
+    const { channel, connection: link } = useWorkspaceChannel(client, JSON.stringify(key), {
+      refresh() { void client.refetchQueries({ queryKey: key, exact: true }); },
+      ended() { client.setQueryData<Read>(key, saved => saved && { ...empty, revoked: true }); },
+      enabled: !!connection.source, lifetime: connection.source?.signal,
+      presence: !!id && permissions.includes("workspace.presence"),
+    });
+    const outdated = link.state === "update-required" || superseded();
+    const closed = link.state === "access-ended" || link.state === "update-required";
+    const ended = closed || outdated;
     const query = useQuery<Read>({
-      queryKey: key, retry: false, gcTime: 0, staleTime: 8000, refetchOnWindowFocus: "always",
-      refetchInterval: query => query.state.error instanceof AccessEnded ? false : query.state.error ? 3000 : id ? 250 : 5000,
+      queryKey: key, retry: false, gcTime: 0, enabled: !closed,
+      staleTime: channel.live() ? Infinity : 8000, refetchOnWindowFocus: false,
+      refetchInterval: query => query.state.data?.revoked || channel.live() ? false : query.state.error ? 3000 : id ? 250 : 5000,
       refetchIntervalInBackground: true,
       queryFn: async ({ signal }) => {
         const previous = force.current ? undefined : client.getQueryData<Read>(key);
         force.current = false;
-        const read = await request(id ? {
-          op: "sync", workspaceId: id, present: !document.hidden, cursor: previous?.cursor,
-        } : { op: "list" }, signal);
-        if (!id && read.kind === "index") return { ...empty, spaces: read.spaces };
-        if (read.kind === "sync") {
-          const snapshot = read.snapshot ?? previous?.snapshot;
-          if (snapshot && snapshot.id === id && snapshot.revision === read.revision) return { cursor: read.cursor, snapshot, online: read.online, spaces: [] };
+        const operation: WorkspaceOperation = id ? {
+          op: "sync", workspaceId: id, present: channel.present(), cursor: previous?.cursor,
+        } : { op: "list" };
+        let live = channel.request();
+        if (live && previous?.layout && previous.snapshot) {
+          live.known = { revision: previous.snapshot.revision, layout: previous.layout, presence: previous.presence };
         }
-        throw new AccessEnded();
+        try {
+          let read = await request(operation, signal, live).catch(error => {
+            if (!(error instanceof LegacyRead)) throw error;
+            channel.legacy();
+            live = undefined;
+            return request(operation, signal);
+          });
+          if (!id && read.kind === "index") {
+            channel.accept(live, read.live);
+            if (channel.ended()) return { ...empty, revoked: true };
+            return { ...empty, spaces: read.spaces };
+          }
+          if (read.kind !== "sync" || !id) throw new AccessEnded();
+          let snapshot = read.snapshot;
+          if (read.patch) {
+            snapshot = previous?.snapshot && applyWorkspacePatch(previous.snapshot, read.revision, read.patch);
+            const stalePresence = read.patch.retainPresence && (!read.presence || read.presence !== previous?.presence);
+            if (!snapshot || !read.layout || read.layout !== previous?.layout || stalePresence) {
+              live = live && { ...live, known: undefined };
+              read = await request({ op: "sync", workspaceId: id, present: channel.present() }, signal, live);
+              if (read.kind !== "sync" || !read.snapshot) throw new AccessEnded();
+              snapshot = read.snapshot;
+            }
+          } else snapshot ??= previous?.snapshot;
+          if (!snapshot || snapshot.id !== id || snapshot.revision !== read.revision) throw new AccessEnded();
+          const answerDue = snapshot.pending && Date.parse(snapshot.pending.expiresAt);
+          const deadline = Math.min(read.legacyUntil ?? Infinity, answerDue ?? Infinity);
+          channel.accept(live, read.live, read.patch ? "patch" : read.snapshot ? "snapshot" : undefined,
+            Number.isFinite(deadline) ? deadline : undefined);
+          if (channel.ended()) return { ...empty, revoked: true };
+          const roster = read.patch?.retainPresence && previous ? previous : read;
+          return { cursor: read.cursor, snapshot, layout: read.layout, presence: read.presence,
+            online: roster.online, activity: roster.activity, spaces: [] };
+        } catch (error) {
+          signal.throwIfAborted();
+          if (error instanceof AccessEnded) {
+            channel.revoke(error.reason);
+            return { ...empty, revoked: true };
+          }
+          channel.failed();
+          throw error;
+        }
       },
     });
-    const ready = current() && query.isSuccess && !query.isPaused && !query.isStale;
+    const ready = current() && !ended && !query.data?.revoked && link.state !== "offline" &&
+      query.isSuccess && !query.isPaused && !query.isStale;
     function liveRead() {
       const live = client.getQueryState<Read>(key);
-      if (!ready || !current() || !live?.data || live.status !== "success" || live.fetchStatus === "paused" ||
-        Date.now() - live.dataUpdatedAt > 8000) return;
+      if (!ready || !current() || !live?.data || live.data.revoked || live.status !== "success" || live.fetchStatus === "paused" ||
+        channel.ended() || channel.read().state === "offline" || !channel.live() && Date.now() - live.dataUpdatedAt > 8000) return;
       return live.data;
     }
     function checkAccess() {
@@ -120,7 +185,10 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
       try {
         return await request(operation, AbortSignal.timeout(42_000));
       } finally {
-        if (current() && client.getQueryState(key)) await refresh();
+        if (current() && client.getQueryState(key)) {
+          if (channel.live()) await query.refetch();
+          else await refresh();
+        }
       }
     }
     async function save(operation: WorkspaceOperation) {
@@ -134,7 +202,16 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
       return action === "read" || permissions.includes("workspace.write");
     };
     const workspace: Workspace = {
-      status: ready ? "ready" : !current() || query.error instanceof AccessEnded ? "revoked" : query.isLoading ? "loading" : "offline",
+      status: ready ? "ready" : outdated ? "offline" : !current() || ended || query.data?.revoked ? "revoked" : query.isLoading ? "loading" : "offline",
+      connection: outdated ? { ...link, state: "update-required" } : link,
+      setActivity(record, writing) {
+        const item = record && snapshot?.rows.find(row => row.id === record.id && row.revision === record.revision);
+        if (!item || !can(pathOf(item), "update") || !can(["people"], "read") || !permissions.includes("workspace.presence")) {
+          channel.setActivity();
+          return;
+        }
+        channel.setActivity(item.id, writing);
+      },
       memberId, current: snapshot ? { id: snapshot.id, name: snapshot.name, role: snapshot.role, revision: snapshot.revision } : null,
       members: snapshot?.members ?? [], spaces: state.spaces, guests: snapshot?.guests ?? [],
       can, teams: snapshot?.teams ?? [], agentAccess: snapshot?.agentAccess ?? [],
@@ -253,9 +330,12 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
 
   return {
     useWorkspace, useCollection,
-    usePresence(space) {
-      const { online } = resolve(space).state;
-      return space.members.filter(person => online.includes(person.memberId));
+    usePresence(space, options) {
+      const { online, activity } = resolve(space).state;
+      return space.members.flatMap(person => {
+        const info = activity?.find(item => item.memberId === person.memberId);
+        return online.includes(person.memberId) || (options?.includeIdle && info) ? [{ ...person, ...info }] : [];
+      });
     },
     useAgent(space) {
       const { state: { snapshot }, save, models } = resolve(space);

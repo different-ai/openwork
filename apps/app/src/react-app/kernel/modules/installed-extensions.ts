@@ -408,6 +408,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
           ...(release.workspacePermissions && { "openwork:workspace": {
             ...workspaceHooks({
               memberId, permissions: release.workspacePermissions, current, send, source: { id: pin.id, name: pin.name, signal },
+              superseded: () => !signal.aborted && granted() && !active(pin) && approved.some(item => item.id === pin.id),
             }),
             WorkspaceSharing,
             GuestReview,

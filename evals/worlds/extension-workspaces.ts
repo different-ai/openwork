@@ -15,9 +15,9 @@ const snapshot = z.object({
   snapshot: z.object({ rows: z.array(z.object({ data: z.object({ text: z.string() }), by: z.string() })) }),
 });
 
-async function build(seed: Seed, project = "examples/modules/meetings") {
+export async function buildWorkspaceExample(seed: Seed, project = "examples/modules/meetings") {
   const cwd = resolve(import.meta.dirname, "../..");
-  const out = seed.tmpPath("meeting-release") + ".json";
+  const out = seed.tmpPath("workspace-release") + ".json";
   async function cli(...args: string[]) {
     const { stdout } = await promisify(execFile)(process.execPath, [
       "packages/cli/bin/openwork.mjs", "extensions", ...args, "--json",
@@ -26,7 +26,7 @@ async function build(seed: Seed, project = "examples/modules/meetings") {
   }
   const digest = await cli("build", project, "--out", out);
   try {
-    if (digest !== await cli("review", await realpath(out))) throw new Error("Meeting release changed during review.");
+    if (digest !== await cli("review", await realpath(out))) throw new Error("Workspace release changed during review.");
     const release: unknown = JSON.parse(await readFile(out, "utf8"));
     return { release, digest };
   } finally {
@@ -43,7 +43,7 @@ export async function extensionStarter(seed: Seed) {
       await promisify(execFile)(process.execPath, [
         "packages/cli/bin/openwork.mjs", "extensions", "init", starter, "--json",
       ], { cwd });
-      return await build(seed, await realpath(starter));
+      return await buildWorkspaceExample(seed, await realpath(starter));
     } finally {
       await rm(starter, { recursive: true, force: true });
     }
@@ -102,7 +102,7 @@ export async function meetingOwner(seed: Seed) {
 
 async function signedInMeeting(seed: Seed, as: "editor" | "admin") {
   if (process.env.OPENWORK_EVAL_DEN_API_URL?.trim()) throw new Error("This proof requires a disposable Den.");
-  const { release, digest } = await build(seed);
+  const { release, digest } = await buildWorkspaceExample(seed);
   const { den, webPort } = await denForAppWeb(seed, {
     web: false, env: { DEN_DEPLOYMENT: "cloud", DEN_DASHBOARDS_ENABLED: "true" },
     org: { name: "Design team", members: { editor: { name: "Note editor" } } },

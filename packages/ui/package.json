@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./workspace-channel": "./src/react/workspace-channel.ts",
     "./modules": {
       "types": "./src/react/modules/index.ts",
       "development": "./src/react/modules/index.ts",
@@ -38,6 +39,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.react.json"
   },
   "dependencies": {
+    "@openwork/types": "workspace:*",
     "@paper-design/shaders": "0.0.72",
     "@paper-design/shaders-react": "0.0.72"
   },

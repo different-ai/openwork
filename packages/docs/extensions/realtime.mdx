@@ -1,0 +1,76 @@
+---
+title: "Make a workspace collaborative"
+sidebarTitle: "Real-time updates"
+description: "Subscribe to authorized records and presence, keep drafts during reconnects and test two installed clients together."
+---
+
+A teammate saves a note. The same note appears in every open view that can read it. Your extension declares a shape for the note and renders the collection. The installed host owns the connection, checks access with Den, and catches up after a disconnect.
+
+<Warning>
+  Shared workspaces are in alpha. Install trusted code in a test organization with the existing extension capability enabled. Use synthetic data. See [extension security](/extensions/security).
+</Warning>
+
+## Subscribe with a hook
+
+Start with a [workspace extension](/extensions/workspaces). Request `workspace.read` and `workspace.write` in `openwork.json`. Add `workspace.share` for invitations and `workspace.presence` to show participants. Use the workspace ID returned by `await space.create(name)` or a workspace from `useWorkspace().spaces`.
+
+```tsx
+import { useCollection, usePresence, useWorkspace, type Fields } from "openwork:workspace"
+
+type Note = { text: string }
+const isNote = (data: Fields): data is Note => typeof data.text === "string"
+
+export function Notes({ id }: { id: string }) {
+  const space = useWorkspace(id)
+  const notes = useCollection(space, "notes", isNote)
+  const people = usePresence(space, { includeIdle: true })
+  if (space.status !== "ready") return <p>{space.status}</p>
+
+  return <section>
+    <h2>{space.current?.name}</h2>
+    {people.map(person => <span key={person.memberId}>
+      {person.name}{person.idle ? " (away)" : ""}{" "}
+    </span>)}
+    {notes.rows.map(row => <p key={row.id}>{row.data.text}</p>)}
+    {notes.rejected > 0 && <p>Some notes need a newer version.</p>}
+  </section>
+}
+```
+
+These hooks are the subscription. Calling them in several components in the same installed view shares the connection. They render the current authorized state, so several quick edits can appear together. Avoid triggering a payment, notification or other one-time action from a render.
+
+- Save a note with `await notes.create({ text })`. Pass the original row to `await notes.update(row, { text })` or `await notes.remove(row)`. An edit to a different row can succeed independently.
+- Check `space.can(notes.path, "create")` and `space.can(row.path, "update")` before offering actions. When `space.canShare` is true, `await space.share(email, "editor")` gives an assigned teammate edit access. For a narrower grant, use `await space.share(email, { resources: [{ path: notes.path, access: "viewer" }] })`.
+- For nested data, pass the parent path as the fourth argument to `useCollection`.
+- With `workspace.agent`, `useAgent(space)` supplies the pending question, saved turns and stop action. Use `agent.prepare(message, { records: [row] })` for selected saved inputs. Only readers with access to all sources can see derived answers and records.
+
+## Show who is here
+
+`usePresence(space)` returns active members. Opt in to away indicators with `includeIdle`. Tabs belonging to one member count once. A visible tab can become idle after two minutes without interaction. Backgrounding the tab also marks it away. Recovery and unexpected closes take time, so hide precise presence while reconnecting.
+
+For an editor, call `space.setActivity?.(row)` on focus, `space.setActivity?.(row, true)` when typing and `space.setActivity?.(null)` on blur, cancel or save. Compare `person.editing` to `row.id`. An optional `person.typing` bit carries no text. The host combines bursts and clears typing after a pause. Editing is a hint. Saving still checks the row revision.
+
+Den filters the roster and editing hints to the viewer's current grants. Guests receive a separate authorized projection without member presence. A member link locates a record and grants no permission.
+
+## Protect drafts
+
+Keep typed text and the row being edited in local component state. Keep the component mounted through a temporary outage. Hide shared records and disable saves whenever `space.status` is outside `ready`. Clear protected drafts on revocation or when the underlying record is no longer accessible.
+
+If the row changed, offer to keep the draft as a new note or use the latest version. If a save times out, call `await space.refresh()` and compare the result before trying again. A disconnected request might have committed. The host does not replay writes.
+
+## Test and diagnose
+
+Build with `openwork extensions build`, install the reviewed release and assign two test accounts. Standalone preview lacks these shared services. Open the same workspace in two browsers. Save a note, disconnect the reader, save another note and reconnect. Check the row appears once. Restrict the reader and verify the record and its derived answer disappear.
+
+The optional `space.connection` contains safe diagnostics. Inspect `state`, `transport`, `checks`, `checkMs`, `recoveryMs`, `snapshots`, `patches`, `reconnects`, `duplicates` and `fallbacks`. Keep record contents, authentication headers, guest links and connection proofs out of logs.
+
+| Observation | What to check |
+| --- | --- |
+| `current` with `socket` | A quiet connection can remain current without new reads. The next change triggers a fresh authorization check. |
+| `current` with `poll` | The server supports the compatible read path. Editing indicators may be absent. |
+| `offline`, `recovering` or `reconnecting` | Leave the draft open. Bring the view to the foreground to recheck it. |
+| `unavailable` or repeated fallbacks | Check Den availability, the room binding, WebSocket upgrades and the installed release. |
+| `access-ended` | Check the assigned release and the current member or guest grant. |
+| `update-required` | A newer release is waiting. Saved records are hidden. Show any draft so the person can copy it, then they choose **Update**. |
+
+For local setup and deterministic browser and Desktop proofs, see the [room runtime guide](https://github.com/different-ai/openwork/blob/dev/ee/apps/den-api/realtime/README.md). [Meetings](https://github.com/different-ai/openwork/tree/dev/examples/modules/meetings) shows editing, draft recovery and selected questions together.

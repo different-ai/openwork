@@ -4,7 +4,7 @@ export * from "@openwork/types/workspace-realtime"
 import { guestProgram } from "@openwork/types/extensions"
 import { agentRules, externalRules, resourceKey, resourceRule, resourceRules, resourcePath } from "@openwork/types/resource-access"
 export * from "@openwork/types/resource-access"
-export type { WorkspaceHooks, Workspace, Fields, Row, Teammate, SharedAgent, Collection, GuestLink, GuestPageProps, GuestRecord, Path, Action } from "./workspace-api.js"
+export type { WorkspaceHooks, Workspace, WorkspaceConnection, Presence, Fields, Row, Teammate, SharedAgent, Collection, GuestLink, GuestPageProps, GuestRecord, Path, Action } from "./workspace-api.js"
 
 const id = z.uuidv4().toLowerCase()
 const memberId = z.string().regex(/^om_[0-7][0-9a-hjkmnp-tv-z]{25}$/)

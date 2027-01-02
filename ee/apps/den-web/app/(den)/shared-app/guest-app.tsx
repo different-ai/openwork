@@ -1,5 +1,6 @@
 "use client";
 
+import { useGuestView } from "../_lib/use-guest-view";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { guestOpen, guestRead, type GuestPage } from "@openwork/types/extension-workspace";
@@ -28,10 +29,13 @@ function InvitedPage({ endpoint, name, code, account }: App) {
   const cache = useQueryClient();
   const queryKey = ["invited-records", account, endpoint];
   const [failed, setFailed] = useState(false);
+  const query = useGuestView<View>(queryKey, endpoint + "/read", payload => {
+    const { page, cursor, live } = guestRead.parse(payload);
+    return { cursor, live, view: page ? { page, cursor } : undefined };
+  }, !failed);
   const [displayed, setDisplayed] = useState<GuestPage | null>(null);
   const [frame] = useState(() => guestFrame(code, async (change, signal) => {
-    const live = cache.getQueryState<View | null>(queryKey);
-    if (!live?.data || live.status !== "success" || live.fetchStatus === "paused" || Date.now() - live.dataUpdatedAt > 8500) return "Reconnect and check your changes.";
+    if (!query.canWrite()) return "Reconnect and check your changes.";
     let saved = false;
     try {
       const { response } = await requestJson(endpoint + "/change", {
@@ -49,24 +53,8 @@ function InvitedPage({ endpoint, name, code, account }: App) {
       }
     }
   }, setDisplayed, () => setFailed(true)));
-  const query = useQuery<View | null>({
-    queryKey, enabled: !failed,
-    retry: false, gcTime: 0, staleTime: 8500, refetchOnWindowFocus: "always", refetchIntervalInBackground: true,
-    refetchInterval: state => state.state.data === null ? false : state.state.error ? 3000 : 250,
-    queryFn: async ({ signal }) => {
-      const previous = cache.getQueryData<View | null>(queryKey);
-      const url = endpoint + "/read" + (previous ? "?after=" + previous.cursor : "");
-      const { response, payload } = await requestJson(url, { method: "POST", cache: "no-store", signal }, 9000);
-      if ([401, 403, 404].includes(response.status)) return null;
-      if (!response.ok) throw new Error("Access check unavailable.");
-      const { page, cursor } = guestRead.parse(payload);
-      if (page) return { page, cursor };
-      if (previous?.cursor === cursor) return previous;
-      throw new Error("Unrecognized app state.");
-    },
-  });
   if (query.data === null) return <Ended />;
-  const ready = query.isSuccess && !query.isStale && !query.isPaused;
+  const { ready } = query;
   const view = query.data;
   const visible = ready && view && displayed && (displayed === view.page || sameAccess(displayed, view.page));
   return <main className="flex h-dvh flex-col bg-[var(--dls-bg)] text-[var(--dls-text)]">
