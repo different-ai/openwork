@@ -1,7 +1,7 @@
 {
   "version": "5",
   "dialect": "mysql",
-  "id": "37256550-5e77-460d-bac6-5e1d8bce201b",
+  "id": "b3f631b2-f7da-4620-a105-fcc33f8c48be",
   "prevId": "da2a9c1b-4aa2-4153-b24d-df49916992c5",
   "tables": {
     "admin_metric_refresh_lease": {
@@ -300,67 +300,6 @@
       "uniqueConstraints": {},
       "checkConstraint": {}
     },
-    "member_chat_model": {
-      "name": "member_chat_model",
-      "columns": {
-        "member_id": {
-          "name": "member_id",
-          "type": "varchar(64)",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "organization_id": {
-          "name": "organization_id",
-          "type": "varchar(64)",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "provider_id": {
-          "name": "provider_id",
-          "type": "varchar(128)",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "model_id": {
-          "name": "model_id",
-          "type": "varchar(255)",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp(3)",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)"
-        }
-      },
-      "indexes": {
-        "member_chat_model_org": {
-          "name": "member_chat_model_org",
-          "columns": [
-            "organization_id"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "member_chat_model_member_id": {
-          "name": "member_chat_model_member_id",
-          "columns": [
-            "member_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "checkConstraint": {}
-    },
     "org_default_model": {
       "name": "org_default_model",
       "columns": {
@@ -405,14 +344,6 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
-        },
-        "locked": {
-          "name": "locked",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": false
         },
         "updated_by_org_member_id": {
           "name": "updated_by_org_member_id",
@@ -11255,27 +11186,6 @@
           "notNull": true,
           "autoincrement": false
         },
-        "secret_revision": {
-          "name": "secret_revision",
-          "type": "varchar(36)",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "health_problem": {
-          "name": "health_problem",
-          "type": "enum('key_rejected','out_of_credit','sign_in_required')",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "health_observed_at": {
-          "name": "health_observed_at",
-          "type": "timestamp(3)",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "aws_role_key": {
           "name": "aws_role_key",
           "type": "varchar(64)",
@@ -13845,6 +13755,77 @@
             "extension_id",
             "workspace_id",
             "member_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {}
+    },
+    "extension_workspace_notice": {
+      "name": "extension_workspace_notice",
+      "columns": {
+        "organization_id": {
+          "name": "organization_id",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "extension_id": {
+          "name": "extension_id",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "varchar(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "version": {
+          "name": "version",
+          "type": "varchar(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "refresh_index": {
+          "name": "refresh_index",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "queued_at": {
+          "name": "queued_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(now())"
+        }
+      },
+      "indexes": {
+        "extension_workspace_queued": {
+          "name": "extension_workspace_queued",
+          "columns": [
+            "queued_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "extension_workspace_notice_pk": {
+          "name": "extension_workspace_notice_pk",
+          "columns": [
+            "organization_id",
+            "extension_id",
+            "workspace_id"
           ]
         }
       },
@@ -18303,6 +18284,15 @@
         }
       },
       "indexes": {
+        "personal_agent_slack_channel_agent_channel": {
+          "name": "personal_agent_slack_channel_agent_channel",
+          "columns": [
+            "slack_team_id",
+            "slack_channel_id",
+            "agent_id"
+          ],
+          "isUnique": true
+        },
         "personal_agent_slack_channel_channel": {
           "name": "personal_agent_slack_channel_channel",
           "columns": [
@@ -18329,16 +18319,7 @@
           ]
         }
       },
-      "uniqueConstraints": {
-        "personal_agent_slack_channel_agent_channel": {
-          "name": "personal_agent_slack_channel_agent_channel",
-          "columns": [
-            "slack_team_id",
-            "slack_channel_id",
-            "agent_id"
-          ]
-        }
-      },
+      "uniqueConstraints": {},
       "checkConstraint": {}
     },
     "personal_agent": {

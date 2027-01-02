@@ -73,6 +73,14 @@ async function type(selector, text) {
   await send("Input.insertText", { text });
 }
 const text = () => evaluate("document.querySelector('main').innerText");
+async function checkPhoneEntry() {
+  const links = `Array.from(document.querySelectorAll('a')).filter(a => a.textContent.trim() === 'Try OpenWork free')`;
+  assert.deepEqual(await evaluate(`${links}.map(a => [a.href, a.target])`), [["https://web.openworklabs.com/", ""]]);
+  await evaluate(`document.querySelector('[aria-label="Open navigation menu"]').click()`);
+  await waitFor(`${links}.length === 2`, "phone menu and page both offer Web");
+  assert.equal(await evaluate(`${links}.every(a => a.href === "https://web.openworklabs.com/" && !a.target)`), true);
+  await evaluate(`document.querySelector('[aria-label="Close navigation menu"]').click()`);
+}
 async function lastEmail() {
   const listed = await (await fetch(`${den}/v1/dev/emails?template=downloadLink`)).json();
   const html = await (await fetch(`${den}/v1/dev/emails/last?template=downloadLink`)).text();
@@ -92,7 +100,16 @@ try {
   assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true, "no sideways scroll on a phone");
   await shot("cowork-phone-form");
 
+  await navigate("/pricing");
+  await checkPhoneEntry();
+  assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('main a[href*="/dashboard/billing"]'), a => a.href)`), [
+    "https://app.openworklabs.com/dashboard/billing",
+    "https://app.openworklabs.com/dashboard/billing?plan=enterprise",
+  ]);
   await navigate("/");
+  await checkPhoneEntry();
+  assert.equal((await text()).includes("Open in browser instead"), false);
+  await evaluate(`document.querySelector('main input[type="email"]').closest('details').querySelector('summary').click()`);
   await waitFor(`Boolean(document.querySelector('main input[type="email"]'))`, "the email field on the homepage");
   assert.equal(await evaluate(`document.querySelector('main input[type="email"]').labels.length`), 1, "the field has a label");
   await shot("home-phone-form");
@@ -113,7 +130,10 @@ try {
   console.log(`PASS phone: the link was emailed to ${address} with the campaign it arrived with`);
 
   await device("desktop");
+  await navigate("/pricing");
+  assert.equal(await evaluate(`document.querySelector('main a[href*="mode=sign-up"]').href`), "https://app.openworklabs.com/?mode=sign-up");
   await navigate("/");
+  assert.equal(await evaluate(`document.querySelectorAll('a[href^="https://web.openworklabs.com"]').length`), 0);
   assert.equal(await evaluate(`document.querySelectorAll('main input[type="email"]').length`), 0, "no email field on a computer");
   await navigate("/alternatives/claude-cowork");
   assert.equal(await evaluate(`document.querySelectorAll('main input[type="email"]').length`), 0, "no email field on a computer");

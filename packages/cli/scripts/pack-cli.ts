@@ -75,6 +75,11 @@ function addModuleRuntime(cliRoot: string, files: PackedEntry[]) {
   const manifest = JSON.parse(readFileSync(join(cliRoot, "package.json"), "utf8"));
   manifest.imports["#module-schema"] = "./src/module-schema.ts";
   manifest.imports["#extension-schema"] = "./src/extension-schema.ts";
+  manifest.imports["#workspace-schema"] = "./src/extension-workspace.ts";
+  const workspace = readFileSync(join(types, "src", "extension-workspace.ts"), "utf8")
+    .replaceAll("@openwork/types/extensions", "#extension-schema")
+    .replaceAll("@openwork/types/workspace-realtime", "./workspace-realtime.ts")
+    .replaceAll("@openwork/types/resource-access", "./resource-access.ts");
   const extensions = readFileSync(join(types, "src", "extensions.ts"), "utf8")
     .replaceAll("@openwork/types/model-behavior", "./model-behavior-schema.ts")
     .replace("@openwork/types/den/permissions", "./extension-permissions.ts");
@@ -87,6 +92,9 @@ function addModuleRuntime(cliRoot: string, files: PackedEntry[]) {
   }
   files.push(
     { rel: "src/extension-schema.ts", content: Buffer.from(extensions), mode: 0o644 },
+    { rel: "src/extension-workspace.ts", content: Buffer.from(workspace), mode: 0o644 },
+    { rel: "src/resource-access.ts", full: join(types, "src", "resource-access.ts"), mode: 0o644 },
+    { rel: "src/workspace-realtime.ts", full: join(types, "src", "workspace-realtime.ts"), mode: 0o644 },
     { rel: "src/channel-api.ts", full: join(types, "src", "channel-api.ts"), mode: 0o644 },
     { rel: "src/media-api.ts", full: join(types, "src", "media-api.ts"), mode: 0o644 },
     { rel: "src/workspace-api.ts", full: join(types, "src", "workspace-api.ts"), mode: 0o644 },

@@ -4,6 +4,10 @@
 
 ## Getting started on a phone
 
+On the [homepage](https://openworklabs.com/) or the Free plan on [Pricing](https://openworklabs.com/pricing), tap **Try OpenWork free** to open [OpenWork Web](https://web.openworklabs.com/) in the same tab. To email yourself a download link instead, expand **Get the desktop app** on the homepage.
+
+![The phone homepage, Free pricing card and Web welcome screen](phone-entry.png)
+
 From the [welcome screen](./phone-welcome.png), choose **Write a draft first** to type a question or pick an example. Sign in, review the draft and tap **Send**. Return starts a new line. Opening an old link still requires the account that owns the conversation. A request brought over from Slack has a separate review step; sending it in chat and sharing a reply to Slack are separate choices.
 
 Open [Get set up](./phone-setup.png) to connect an app, invite teammates or get the desktop app. You can leave and resume setup. Copying a download link leaves the desktop step open until OpenWork sees the sign-in. A paid invitation shows the monthly increase before you confirm it.

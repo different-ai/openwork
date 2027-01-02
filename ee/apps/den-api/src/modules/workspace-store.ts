@@ -11,6 +11,7 @@ import {
 } from "@openwork/types/extension-workspace"
 import { maxGuests, saveInvitation } from "./workspace-invites.js"
 import { env } from "../env.js"
+import { enqueueWake } from "./workspace-wakes.js"
 import { changeRecord, forgetUnusedSources, projection } from "./workspace-records.js"
 import { activeTeams, setTeam, teamGrants, teamSpaces } from "./workspace-teams.js"
 import { organizationFeatureEnabled } from "../features.js"
@@ -52,6 +53,7 @@ export async function create(tx: Tx, access: Access, input: Extract<WorkspaceOpe
   if (prior) conflict()
   await tx.insert(spaces).values({ ...scope, name: input.name, revision: 1, state: { rows: [], turns: [], pending: null } })
   await tx.insert(members).values({ ...scope, memberId, role: "admin" })
+  await enqueueWake(tx, scope, true)
   return { kind: "saved", id: input.workspaceId, revision: 1 } as const
 }
 
@@ -85,7 +87,7 @@ export async function directory(tx: Tx, room: Resource): Promise<WorkspaceResult
   return { kind: "people", people: rows.map(row => ({ ...row, assigned: extensionAssigned(room.audience, row.memberId) })) }
 }
 
-export async function sync(tx: Tx, room: Resource, input: Extract<WorkspaceOperation, { op: "sync" }>): Promise<WorkspaceResult> {
+export async function sync(tx: Tx, room: Resource, input: Extract<WorkspaceOperation, { op: "sync" }>, trackExpiry = false): Promise<WorkspaceResult> {
   const { revision, name, workspaceId: id } = room.space
   const rosterAccess = permits(room.rules, ["people"], "read")
   const present = rosterAccess && room.allowed("workspace.presence")
@@ -96,7 +98,12 @@ export async function sync(tx: Tx, room: Resource, input: Extract<WorkspaceOpera
       .onDuplicateKeyUpdate({ set: { seenAt } })
   }
   const current = rosterAccess ? await people(tx, room) : []
-  const online = present ? current.flatMap(item => item.seenAt && item.seenAt.getTime() > now - presenceMs ? [item.memberId] : []) : []
+  const recent = present ? current.flatMap(item => {
+    const until = Math.min(now, item.seenAt?.getTime() ?? 0) + presenceMs
+    return until > now ? [{ memberId: item.memberId, until }] : []
+  }) : []
+  const online = recent.map(person => person.memberId)
+  const legacyUntil = trackExpiry && recent.length ? Math.min(...recent.map(person => person.until)) : undefined
   const state = workspaceState.parse(room.space.state)
   const links = room.admin && room.allowed("workspace.guests")
     ? await tx.select().from(guests).where(and(scoped(guests, room.scope), gt(guests.expiresAt, new Date(now)),
@@ -109,7 +116,7 @@ export async function sync(tx: Tx, room: Resource, input: Extract<WorkspaceOpera
     revision, room.rules, roster, online, room.externalSharing, links.map(link => link.id), pending?.id,
   ])).digest("hex")
   if (input.cursor === cursor) return { kind: "sync", revision, online, cursor }
-  return { kind: "sync", revision, online, cursor, snapshot: {
+  return { kind: "sync", revision, online, cursor, legacyUntil, snapshot: {
     id, name, revision, role: room.role, rows: projected.rows, resources: room.rules,
     ...(room.admin && { teams: await activeTeams(tx, room.scope), agentAccess: state.agentRules }),
     turns: room.chat ? projected.turns : [],
@@ -141,11 +148,12 @@ async function share(tx: Tx, room: Resource, input: Extract<WorkspaceOperation, 
     .onDuplicateKeyUpdate({ set: { ...values, seenAt: null } })
 }
 
-export async function save(tx: Tx, room: Pick<Resource, "space" | "scope">, state: WorkspaceState): Promise<WorkspaceResult> {
+export async function save(tx: Tx, room: Pick<Resource, "space" | "scope">, state: WorkspaceState, refreshIndex = false): Promise<WorkspaceResult> {
   forgetUnusedSources(state)
   const revision = room.space.revision + 1
   if (revision > 0xffff_ffff || Buffer.byteLength(JSON.stringify(state)) > 512 * 1024 || !workspaceState.safeParse(state).success) capacity()
   await tx.update(spaces).set({ state, revision }).where(scoped(spaces, room.scope))
+  await enqueueWake(tx, room.scope, refreshIndex)
   return { kind: "saved", id: room.scope.workspaceId, revision }
 }
 
@@ -190,9 +198,10 @@ export async function change(tx: Tx, room: Resource, input: WorkspaceOperation):
       await tx.delete(guests).where(scoped(guests, room.scope))
       await tx.delete(members).where(scoped(members, room.scope))
       await tx.delete(spaces).where(scoped(spaces, room.scope))
+      await enqueueWake(tx, room.scope, true)
       return { kind: "saved", id: room.space.workspaceId, revision: room.space.revision }
     default: denied()
   }
   state.pending = null
-  return save(tx, room, state)
+  return save(tx, room, state, ["share", "grant", "team", "revoke"].includes(input.op))
 }

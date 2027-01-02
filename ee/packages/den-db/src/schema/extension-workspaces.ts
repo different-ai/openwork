@@ -1,4 +1,4 @@
-import { index, int, json, mysqlTable, primaryKey, timestamp, varchar } from "drizzle-orm/mysql-core"
+import { boolean, index, int, json, mysqlTable, primaryKey, timestamp, varchar } from "drizzle-orm/mysql-core"
 import { denTypeIdColumn } from "../columns"
 
 function scope() {
@@ -47,3 +47,13 @@ export const ExtensionWorkspaceGuestTable = mysqlTable("extension_workspace_gues
   releaseRevision: int("release_revision", { unsigned: true }).notNull(),
   expiresAt: timestamp("expires_at").notNull(),
 }, table => [index("extension_workspace_guests").on(table.organizationId, table.extensionId, table.workspaceId)])
+
+export const ExtensionWorkspaceNoticeTable = mysqlTable("extension_workspace_notice", {
+  ...scope(),
+  version: varchar("version", { length: 36 }).notNull(),
+  refreshIndex: boolean("refresh_index").notNull().default(false),
+  queuedAt: timestamp("queued_at").notNull().defaultNow(),
+}, table => [
+  primaryKey({ name: "extension_workspace_notice_pk", columns: [table.organizationId, table.extensionId, table.workspaceId] }),
+  index("extension_workspace_queued").on(table.queuedAt),
+])

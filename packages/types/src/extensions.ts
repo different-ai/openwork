@@ -81,11 +81,22 @@ const servicePermissions = z.array(servicePermission).min(1).max(128).refine(dis
 
 const permissionPurpose = z.string().min(1).max(180).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u).refine(s => s === s.trim())
 
+const guideText = z.string().min(1).max(3072).regex(/^[^\p{Cf}\ud800-\udfff]*$/u)
+  .refine(text => !/[\p{Cc}]/u.test(text.replaceAll("\n", "")) && text === text.trim())
+const guideTitle = z.strictObject({ id: slug, title: label })
+const guideSection = guideTitle.extend({
+  body: guideText, examples: z.array(guideText.max(360)).min(1).max(3).optional(),
+}).refine(value => new TextEncoder().encode(JSON.stringify(value)).length <= 4096)
+const guide = z.strictObject({
+  sections: z.array(guideSection).min(1).max(12).refine(values => distinct(values.map(item => item.id))),
+}).refine(value => new TextEncoder().encode(JSON.stringify(value)).length <= 16_384)
+
 export const extensionManifest = z.strictObject({
   format: z.literal(1),
   id: slug,
   name: label,
   version,
+  guide: guide.optional(),
   permissions: z.array(bindingPermission).max(6).refine(distinct),
   requiredPermissions: z.array(permissionKeySchema).max(64).refine(distinct),
   variants: z.array(extensionVariant).length(1).optional(),
@@ -143,6 +154,28 @@ export const extensionPin = z.strictObject({
   client: z.boolean(),
   actions: z.array(action).max(128).refine(distinct),
 })
+
+const guideSource = extensionPin.pick({ id: true, name: true, version: true, revision: true, digest: true })
+const guideDetails = { source: guideSource, memberActions: extensionPin.shape.actions }
+export const extensionGuideQuery = z.strictObject({
+  extensionId: slug.optional(), section: slug.optional(), digest: digest.optional(),
+}).refine(input => !!input.extensionId || !(input.section || input.digest))
+export const extensionGuideResponse = z.strictObject({
+  ...member, result: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("list"), guides: z.array(guideSource).max(MAX_EXTENSIONS) }),
+    z.strictObject({ kind: z.literal("outline"), ...guideDetails, sections: z.array(guideTitle).min(1).max(12) }),
+    z.strictObject({ kind: z.literal("section"), ...guideDetails, section: guideSection }),
+  ]),
+})
+export type ExtensionGuideQuery = z.infer<typeof extensionGuideQuery>
+
+export function matchingGuide(query: ExtensionGuideQuery, response: z.infer<typeof extensionGuideResponse>, organizationId: string) {
+  if (response.organizationId !== organizationId) return false
+  const { result } = response
+  if (result.kind === "list") return !query.extensionId
+  if (result.source.id !== query.extensionId || (query.digest && result.source.digest !== query.digest)) return false
+  return result.kind === "section" ? query.section === result.section.id : !query.section
+}
 
 export const extensionCatalog = z.strictObject({
   ...member,

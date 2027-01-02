@@ -1,5 +1,5 @@
 import { z } from "zod"
-import type { Action, Path, Role, Rule } from "./workspace-api"
+import type { Action, Path, Role, Rule } from "./workspace-api.js"
 
 export const resourceKey = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/)
 export const resourcePath = z.array(resourceKey).max(16)
@@ -18,6 +18,10 @@ export const agentRules = resourceRules.refine(rules => rules.every(rule =>
   rule.path[0] === "data" || samePath(rule.path, ["people"])))
 export const externalRules = dataRules.refine(rules => rules.some(rule => rule.access !== "none"))
 export type Rules = z.infer<typeof resourceRules>
+
+export function inSharedCollection(record: { collection: string; parent?: Path }, collection: string) {
+  return !record.parent && record.collection === collection
+}
 
 export function pathOf(record: { collection: string; id: string; parent?: Path }) {
   return ["data", ...(record.parent ?? []), record.collection, record.id]

@@ -1888,8 +1888,15 @@
     {
       "idx": 270,
       "version": "5",
-      "when": 1798833186000,
-      "tag": "0270_chat_model_defaults_and_health",
+      "when": 1798848784260,
+      "tag": "0270_extension_workspace_notice",
+      "breakpoints": true
+    },
+    {
+      "idx": 271,
+      "version": "5",
+      "when": 1798852034000,
+      "tag": "0271_chat_model_defaults_and_health",
       "breakpoints": true
     }
   ]

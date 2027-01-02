@@ -1,0 +1,19 @@
+{
+  "shared": {
+    "collection": "notes",
+    "data": {
+      "text": "Bring two printed copies."
+    }
+  },
+  "private": {
+    "collection": "tasks",
+    "data": {
+      "text": "Ask for the seating plan.",
+      "done": false,
+      "assignedTo": null
+    }
+  },
+  "edit": {
+    "text": "Bring three printed copies."
+  }
+}

@@ -6,7 +6,8 @@
   "type": "module",
   "imports": {
     "#module-schema": "@openwork/types/modules",
-    "#extension-schema": "@openwork/types/extensions"
+    "#extension-schema": "@openwork/types/extensions",
+    "#workspace-schema": "@openwork/types/extension-workspace"
   },
   "bin": {
     "openwork": "bin/openwork.mjs"

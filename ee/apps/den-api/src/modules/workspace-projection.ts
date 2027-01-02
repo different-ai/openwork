@@ -1,9 +1,9 @@
-import { guestPage, pathOf, permits, workspaceCollectionPath, type Rules, type WorkspaceState } from "@openwork/types/extension-workspace"
+import { guestPage, inSharedCollection, pathOf, permits, workspaceCollectionPath, type Rules, type WorkspaceState } from "@openwork/types/extension-workspace"
 import { projection } from "./workspace-records.js"
 
 export function collectionPage(name: string, collection: string, state: WorkspaceState) {
   const rows = projection(state, [{ path: ["data", collection], access: "viewer" }]).rows
-    .filter(row => !row.parent && row.collection === collection)
+    .filter(row => inSharedCollection(row, collection))
     .map(row => ({
       id: row.id, revision: row.revision, path: pathOf(row), collection, data: row.data,
       canUpdate: false, canDelete: false,

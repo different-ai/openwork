@@ -120,10 +120,13 @@ export async function send(locked: Locked, input: Send, signal: AbortSignal, cha
   const auth = await locked(false, async (_, room) => { authorize(room, input); return room })
   if (!(await available(auth)).some(model => model.id === input.model)) throw new InstallationError(403, "model_unavailable")
   signal.throwIfAborted()
-  const request = await locked(true, (tx, room) => prepare(tx, room, input))
+  const request = await locked(true, (tx, room) => {
+    signal.throwIfAborted()
+    return prepare(tx, room, input)
+  })
   changed()
   const stop = new AbortController()
-  const lifetime = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(30_000)])
+  const lifetime = AbortSignal.any([stop.signal, AbortSignal.timeout(30_000)])
   function current(room: Resource) {
     const state = workspaceState.parse(room.space.state)
     if (!state.pending || state.pending.id !== request.turn.id || Date.parse(state.pending.expiresAt) <= Date.now()) conflict()

@@ -15,7 +15,7 @@ import { roleIncludesPrivileged } from "../organization-member-guards.js"
 import { checkMemberPermission } from "../permissions/check.js"
 import { resolvePermissionsForMember } from "../permissions/resolve.js"
 import { checkFreshPrivilegedSession } from "../privileged-session.js"
-import { activeSession, atPin, InstallationError, type Principal, type Reference } from "./extension-registry.js"
+import { activeSession, InstallationError, type Principal, type Reference } from "./extension-registry.js"
 import { normalizeActor } from "./registry.js"
 
 export type Tx = Parameters<typeof lockFeatureForMutation>[0]
@@ -57,38 +57,62 @@ export async function workspaceAccess(tx: Tx, principal: Principal, ref: Referen
     ? await lockFeatureForMutation(tx, organizationId, userId, "openworkModules", env.features)
     : await organizationFeatureEnabled(organizationId, "openworkModules", { userId, database: tx, lock: "share" })
   if (!enabled) denied()
-  const [member] = await tx.select({ role: MemberTable.role }).from(MemberTable).where(and(
+  const [pin] = await tx.select({
+    memberRole: MemberTable.role, manifest: installs.manifest, audience: installs.audience,
+    revision: installs.revision, digest: installs.digest,
+  }).from(MemberTable).innerJoin(installs, and(
+    eq(installs.organizationId, MemberTable.organizationId), eq(installs.extensionId, ref.id), isNotNull(installs.client),
+  )).where(and(
     eq(MemberTable.organizationId, organizationId), eq(MemberTable.id, memberId), eq(MemberTable.userId, userId),
     isNotNull(MemberTable.joinedAt), isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false),
   )).limit(1).for("share")
-  if (!member) denied()
-  const [pin] = await tx.select({ manifest: installs.manifest, audience: installs.audience })
-    .from(installs).where(and(atPin(actor, ref), isNotNull(installs.client))).limit(1).for("share")
   if (!pin || !extensionAssigned(pin.audience, memberId)) denied()
   const manifest = extensionManifest.parse(pin.manifest)
   const allowed = (key: WorkspacePermission) => manifest.workspacePermissions?.includes(key) === true
   if (manifest.id !== ref.id || !allowed("workspace.read")) denied()
   requireBindings(manifest, organizationId)
-  const privileged = roleIncludesPrivileged(member.role) && allowed("workspace.guests")
+  const privileged = roleIncludesPrivileged(pin.memberRole) && allowed("workspace.guests")
   const grants = manifest.requiredPermissions.length || privileged
     ? await resolvePermissionsForMember({ ...actor, database: tx }) : undefined
   if (manifest.requiredPermissions.some(key =>
     !grants || !checkMemberPermission(session, grants, key, { maxAgeMs: session.maxAgeMs }).ok)) denied()
+  if (pin.revision !== ref.revision || pin.digest !== ref.digest) {
+    const readsOlderRelease = !write && pin.digest && pin.revision > ref.revision
+    if (readsOlderRelease) throw new InstallationError(403, "workspace_update_required")
+    denied()
+  }
   const externalSharing = !process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID && privileged && permitsStandardProcessing(session.session.metadata) && grants?.has("agent_permissions.manage") === true
     && await organizationFeatureEnabled(organizationId, "openworkModules", { database: tx, lock: "share" })
   const canViewTeams = async () => checkMemberPermission(session, grants ?? await resolvePermissionsForMember({ ...actor, database: tx }),
     "teams.view", { maxAgeMs: session.maxAgeMs }).ok
   return { ...actor, extensionId: ref.id, audience: pin.audience, allowed, externalSharing, canViewTeams, required: manifest.requiredPermissions,
+    sessionUntil: session.session.expiresAt.getTime(),
     fresh: checkFreshPrivilegedSession(session, session.maxAgeMs).ok, releaseRevision: ref.revision, digest: ref.digest }
+}
+
+type GrantRow = Pick<typeof members.$inferSelect, "role" | "seenAt" | "rules">
+const grantFields = { role: members.role, seenAt: members.seenAt, rules: members.rules }
+
+async function loadResource(tx: Tx, scope: Scope, memberId: Access["memberId"], write: boolean, heartbeat: boolean) {
+  const sharedLocksOnly = !write && !heartbeat
+  if (sharedLocksOnly) {
+    const [row] = await tx.select({ space: spaces, grant: grantFields }).from(spaces)
+      .leftJoin(members, and(scoped(members, scope), eq(members.memberId, memberId)))
+      .where(scoped(spaces, scope)).limit(1).for("share")
+    if (!row) denied()
+    return { space: row.space, grant: await effectiveGrant(tx, scope, memberId, row.grant, false) }
+  }
+  const query = tx.select().from(spaces).where(scoped(spaces, scope)).limit(1)
+  const [space] = await (write ? query.for("update") : query.for("share"))
+  if (!space) denied()
+  return { space, grant: await memberGrant(tx, scope, memberId, heartbeat, false) }
 }
 
 export async function resource(tx: Tx, access: Access, workspaceId: string, write: boolean, heartbeat: boolean) {
   const { organizationId, extensionId, memberId } = access
   const scope = { organizationId, extensionId, workspaceId }
-  const query = tx.select().from(spaces).where(scoped(spaces, scope)).limit(1)
-  const [space] = await (write ? query.for("update") : query.for("share"))
-  if (!space) denied()
-  const { role, rules, seenAt } = await memberGrant(tx, scope, memberId, heartbeat && access.allowed("workspace.presence"), false)
+  const { space, grant } = await loadResource(tx, scope, memberId, write, heartbeat && access.allowed("workspace.presence"))
+  const { role, rules, seenAt } = grant
   if (!rules.length) denied()
   const admin = role === "admin"
   const edit = permits(rules, ["data"], "update") && access.allowed("workspace.write")
@@ -103,9 +127,13 @@ export function conversationAccess(access: Access, rules: ReturnType<typeof role
 }
 
 export async function memberGrant(tx: Tx, scope: Scope, memberId: Access["memberId"], heartbeat: boolean, showTeams: boolean) {
-  const member = tx.select({ role: members.role, seenAt: members.seenAt, rules: members.rules }).from(members)
+  const member = tx.select(grantFields).from(members)
     .where(and(scoped(members, scope), eq(members.memberId, memberId))).limit(1)
   const [grant] = await (heartbeat ? member.for("update") : member.for("share"))
+  return effectiveGrant(tx, scope, memberId, grant, showTeams)
+}
+
+async function effectiveGrant(tx: Tx, scope: Scope, memberId: Access["memberId"], grant: GrantRow | null | undefined, showTeams: boolean) {
   const blocked = grant?.role === "blocked"
   const inherited = !grant || grant.role === "team"
   const groups = inherited || showTeams ? await teamGrants(tx, scope, memberId) : { names: [], rules: [] }

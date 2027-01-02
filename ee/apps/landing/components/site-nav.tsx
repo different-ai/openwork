@@ -6,6 +6,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { OpenWorkMark } from "./openwork-mark";
 import { DownloadLink } from "./download-link";
 import { PRODUCT_MENU } from "./lp-products";
+import { phoneOnboarding } from "../lib/phone-onboarding";
 
 export type ActivePage =
   | "home"
@@ -61,6 +62,8 @@ export function SiteNav(props: Props) {
   const mobilePrimaryLabel = props.mobilePrimaryLabel || "Get Started for free";
   const callExternal = /^https?:\/\//.test(callHref);
   const mobilePrimaryExternal = /^https?:\/\//.test(mobilePrimaryHref);
+  const opensPhoneChat = mobilePrimaryHref === phoneOnboarding.href;
+  const prioritizeMobileDemo = prioritizeDemo && !opensPhoneChat;
   const navItems: NavItem[] = [
     { href: "/enterprise", label: "Enterprise", key: "enterprise" },
     { href: "/pricing", label: "Pricing", key: "pricing" },
@@ -190,16 +193,16 @@ export function SiteNav(props: Props) {
             <div className="mt-4 flex flex-col gap-3">
               <Link
                 href={mobilePrimaryHref}
-                className={prioritizeDemo ? "secondary-button text-sm" : "doc-button text-sm"}
+                className={prioritizeMobileDemo ? "secondary-button text-sm" : "doc-button text-sm"}
                 rel={mobilePrimaryExternal ? "noreferrer" : undefined}
-                target={mobilePrimaryExternal ? "_blank" : undefined}
+                target={mobilePrimaryExternal && !opensPhoneChat ? "_blank" : undefined}
                 onClick={() => setMobileOpen(false)}
               >
                 {mobilePrimaryLabel}
               </Link>
               <a
                 href={callHref}
-                className={prioritizeDemo ? "doc-button text-sm" : "secondary-button text-sm"}
+                className={prioritizeMobileDemo ? "doc-button text-sm" : "secondary-button text-sm"}
                 rel={callExternal ? "noreferrer" : undefined}
                 target={callExternal ? "_blank" : undefined}
               >

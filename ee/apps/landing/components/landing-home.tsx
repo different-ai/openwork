@@ -16,6 +16,7 @@ import { SiteNav } from "./site-nav";
 import { LpTrustRow } from "./lp-trust-row";
 import { DownloadLink } from "./download-link";
 import { DownloadLinkEmailForm } from "./download-link-email-form";
+import { phoneOnboarding } from "../lib/phone-onboarding";
 
 type Props = {
   stars: string;
@@ -24,7 +25,20 @@ type Props = {
   linuxDownloadHref: string;
   callHref: string;
   isMobileVisitor: boolean;
+  phoneOnboardingEnabled: boolean;
 };
+
+function PhoneWelcome() {
+  return (
+    <div className="mt-7 flex max-w-[420px] flex-col">
+      <a href={phoneOnboarding.href} className="lp-btn min-h-12 justify-center">{phoneOnboarding.label}</a>
+      <details className="mt-2">
+        <summary className="cursor-pointer py-3 text-center text-sm text-[var(--lp-body)]">Get the desktop app</summary>
+        <DownloadLinkEmailForm phone showBrowserLink={false} />
+      </details>
+    </div>
+  );
+}
 
 export function LandingHome(props: Props) {
   return (
@@ -33,8 +47,8 @@ export function LandingHome(props: Props) {
         <SiteNav
           stars={props.stars}
           callUrl={props.callHref}
-          mobilePrimaryHref="https://app.openworklabs.com"
-          mobilePrimaryLabel="Open in browser"
+          mobilePrimaryHref={props.phoneOnboardingEnabled ? phoneOnboarding.href : "https://app.openworklabs.com"}
+          mobilePrimaryLabel={props.phoneOnboardingEnabled ? phoneOnboarding.label : "Open in browser"}
           active="home"
         />
 
@@ -71,11 +85,13 @@ export function LandingHome(props: Props) {
                 OpenWork is the open-source alternative to Claude Cowork and Anthropic’s wider work suite.{" "}
                 Give every employee an AI agent that works with your models, your tools and your infrastructure.
               </p>
-              <div className="mt-7 flex flex-wrap items-center gap-3">
-                {props.isMobileVisitor ? null : <DownloadLink className="lp-btn">Download OpenWork ↓</DownloadLink>}
-                <a href={props.callHref} className={props.isMobileVisitor ? "lp-btn" : "lp-btn lp-btn--secondary"}>Book a demo</a>
-              </div>
-              {props.isMobileVisitor ? <DownloadLinkEmailForm phone className="mt-5" /> : (
+              {props.phoneOnboardingEnabled ? <PhoneWelcome /> : (
+                <div className="mt-7 flex flex-wrap items-center gap-3">
+                  {props.isMobileVisitor ? null : <DownloadLink className="lp-btn">Download OpenWork ↓</DownloadLink>}
+                  <a href={props.callHref} className={props.isMobileVisitor ? "lp-btn" : "lp-btn lp-btn--secondary"}>Book a demo</a>
+                </div>
+              )}
+              {props.isMobileVisitor ? !props.phoneOnboardingEnabled && <DownloadLinkEmailForm phone className="mt-5" /> : (
                 <div className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-[var(--lp-muted)]">
                   <span>Free desktop app</span>
                   <span aria-hidden="true">·</span>

@@ -253,6 +253,8 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     ui: { usage: `preview ui --revision <revision> --edit <json> ${UI_SURFACE} [--dry-run]`, summary: "Propose one UI change for a person to review in the local app", run: async (context) => (await import("./commands/modules.ts")).previewUI(context) },
   },
   extensions: {
+    guide: { usage: "extensions guide [<id> [<section>]] --org <id>", summary: "List assigned guides or read one outline or section from the current release", run: async (context) => (await import("./commands/extensions.ts")).guide(context) },
+    rehearse: { usage: "extensions rehearse <local-source> [--mode local|den] [--file <fixture.json>] [--dry-run]", summary: "Simulate workspace access or verify it with a disposable local Den in a checkout", run: async (context) => (await import("./commands/extension-rehearsal.ts")).rehearse(context) },
     init: { usage: "extensions init <directory> [--dry-run]", summary: "Start a typed shared notes project with a local fixture and tests", run: async (context) => (await import("./commands/extension-init.ts")).init(context) },
     sdk: { usage: "extensions sdk --out <openwork.d.ts>", summary: "Generate types for model behaviors, workspaces and live channels", run: async (context) => (await import("./commands/extensions.ts")).sdk(context) },
     build: { usage: "extensions build <dir> --out <release.json>", summary: "Build an alpha extension from local source without running it", run: async (context) => (await import("./commands/extensions.ts")).build(context) },

@@ -1,6 +1,7 @@
 import { LandingHome } from "../components/landing-home";
 import { getGithubData } from "../lib/github";
 import { isPhoneUserAgent } from "../lib/download-link-email";
+import { supportsPhoneOnboarding } from "../lib/phone-onboarding";
 import { headers } from "next/headers";
 import { StructuredData } from "../components/structured-data";
 import { faqSchema, homeFaq } from "../lib/faq";
@@ -36,7 +37,7 @@ const softwareApplicationSchema = {
 export default async function Home() {
   const github = await getGithubData();
   const cal = process.env.NEXT_PUBLIC_CAL_URL || "/enterprise#book";
-  const isMobileVisitor = isPhoneUserAgent((await headers()).get("user-agent") ?? "");
+  const agent = (await headers()).get("user-agent") ?? "";
 
   return (
     <>
@@ -48,7 +49,8 @@ export default async function Home() {
         windowsDownloadHref={github.downloads.windows}
         linuxDownloadHref={github.downloads.linux}
         callHref={cal}
-        isMobileVisitor={isMobileVisitor}
+        isMobileVisitor={isPhoneUserAgent(agent)}
+        phoneOnboardingEnabled={supportsPhoneOnboarding(agent)}
       />
     </>
   );

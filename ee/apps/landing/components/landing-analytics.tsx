@@ -8,6 +8,7 @@ import {
   readLandingAttribution,
 } from "../lib/attribution";
 import { capturePosthogEvent, readPosthogDistinctId } from "../lib/posthog-client";
+import { phoneOnboarding } from "../lib/phone-onboarding";
 
 const CLOUD_ORIGIN = "https://app.openworklabs.com";
 
@@ -45,7 +46,7 @@ export function LandingAnalytics() {
       const sourcePath = window.location.pathname;
       const label = (anchor.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
 
-      if (url.origin === CLOUD_ORIGIN) {
+      if (url.origin === CLOUD_ORIGIN || url.origin === phoneOnboarding.href) {
         const attribution = readLandingAttribution();
         const decorated = appendAttributionToCloudUrl(url.toString(), attribution, readPosthogDistinctId());
         if (decorated !== anchor.href) {

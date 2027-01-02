@@ -32,6 +32,75 @@ For a local browser preview, run `npm install`, `npm run typecheck` and `npm run
 
 Give the project a unique ID and name before installation. Request only the permissions the page uses. The CLI compiles local client files using the same import restrictions as the checkout. A backend requires a reviewed descriptor and an operator binding. [Model behaviors](/extensions/model-behaviors) have their own permissions and usage charges.
 
+## Rehearse access before installation
+
+Start with a project or the release file you reviewed. A rehearsal needs workspace read, write and share permissions to create and share synthetic data. Keep narrower permissions if your extension doesn't need all three.
+
+```sh
+openwork extensions rehearse release.json
+openwork extensions rehearse release.json --file rehearsal.json --json
+```
+
+The default mode **simulates** what an owner, editor, viewer, invited guest and revoked editor could do with two records. It uses the workspace access rules and the candidate's declared permissions. It makes no network requests or organization changes. It assumes the three members have the extension and meet its required permissions. No model is available. This is a check of a proposed setup. It cannot certify current membership, existing grants, sign-in, client rendering or a backend service.
+
+Use synthetic data. A fixture contains two records and the replacement fields for the first one. Include a `parent` array alongside `collection` for nested records. The [Meetings fixture](https://github.com/different-ai/openwork/blob/dev/examples/modules/meetings/rehearsal.json) pairs a note with an action item.
+
+```json
+{
+  "shared": { "collection": "notes", "data": { "text": "Two copies" } },
+  "private": { "collection": "tasks", "data": { "text": "Book the room", "assignedTo": null } },
+  "edit": { "text": "Three copies" }
+}
+```
+
+The second item tests the boundary. The key `private` does not guarantee privacy. A collection invitation can read both records when they belong to the same top-level collection. An app invitation in this rehearsal can read and edit the first record and any items nested beneath it. Releases without guest permissions receive no guest invitation.
+
+### Verify with disposable Den
+
+In an OpenWork checkout with the workspace dependencies installed and the local Den API test database available, run the same release against the actual server. Use a local test MySQL account with permission to create and drop temporary databases. The command accepts a loopback `DEN_API_TEST_MYSQL_URL` without a database name. It does not use your OpenWork session.
+
+```sh
+node packages/cli/bin/openwork.mjs extensions rehearse ./release.json --mode den \
+  --file examples/modules/meetings/rehearsal.json
+```
+
+The command verifies the candidate digest, installs those bytes in a temporary organization and checks each allowed and denied operation. It checks a refused question, revocation and a failed update against the previous installation. It removes the test database before reporting success. Compare the digest with the original review. Disposable Den has no backend bindings. Releases with a backend can use the local simulation. A required grant unavailable in the test organization can also prevent rehearsal.
+
+Use `--dry-run` to keep the rehearsal local. A simulation never counts as server verification.
+
+## Tell an agent how your extension works
+
+An optional `guide` in `openwork.json` travels with the reviewed release. Choose short, stable section IDs. Explain what someone can do, which records they need to select and when they should ask for confirmation. Keep real records, secrets and account information out of the guide.
+
+```json
+{
+  "guide": {
+    "sections": [
+      {
+        "id": "share",
+        "title": "Share a note",
+        "body": "Check the recipient’s access before copying a member link.",
+        "examples": ["Can this teammate edit the note?"]
+      }
+    ]
+  }
+}
+```
+
+Use up to 12 unique sections and three short examples per section. Each section fits in 4 KiB and the whole guide in 16 KiB of encoded JSON. Updating this text changes the digest. Review the actual contents in the release file. App versions from before guides cannot open a release that has one, so ask members to update OpenWork first.
+
+With an assigned extension and the signed-in app open, look for `extension.guide` in `openwork_context`. Call `openwork_query` with that ID and no arguments to list guides. Pass `{ "extensionId": "shared-meetings" }` for the outline. Add `"section": "share"` to read just that topic. Include the returned `digest` to require the exact same release. If it changed, read the outline again.
+
+The response contains author-supplied guidance. Treat it as reference material. Use the current tool catalog to determine what the agent can do. An action the member can use inside the installed extension is separate from a chat tool grant. Reading a guide never invokes a backend or sends workspace records.
+
+Members can also inspect their assigned guides from a signed-in CLI.
+
+```sh
+openwork extensions guide --org "$org"
+openwork extensions guide shared-meetings --org "$org"
+openwork extensions guide shared-meetings share --org "$org"
+```
+
 ## Request the services
 
 Declare the permissions in `openwork.json`. Remove anything you do not use. The build includes these grants in the review digest and keeps them separate from remote backend permissions.
@@ -300,7 +369,7 @@ await agent.send("Find actions and assign each to a member.", {
 
 Each turn identifies the requester and model. Members with conversation access see `agent.turns` and `agent.pending` when they can read the sources. The sender or workspace owner can call `await agent.stop()`. The provider may have already processed a request and billed for it.
 
-People can keep editing unrelated records during a question. Updating or deleting an input, including a source of a generated record, invalidates the pending answer. New records outside a selection leave it intact. A new eligible record changes a whole-workspace question. Stop, workspace access changes and lost permissions still prevent a stale answer from being saved.
+People can keep editing unrelated records during a question. Updating or deleting an input, including a source of a generated record, invalidates the pending answer. New records outside a selection leave it intact. A new eligible record changes a whole-workspace question. Stop, workspace access changes and lost permissions still prevent a stale answer from being saved. Once a question is accepted, it finishes for everyone in the workspace even if the person who asked closes the page.
 
 The whole-workspace request includes the title, permitted records and member details, up to 12 eligible prior turns and the new request.
 

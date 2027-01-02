@@ -1,8 +1,10 @@
 import { z } from "zod"
+import { liveRead, liveSession } from "@openwork/types/workspace-realtime"
+export * from "@openwork/types/workspace-realtime"
 import { guestProgram } from "@openwork/types/extensions"
 import { agentRules, externalRules, resourceKey, resourceRule, resourceRules, resourcePath } from "@openwork/types/resource-access"
 export * from "@openwork/types/resource-access"
-export type { WorkspaceHooks, Workspace, Fields, Row, Teammate, SharedAgent, Collection, GuestLink, GuestPageProps, GuestRecord, Path, Action } from "./workspace-api"
+export type { WorkspaceHooks, Workspace, Fields, Row, Teammate, SharedAgent, Collection, GuestLink, GuestPageProps, GuestRecord, Path, Action } from "./workspace-api.js"
 
 const id = z.uuidv4().toLowerCase()
 const memberId = z.string().regex(/^om_[0-7][0-9a-hjkmnp-tv-z]{25}$/)
@@ -73,7 +75,7 @@ const send = z.strictObject({
 })
 export const workspaceOperation = z.discriminatedUnion("op", [...read.options, ...change.options, send])
 export const workspaceRequest = z.strictObject({ memberId, operation: workspaceOperation })
-export const workspaceRead = workspaceRequest.extend({ operation: read })
+export const workspaceRead = workspaceRequest.extend({ operation: read, live: liveRead.optional() })
 export const workspaceChange = workspaceRequest.extend({ operation: change })
 export const workspaceTurn = workspaceRequest.extend({ operation: send })
 
@@ -133,6 +135,26 @@ export const workspaceSnapshot = resource.extend({
   guests: z.array(guest).max(16),
   externalSharing: z.boolean(),
 })
+export const workspacePatch = z.strictObject({
+  from: revision, retainPresence: z.literal(true).optional(),
+  rows: z.array(z.union([workspaceRecord, z.strictObject({ id, revision })])).max(500),
+})
+export type WorkspacePatch = z.infer<typeof workspacePatch>
+
+export function applyWorkspacePatch(previous: WorkspaceSnapshot, revision: number, patch: WorkspacePatch): WorkspaceSnapshot | undefined {
+  if (previous.revision !== patch.from || revision < patch.from) return
+  const known = new Map(previous.rows.map(row => [row.id, row]))
+  const ids = new Set<string>()
+  const rows: WorkspaceSnapshot["rows"] = []
+  for (const ref of patch.rows) {
+    const row = "data" in ref ? ref : known.get(ref.id)
+    if (!row || row.revision !== ref.revision || row.revision > revision || ids.has(row.id)) return
+    rows.push(row)
+    ids.add(row.id)
+  }
+  return { ...previous, revision, rows }
+}
+
 export const appGrant = z.strictObject({ digest: cursor, resources: externalRules, actor: id })
 export const guestPage = z.strictObject({
   name: title,
@@ -142,7 +164,7 @@ export const guestPage = z.strictObject({
   creatable: z.array(resourcePath).max(600),
 })
 export const guestOpen = z.strictObject({ name: label, version: label, program: guestProgram })
-export const guestRead = z.strictObject({ cursor, page: guestPage.optional() })
+export const guestRead = z.strictObject({ cursor, live: liveSession.optional(), page: guestPage.optional() })
 export const guestWrite = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("create"), path: workspaceCollectionPath, data: workspaceData }),
   z.strictObject({ op: z.literal("update"), id, expected: revision, data: workspaceData }),
@@ -153,9 +175,12 @@ export type GuestPage = z.infer<typeof guestPage>
 export const workspaceGuestView = z.strictObject({
   name: title, collection, cursor, rows: z.array(z.strictObject({ id, data: workspaceData })).max(500),
 })
-export const workspaceGuestResponse = z.union([workspaceGuestView, workspaceGuestView.pick({ cursor: true })])
+export const workspaceGuestResponse = z.union([
+  workspaceGuestView.extend({ live: liveSession.optional() }),
+  workspaceGuestView.pick({ cursor: true }).extend({ live: liveSession.optional() }),
+])
 export const workspaceResult = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("index"), spaces: z.array(resource).max(200) }),
+  z.strictObject({ kind: z.literal("index"), live: liveSession.optional(), spaces: z.array(resource).max(200) }),
   z.strictObject({ kind: z.literal("models"), models: z.array(modelChoice).max(512) }),
   z.strictObject({ kind: z.literal("people"), people: z.array(teammate).max(500) }),
   z.strictObject({ kind: z.literal("teamOptions"), teams: z.array(z.strictObject({ teamId, name: label })).max(500).nullable() }),
@@ -164,7 +189,12 @@ export const workspaceResult = z.discriminatedUnion("kind", [
     mode: z.enum(["collection", "app"]), email, sponsor: z.strictObject({ memberId, name: label }),
     revision, expiresAt: z.iso.datetime(), replace: id.optional(), ended: z.int().nonnegative().max(16), page: guestPage,
   }) }),
-  z.strictObject({ kind: z.literal("sync"), revision, cursor, snapshot: workspaceSnapshot.optional(), online: z.array(memberId).max(100) }),
+  z.strictObject({
+    kind: z.literal("sync"), revision, cursor, snapshot: workspaceSnapshot.optional(), online: z.array(memberId).max(100),
+    live: liveSession.optional(), layout: cursor.optional(), patch: workspacePatch.optional(), presence: cursor.optional(),
+    legacyUntil: z.int().positive().optional(),
+    activity: z.array(z.strictObject({ memberId, idle: z.boolean(), editing: id.optional(), typing: z.boolean().optional() })).max(100).optional(),
+  }),
   z.strictObject({ kind: z.literal("saved"), id, revision }),
 ])
 export type WorkspaceOperation = z.infer<typeof workspaceOperation>
@@ -173,6 +203,6 @@ export type WorkspaceState = z.infer<typeof workspaceState>
 export type WorkspaceSnapshot = z.infer<typeof workspaceSnapshot>
 export type WorkspaceRole = z.infer<typeof workspaceRole>
 export type WorkspaceGuestView = z.infer<typeof workspaceGuestView>
-export type { RecordRef, PreparedQuestion, QuestionOptions } from "./workspace-api"
-export type { AccessReport, SharingProps, TeamOption } from "./workspace-api"
-export type { GuestPreview, GuestReviewProps } from "./workspace-api"
+export type { RecordRef, PreparedQuestion, QuestionOptions } from "./workspace-api.js"
+export type { AccessReport, SharingProps, TeamOption } from "./workspace-api.js"
+export type { GuestPreview, GuestReviewProps } from "./workspace-api.js"

@@ -7,9 +7,9 @@ import { AuthSessionTable, ExtensionInstallationsTable as installs, ExtensionWri
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
 import {
-  extensionAssigned, extensionAudience, extensionCatalog, extensionManifest, extensionPin, extensionSourceCatalog, extensionStatus,
+  extensionAssigned, extensionAudience, extensionCatalog, extensionGuideResponse, extensionManifest, extensionPin, extensionSourceCatalog, extensionStatus,
   MAX_EXTENSIONS, modelBehaviorCatalog, nativeGatewayEffort, sha256, verifyExtensionRelease, type ExtensionAudience, type ExtensionAudienceChange,
-  type ExtensionChange, type ExtensionInvocation, type ExtensionManifest, type ExtensionPin, type ExtensionSnapshot,
+  type ExtensionChange, type ExtensionGuideQuery, type ExtensionInvocation, type ExtensionManifest, type ExtensionPin, type ExtensionSnapshot,
 } from "@openwork/types/extensions"
 import { db } from "../db.js"
 import { env } from "../env.js"
@@ -22,6 +22,7 @@ import { adminReauthMaxAgeMs } from "../session-security-settings.js"
 import { sessionTokenMatches } from "../session-token.js"
 import { backendActions, invokeBackend, validateBackend } from "./extension-backend.js"
 import { InvalidExtensionInput } from "./extension-service.js"
+import { enqueueWake, flushWakes } from "./workspace-wakes.js"
 import { activeMember, lockModuleAdministrator, moduleAccess, normalizeActor, type Actor } from "./registry.js"
 
 export type Principal = { actor: Actor; sessionId: string; sessionToken: string }
@@ -36,7 +37,7 @@ export class InstallationError extends Error {
 
 export async function activeSession(principal: Principal, tx?: Transaction) {
   const { organizationId, userId } = normalizeActor(principal.actor)
-  const query = (tx ?? db.$primary).select({ createdAt: AuthSessionTable.createdAt, metadata: OrganizationTable.metadata })
+  const query = (tx ?? db.$primary).select({ createdAt: AuthSessionTable.createdAt, expiresAt: AuthSessionTable.expiresAt, metadata: OrganizationTable.metadata })
     .from(AuthSessionTable).innerJoin(OrganizationTable, eq(OrganizationTable.id, organizationId))
     .where(and(
       eq(AuthSessionTable.id, normalizeDenTypeId("session", principal.sessionId)),
@@ -79,7 +80,7 @@ function pinFor(organizationId: string, reference: Reference, manifest: Extensio
   return pin.data
 }
 
-export async function listInstallations(principal: Principal, source = false) {
+export async function listInstallations(principal: Principal, source = false, guidesOnly = false) {
   const { actor } = principal
   const allowed = await access(principal, source)
   const rows = await db.$primary.select({
@@ -93,7 +94,7 @@ export async function listInstallations(principal: Principal, source = false) {
   for (const { id, digest, revision, manifest, client, audience, audienceRevision } of rows) {
     if (!source && !extensionAssigned(audience, actor.memberId)) continue
     const parsed = extensionManifest.safeParse(manifest)
-    if (!digest || !parsed.success || !await allowed(parsed.data)) continue
+    if (!digest || !parsed.success || (guidesOnly && !parsed.data.guide) || !await allowed(parsed.data)) continue
     try {
       const pin = pinFor(actor.organizationId, { id, digest, revision }, parsed.data, Boolean(client), source)
       const { permissions, requiredPermissions, workspacePermissions } = parsed.data
@@ -197,6 +198,28 @@ async function loadInstallation(principal: Principal, ref: Reference, activate?:
   }
   if (!await currentPin(actor, ref)) throw new InstallationError(409, "revision_conflict")
   return snapshot
+}
+
+export async function readGuide(principal: Principal, input: ExtensionGuideQuery, signal: AbortSignal) {
+  const { installations } = await listInstallations(principal, false, true)
+  signal.throwIfAborted()
+  const summary = ({ id, name, version, revision, digest }: ExtensionPin) => ({ id, name, version, revision, digest })
+  const response = (result: unknown) => extensionGuideResponse.parse({ ...principal.actor, result })
+  if (!input.extensionId) return response({ kind: "list", guides: installations.map(summary) })
+  const pin = installations.find(item => item.id === input.extensionId)
+  if (!pin) throw new InstallationError(403, "forbidden")
+  if (input.digest && input.digest !== pin.digest) throw new InstallationError(409, "revision_conflict")
+  const snapshot = await loadInstallation(principal, pin)
+  signal.throwIfAborted()
+  const guide = snapshot.release.guide
+  if (!guide) throw new InstallationError(403, "forbidden")
+  const source = summary(snapshot.pin)
+  const memberActions = snapshot.pin.actions
+  if (!input.section) return response({ kind: "outline", source, memberActions,
+    sections: guide.sections.map(({ id, title }) => ({ id, title })) })
+  const section = guide.sections.find(item => item.id === input.section)
+  if (!section) throw new InstallationError(400, "invalid_request")
+  return response({ kind: "section", source, memberActions, section })
 }
 
 export function readInstallation(principal: Principal, ref: Reference, signal: AbortSignal) {
@@ -401,7 +424,7 @@ export async function changeAudience(principal: Principal, id: string, input: Ex
   if (input.organizationId !== organizationId) throw new InstallationError(403, "forbidden")
   await access(principal, true, true)
   const key = and(eq(installs.organizationId, organizationId), eq(installs.extensionId, id))
-  return db.transaction(async tx => {
+  const result = await db.transaction(async tx => {
     await lockAccess(tx, principal)
     const [current] = await tx.select({
       revision: installs.revision, digest: installs.digest, manifest: installs.manifest, audience: installs.audience, audienceRevision: installs.audienceRevision,
@@ -423,8 +446,11 @@ export async function changeAudience(principal: Principal, id: string, input: Ex
     if (audienceRevision >= 0xffff_ffff) throw new InstallationError(409, "revision_limit")
     signal.throwIfAborted()
     await tx.update(installs).set({ audience, audienceRevision: audienceRevision + 1, updatedBy: memberId }).where(key)
+    await enqueueWake(tx, { organizationId, extensionId: id })
     return { revision, audienceRevision: audienceRevision + 1 }
   })
+  flushWakes()
+  return result
 }
 
 const installationVersion = {
@@ -454,7 +480,7 @@ export async function changeInstallation(principal: Principal, input: ExtensionC
   }
   const release = await reviewedRelease(input, signal, existing)
   signal.throwIfAborted()
-  return db.transaction(async tx => {
+  const result = await db.transaction(async tx => {
     await lockAccess(tx, principal)
     const [previous] = await tx.select({ ...installationVersion, audience: installs.audience }).from(installs)
       .where(key).limit(1).for("update")
@@ -482,6 +508,9 @@ export async function changeInstallation(principal: Principal, input: ExtensionC
     signal.throwIfAborted()
     if (previous) await tx.update(installs).set(values).where(key)
     else await tx.insert(installs).values({ ...values, organizationId, extensionId: input.id })
+    await enqueueWake(tx, { organizationId, extensionId: input.id })
     return { revision }
   })
+  flushWakes()
+  return result
 }

@@ -1,6 +1,6 @@
 import { and, eq, gt, lt, lte, or } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, ExtensionWorkspaceGuestTable as guests, MemberTable } from "@openwork-ee/den-db/schema"
-import { appGrant, workspaceState, type WorkspaceOperation, type WorkspaceResult } from "@openwork/types/extension-workspace"
+import { appGrant, inSharedCollection, workspaceState, type WorkspaceOperation, type WorkspaceResult } from "@openwork/types/extension-workspace"
 import { InstallationError } from "./extension-registry.js"
 import { authorize, capacity, conflict, denied, scoped, type Resource, type Tx } from "./workspace-access.js"
 import { appPage, collectionPage } from "./workspace-projection.js"
@@ -19,7 +19,7 @@ async function requireExternal(tx: Tx, room: Resource, email: string) {
 
 async function proposed(tx: Tx, room: Resource, input: Invite, now: Date) {
   await requireExternal(tx, room, input.email)
-  if (input.op === "invite" && !workspaceState.parse(room.space.state).rows.some(row => !row.parent && row.collection === input.collection)) {
+  if (input.op === "invite" && !workspaceState.parse(room.space.state).rows.some(row => inSharedCollection(row, input.collection))) {
     throw new InstallationError(400, "empty_collection")
   }
   const links = await tx.select({ id: guests.id, email: guests.email, collection: guests.collection }).from(guests)

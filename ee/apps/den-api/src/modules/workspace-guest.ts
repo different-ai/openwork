@@ -13,7 +13,9 @@ import { organizationFeatureEnabled } from "../features.js"
 import { roleIncludesPrivileged } from "../organization-member-guards.js"
 import { ORGANIZATION_DELETION_METADATA_KEY } from "../organization-metadata.js"
 import { resolvePermissionsForMember } from "../permissions/resolve.js"
-import { createSignalWaiter, onWorkspaceChange, signalWorkspaceChange } from "../remote-sessions/work-signal.js"
+import { workspaceProvider } from "./workspace-provider.js"
+import { committed } from "./workspace-wakes.js"
+import { createSignalWaiter, onWorkspaceChange } from "../remote-sessions/work-signal.js"
 import { sessionTokenMatches } from "../session-token.js"
 import { withDeadlockRetry } from "../utils/deadlock-retry.js"
 import { writeGuestRecord } from "./workspace-app-page.js"
@@ -47,13 +49,14 @@ async function activeSponsor(tx: Tx, scope: Scope, releaseRevision: number, bund
 }
 
 export type GuestOperation =
-  | { op: "view" | "read"; after?: string }
+  | { op: "view" | "read"; after?: string; live?: "1"; challenge?: string }
   | { op: "open" }
   | { op: "change"; change: GuestWrite }
 
 export async function guestRequest(id: string, principal: { userId: string; sessionId: string; token: string },
   beforeRead: (scope: Scope) => Promise<void>, signal: AbortSignal, input: GuestOperation) {
   const after = "after" in input ? input.after : undefined
+  const provider = "live" in input && input.live === "1" ? workspaceProvider() : undefined
   const userId = normalizeDenTypeId("user", principal.userId)
   if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) denied()
   const [target] = await db.$primary.select({ organizationId: guests.organizationId, extensionId: guests.extensionId,
@@ -69,7 +72,7 @@ export async function guestRequest(id: string, principal: { userId: string; sess
   const write = input.op === "change"
   const read = () => withDeadlockRetry(() => db.transaction(async tx => {
     signal.throwIfAborted()
-    const [account] = await tx.select({ email: AuthUserTable.email }).from(AuthSessionTable)
+    const [account] = await tx.select({ email: AuthUserTable.email, expiresAt: AuthSessionTable.expiresAt }).from(AuthSessionTable)
       .innerJoin(AuthUserTable, eq(AuthUserTable.id, AuthSessionTable.userId)).where(and(
         eq(AuthSessionTable.id, normalizeDenTypeId("session", principal.sessionId)), eq(AuthSessionTable.userId, userId),
         sessionTokenMatches(principal.token), gt(AuthSessionTable.expiresAt, new Date()), eq(AuthUserTable.emailVerified, true),
@@ -90,11 +93,20 @@ export async function guestRequest(id: string, principal: { userId: string; sess
     if (!grant.userId) await tx.update(guests).set({ userId }).where(eq(guests.id, id))
     signal.throwIfAborted()
     const state = workspaceState.parse(space.state)
+    async function watch<T extends { cursor: string }>(value: T) {
+      if (!provider || !("live" in input)) return value
+      const actor = {
+        memberId: grant.id, sessionId: principal.sessionId, revision: grant.releaseRevision, digest: install.digest,
+        audience: "guest" as const, until: Math.min(grant.expiresAt.getTime(), account.expiresAt.getTime()),
+      }
+      const { live } = await provider.subscribe(scope, actor, { v: 1, challenge: input.challenge })
+      return { ...value, live }
+    }
     if (input.op === "view") {
       const { rows } = collectionPage(space.name, grant.collection, state)
       const visible = { name: space.name, collection: grant.collection, rows: rows.map(({ id, data }) => ({ id, data })) }
       const cursor = createHash("sha256").update(JSON.stringify(visible)).digest("hex")
-      return cursor === after ? { cursor } : workspaceGuestView.parse({ ...visible, cursor })
+      return watch(cursor === after ? { cursor } : workspaceGuestView.parse({ ...visible, cursor }))
     }
     if (!install.manifest.workspacePermissions?.includes("workspace.app") || grant.collection !== "@app") denied()
     const link = appGrant.parse(grant.application)
@@ -111,11 +123,11 @@ export async function guestRequest(id: string, principal: { userId: string; sess
     }
     const page = appPage(space.name, link.resources, state, writable)
     const cursor = createHash("sha256").update(JSON.stringify(page)).digest("hex")
-    return cursor === after ? { cursor } : { cursor, page }
+    return watch(cursor === after ? { cursor } : { cursor, page })
   }))
-  if (!after) {
+  if (!after || provider) {
     const result = await read()
-    if (write) signalWorkspaceChange(scope)
+    if (write) committed(scope)
     return result
   }
   const waiter = createSignalWaiter(wake => onWorkspaceChange(scope, wake))
