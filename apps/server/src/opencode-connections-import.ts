@@ -62,8 +62,10 @@ export function normalizeOpencodeConnection(name: string, value: unknown): Openc
     return { name, reason: "Its name can only use letters, numbers, - and _." };
   }
   if (!isRecord(value)) return { name, reason: "It is not a connection." };
+  const enabled = typeof value.enabled === "boolean" ? value.enabled
+    : typeof value.disabled === "boolean" ? !value.disabled : undefined;
   const shared = {
-    ...(typeof value.enabled === "boolean" ? { enabled: value.enabled } : {}),
+    ...(enabled === undefined ? {} : { enabled }),
     ...(typeof value.timeout === "number" && value.timeout > 0 ? { timeout: value.timeout } : {}),
   };
   const hasUrl = typeof value.url === "string";
