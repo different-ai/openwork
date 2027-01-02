@@ -51,6 +51,7 @@ function signed(request: Request, key: string) {
 export default {
   async fetch(request: Request, env: Env) {
     const url = new URL(request.url)
+    if (request.method === "GET" && url.pathname === "/health") return Response.json({ ok: true })
     if (url.pathname !== "/v1/workspace" || url.search || (request.body && request.headers.get("Content-Length") !== "0")) return deny()
     const operation = signed(request, env.WORKSPACE_ROOM_KEY)
     if (!operation) return deny()

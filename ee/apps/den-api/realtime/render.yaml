@@ -1,0 +1,22 @@
+services:
+  - name: extension-rooms
+    type: web
+    runtime: node
+    repo: https://github.com/different-ai/openwork
+    branch: dev
+    region: virginia
+    plan: starter
+    numInstances: 1
+    autoDeployTrigger: off
+    healthCheckPath: /health
+    buildCommand: pnpm install --filter @openwork-ee/den-api --filter @openwork/types --frozen-lockfile && bash ee/apps/headless-runner/scripts/workerd-install-linux.sh .render-bin
+    startCommand: exec node ee/apps/den-api/realtime/serve.mjs
+    envVars:
+      - key: NODE_VERSION
+        value: 24.24.0
+      - key: WORKERD_BIN
+        value: .render-bin/workerd
+      - key: PORT
+        value: "10000"
+      - key: OPENWORK_WORKSPACE_ROOM_KEY
+        sync: false
