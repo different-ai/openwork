@@ -10,7 +10,11 @@ import { createPastedTextChip, insertDraftToken, resolvePastedTextPlaceholders, 
 
 const state = vi.hoisted(() => ({ enabled: false }));
 const notices = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn(), dismiss: vi.fn() }));
-vi.mock("@/react-app/domains/session/status/use-desktop-feature", () => ({ useDesktopFeature: (key: string) => key === "composerPasteLinks" && state.enabled }));
+vi.mock("@/react-app/domains/session/status/use-desktop-feature", () => ({
+  useDesktopFeature: (key: string) => key === "composerPasteLinks" && state.enabled,
+  useCloudChatAccess: () => ({ enabled: false, checking: false, client: null, organizationId: null }),
+}));
+vi.mock("@/react-app/domains/session/remote-threads/use-remote-helper-scope", () => ({ useRemoteHelperScope: () => null }));
 vi.mock("@/components/ui/sonner", () => ({ toast: notices }));
 vi.mock("@/components/model-select", () => ({ ModelSelect: () => null }));
 vi.mock("@/react-app/domains/session/surface/composer/workspace-run-mode-menu", () => ({ WorkspaceRunModeMenu: () => null }));
@@ -219,6 +223,15 @@ test("flag off: new-task paste and folded chip retain the previous labels and pa
   expect(chip?.textContent).toContain("1 line");
   expect(chip?.textContent).not.toContain("links");
   expect(notices.success).not.toHaveBeenCalled();
+});
+
+test("expanding a folded plain-text paste in a new chat keeps dollar signs literal", async () => {
+  const view = await composer("new-task", "Before ");
+  overflow();
+  const text = "Cost $$5, $& and $` and $' with Guide";
+  await paste(view.element, clipboard(text, ""));
+  await expandPlainChip(view.host);
+  expect(view.value()).toBe(`Before ${text}`);
 });
 
 test("Shift+Cmd/Ctrl+V bypasses HTML even if the browser includes it", async () => {

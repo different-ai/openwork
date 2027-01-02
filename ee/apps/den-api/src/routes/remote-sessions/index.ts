@@ -48,6 +48,7 @@ import { registerCloudEngineRoutes } from "./cloud-engine.js"
 import { registerCloudLiveRoutes } from "./cloud-live.js"
 import { registerCloudRunRoutes } from "./cloud-runs.js"
 import { registerCloudServices } from "./cloud-services.js"
+import { registerSlackReview } from "./slack-review.js"
 
 const WAITING_STATUS_CALLS_PER_MEMBER = 4
 const STREAM_ACTIVE_FALLBACK_MS = 2_000
@@ -138,6 +139,7 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
   registerCloudEngineRoutes(app, cloudDeps.getOpenWorkWebAccess)
   registerCloudComposerRoutes(app, cloudDeps.getOpenWorkWebAccess)
   registerCloudServices(app)
+  registerSlackReview(app, cloudDeps)
 
   app.get(
     "/v1/cloud/chats",
@@ -221,7 +223,7 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
     describeMemberRoute({
       tags: ["Automations"],
       summary: "Start a session on a registered computer",
-      description: "Queues the prompt on the selected registered computer from GET /v1/sessions. Requires OpenWork Web access; the organization's and computer's session access rules still apply. Follow the returned commandId through status. Reuse the same idempotency key and body only to retry the same start.",
+      description: "Queues the prompt on the selected registered computer from GET /v1/sessions. Requires Cloud chat access and permission to run on this computer. Follow the returned commandId through status. Reuse the same idempotency key and body only to retry the same start.",
       "x-mcp": false,
       responses: { 200: jsonResponse("The session start is queued.", registeredSessionReceiptSchema), ...cloudActionResponses },
     }),

@@ -9,7 +9,7 @@ import { withInProcessAppClient } from "../../mcp/app-server.js"
 import { toolVisibleToApp } from "../../mcp/external-connection-proxy.js"
 import { jsonValidator, orgMemberRoute, paramValidator } from "../../middleware/index.js"
 import { jsonResponse } from "../../openapi.js"
-import { getOpenWorkWebRuntimeAccess, openWorkWebAccessRequiredPayload } from "../../openwork-web-runtime-access.js"
+import { getCloudChatAccess, openWorkWebAccessRequiredPayload } from "../../openwork-web-runtime-access.js"
 import { connectMcpAppHostServerName } from "./mcp-connections.js"
 import type { OrgRouteVariables } from "./shared.js"
 
@@ -38,7 +38,7 @@ export function registerCloudArtifactRoutes<T extends { Variables: OrgRouteVaria
     c.header("Cache-Control", "no-store")
     const context = c.get("organizationContext")
     if (!context || !c.get("signInSessionId")) return c.json({ error: "unauthorized" }, 401)
-    if (!(await getOpenWorkWebRuntimeAccess(context.organization.id, { userId: context.currentMember.userId })).hasAccess) {
+    if (!(await getCloudChatAccess(context.organization.id, { userId: context.currentMember.userId })).hasAccess) {
       return c.json(openWorkWebAccessRequiredPayload(), 403)
     }
     await next()

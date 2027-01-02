@@ -13,22 +13,16 @@ import {
 
 export type HostedWebMember =
   | { state: "signed-out" }
-  | { state: "verifying"; place?: string }
-  | { state: "verified"; key: string; place?: string; cloudChats: () => Promise<boolean> };
-
-export type HostedWebRuntimeMemory = {
-  read: (place: string) => SettledHostedWebRuntime | null;
-  write: (place: string, runtime: SettledHostedWebRuntime) => void;
-};
+  | { state: "verifying" }
+  | { state: "verified"; key: string; cloudChats: () => Promise<boolean> };
 
 export function createHostedWebRuntimeSource(input: {
   member: () => HostedWebMember;
   watch: (listener: () => void) => () => void;
-  memory?: HostedWebRuntimeMemory;
-  onStaleStart?: () => void;
 }): HostedWebRuntimeSource {
   const decisions = new Map<string, SettledHostedWebRuntime>();
   const ended = new Set<string>();
+  const failed = new Set<string>();
   const loading = new Set<string>();
   const listeners = new Set<() => void>();
   const watching: { stop: (() => void) | null } = { stop: null };
@@ -37,16 +31,12 @@ export function createHostedWebRuntimeSource(input: {
     for (const listener of [...listeners]) listener();
   };
 
-  const remembered = (place: string | undefined) => place ? input.memory?.read(place) ?? null : null;
-
   const decide = (member: Extract<HostedWebMember, { state: "verified" }>, runtime: SettledHostedWebRuntime) => {
-    const { key, place } = member;
+    const { key } = member;
     loading.delete(key);
-    const started = decisions.get(key) ?? (remembered(place) === "workspace" ? "workspace" : null);
-    if (place) input.memory?.write(place, runtime);
+    failed.delete(key);
     if (!decisions.has(key)) {
       decisions.set(key, runtime);
-      if (started === "workspace" && runtime === "cloud") input.onStaleStart?.();
     } else if (decisions.get(key) === "cloud" && runtime === "workspace") {
       ended.add(key);
     }
@@ -61,7 +51,9 @@ export function createHostedWebRuntimeSource(input: {
       (enabled) => decide(member, enabled ? "cloud" : "workspace"),
       () => {
         loading.delete(member.key);
-        if (!decisions.has(member.key)) decide(member, "workspace");
+        if (decisions.has(member.key)) return;
+        failed.add(member.key);
+        notify();
       },
     );
   };
@@ -75,9 +67,17 @@ export function createHostedWebRuntimeSource(input: {
     read(): HostedWebRuntime {
       const member = input.member();
       if (member.state === "signed-out") return "workspace";
-      const started = remembered(member.place) === "workspace" ? "workspace" : "pending";
-      if (member.state === "verifying") return started;
-      return decisions.get(member.key) ?? started;
+      if (member.state === "verifying") return "pending";
+      return decisions.get(member.key) ?? "pending";
+    },
+    failed() {
+      const member = input.member();
+      return member.state === "verified" && failed.has(member.key);
+    },
+    retry() {
+      const member = input.member();
+      if (member.state === "verified") failed.delete(member.key);
+      changed();
     },
     ended() {
       const member = input.member();
@@ -104,12 +104,10 @@ function readHostedWebMember(): HostedWebMember {
   if (!token || !organizationId) return { state: "signed-out" };
   const identity = getVerifiedDenIdentity();
   const scope = cloudSessionDraftScope(identity);
-  const place = JSON.stringify([settings.baseUrl, organizationId]);
-  if (!scope || identity?.organizationId !== organizationId) return { state: "verifying", place };
+  if (!scope || identity?.organizationId !== organizationId) return { state: "verifying" };
   return {
     state: "verified",
     key: JSON.stringify([settings.baseUrl, scope]),
-    place,
     cloudChats: () => readVerifiedMemberOrgFeature(getReactQueryClient(), {
       client: createDenClient({ baseUrl: settings.baseUrl, token }),
       organizationId,
@@ -119,7 +117,6 @@ function readHostedWebMember(): HostedWebMember {
 }
 
 const RECHECK_MS = 60_000;
-const MEMORY_KEY = "openwork.hostedWebRuntime";
 
 function watchHostedWebMember(listener: () => void): () => void {
   const stopIdentity = subscribeVerifiedDenIdentity(listener);
@@ -136,29 +133,6 @@ function watchHostedWebMember(listener: () => void): () => void {
   };
 }
 
-function readMemory(): Record<string, unknown> {
-  try {
-    const stored: unknown = JSON.parse(window.localStorage.getItem(MEMORY_KEY) ?? "{}");
-    return stored !== null && typeof stored === "object" && !Array.isArray(stored) ? { ...stored } : {};
-  } catch {
-    return {};
-  }
-}
-
-export const hostedWebRuntimeMemory: HostedWebRuntimeMemory = {
-  read(place) {
-    const runtime = readMemory()[place];
-    return runtime === "cloud" || runtime === "workspace" ? runtime : null;
-  },
-  write(place, runtime) {
-    try {
-      window.localStorage.setItem(MEMORY_KEY, JSON.stringify({ ...readMemory(), [place]: runtime }));
-    } catch {
-      return;
-    }
-  },
-};
-
 export function isOriginalWebChat(url: URL) {
   return /^\/session\/ses_[a-zA-Z0-9]{1,236}$/.test(url.pathname) && url.searchParams.get("originalWebChat") === "1";
 }
@@ -171,7 +145,5 @@ export function installHostedWebRuntimeSource() {
   setHostedWebRuntimeSource(createHostedWebRuntimeSource({
     member: readHostedWebMember,
     watch: watchHostedWebMember,
-    memory: hostedWebRuntimeMemory,
-    onStaleStart: () => window.location.reload(),
   }));
 }

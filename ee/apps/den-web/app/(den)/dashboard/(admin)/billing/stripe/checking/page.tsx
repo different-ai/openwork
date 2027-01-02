@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { PublicPart } from "@openwork/ui/modules";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertCircle, CheckCircle2, Loader2 } from "lucide-react";
@@ -9,6 +10,7 @@ import { DenButton } from "../../../../../_components/ui/button";
 import { DenCard } from "../../../../../_components/ui/card";
 import { getBillingRoute, getInferenceRoute, getOrgDashboardRoute, getWebRoute } from "../../../../../_lib/den-org";
 import { requestJson } from "../../../../../_lib/den-flow";
+import { ORG_SCOPE_HEADER } from "../../../../../_lib/org-scope";
 import {
   checkoutReturnDestination,
   checkoutReturnLabel,
@@ -28,6 +30,7 @@ const DESKTOP_URL = "openwork://";
 type ReturnState =
   | { kind: "confirming" }
   | { kind: "desktop"; planTier: BillingPlanSummary["tier"] | null }
+  | { kind: "workspace" }
   | { kind: "failed" };
 
 type ReturnParams = { kind: BillingCheckoutReturnKind | null; sessionId: string; returnTo: string | null };
@@ -50,9 +53,8 @@ function defaultDestination(kind: BillingCheckoutReturnKind | null, orgSlug: str
 
 export default function StripeCheckingPage() {
   const router = useRouter();
-  const { activeOrg, runReauthableAction } = useOrgDashboard();
+  const { activeOrg, orgId, runReauthableAction } = useOrgDashboard();
   const [state, setState] = useState<ReturnState>({ kind: "confirming" });
-  const syncedSessionRef = useRef<string | null>(null);
   const [params, setParams] = useState<ReturnParams | null>(null);
   const kind = params?.kind ?? null;
   const sessionId = params?.sessionId ?? "";
@@ -66,34 +68,56 @@ export default function StripeCheckingPage() {
 
   useEffect(() => {
     if (!params) return;
-    if (kind === "web" && !destination) {
-      router.replace(fallbackRoute);
+    if (!orgId) return;
+    if (!kind || !sessionId || (returnTo && !destination)) {
+      setState({ kind: "workspace" });
       return;
     }
 
+    setState({ kind: "confirming" });
     let cancelled = false;
     let attempts = 0;
+    let syncAttempts = 0;
+    let matched = false;
+    let retrySync = true;
+    let blocked = false;
     let timer: number | null = null;
+    const headers = { [ORG_SCOPE_HEADER]: orgId };
 
-    async function syncSessionOnce() {
-      if (!sessionId || syncedSessionRef.current === sessionId) return;
-      syncedSessionRef.current = sessionId;
+    async function syncSession() {
+      syncAttempts += 1;
       try {
         await runReauthableAction("stripe-checkout-sync", async () => {
-          await requestJson("/v1/billing/stripe/checkout/sync", { method: "POST", body: JSON.stringify({ sessionId }) }, 12000);
+          if (cancelled) return;
+          const { response, payload } = await requestJson("/v1/billing/stripe/checkout/sync", {
+            method: "POST", headers, body: JSON.stringify({ sessionId, receiptContext: { kind, returnTo } }),
+          }, 12000);
+          blocked = [400, 401, 403, 404].includes(response.status);
+          matched = response.ok && Boolean(payload && typeof payload === "object" && "synced" in payload && payload.synced === true);
+          retrySync = !response.ok;
         });
       } catch {
+        retrySync = true;
       }
     }
 
     async function check() {
       if (cancelled) return;
       attempts += 1;
-      if (attempts === 1) await syncSessionOnce();
+      if (!matched && syncAttempts < 3 && (retrySync || attempts === 3 || attempts === MAX_ATTEMPTS)) await syncSession();
+      if (cancelled) return;
+      if (blocked) {
+        setState({ kind: "workspace" });
+        return;
+      }
       try {
-        const { response, payload } = await requestJson("/v1/billing", { method: "GET" }, 12000);
+        const { response, payload } = await requestJson("/v1/billing?includePortalUrl=false", { method: "GET", headers }, 12000);
         if (cancelled) return;
-        if (response.ok && isCheckoutConfirmed(kind, payload)) {
+        if ([401, 403, 404].includes(response.status)) {
+          setState({ kind: "workspace" });
+          return;
+        }
+        if (matched && response.ok && isCheckoutConfirmed(kind, payload)) {
           if (destination?.kind === "path") {
             router.replace(destination.href);
           } else if (destination?.kind === "desktop") {
@@ -105,6 +129,7 @@ export default function StripeCheckingPage() {
         }
       } catch {
       }
+      if (cancelled) return;
       if (attempts >= MAX_ATTEMPTS) {
         setState({ kind: "failed" });
         return;
@@ -117,7 +142,7 @@ export default function StripeCheckingPage() {
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [params, activeOrg?.slug]);
+  }, [params, orgId, activeOrg?.slug]);
 
   const organizationName = activeOrg?.name ?? "your organization";
   const returnLabel = checkoutReturnLabel({ returnTo, kind });
@@ -137,6 +162,14 @@ export default function StripeCheckingPage() {
             </Link>
           </div>
         </DenCard>
+      ) : state.kind === "workspace" ? (
+        <DenCard data-testid="checkout-return-workspace" className="flex flex-col items-start gap-3">
+          <h2 className="text-[17px] font-semibold text-gray-950">Check your account and workspace</h2>
+          <p className="text-sm leading-6 text-gray-600">Open the original receipt with the account and workspace you used for checkout. Check Billing before trying another payment.</p>
+          <PublicPart path="dashboard.billing.receiptWorkspace" value={{}}>
+            <DenButton onClick={() => router.replace(getOrgDashboardRoute(activeOrg?.slug))}>Back to dashboard</DenButton>
+          </PublicPart>
+        </DenCard>
       ) : state.kind === "failed" ? (
         <DenCard data-testid="checkout-return-failed" className="flex flex-col items-start gap-3">
           <AlertCircle className="size-5 text-red-600" aria-hidden="true" />
@@ -148,7 +181,13 @@ export default function StripeCheckingPage() {
           {destination?.kind === "desktop" ? (
             <DenButton href={DESKTOP_URL}>{returnLabel}</DenButton>
           ) : (
-            <DenButton onClick={() => router.replace(destination?.kind === "path" ? destination.href : fallbackRoute)}>{returnLabel}</DenButton>
+            <PublicPart path="dashboard.billing.receiptPending" value={{}}>
+              <DenButton onClick={() => {
+                const target = new URL(destination?.kind === "path" ? destination.href : getBillingRoute(activeOrg?.slug), window.location.origin);
+                target.searchParams.set("checkout", "pending");
+                router.replace(`${target.pathname}${target.search}`);
+              }}>{destination ? returnLabel : "Back to Billing"}</DenButton>
+            </PublicPart>
           )}
         </DenCard>
       ) : (

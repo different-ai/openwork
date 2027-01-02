@@ -144,6 +144,8 @@ export const renderers = {
   "session.panel.files.section.heading": "({ title, label, count }) => (<>\n            <div className=\"flex items-baseline justify-between gap-3\">\n              <h3 className=\"text-sm font-medium text-foreground\">{title}</h3>\n              <span className=\"shrink-0 text-xs text-muted-foreground\">{count === 1 ? \"1 file\" : `${count} files`}</span>\n            </div>\n            <p className=\"mt-0.5 text-xs leading-5 text-muted-foreground\">{label}</p>\n          </>)",
   "session.question.customAnswerHelp": "({ label }) => (<label className=\"block text-xs font-semibold text-dls-secondary mb-2 uppercase tracking-wide\">\n                    {label}\n                  </label>)",
   "session.question.fallbackHeading": "({ label }) => label",
+  "session.webSetup.greeting": "({ label }) => <div data-empty-greeting className=\"shrink-0 px-2 pt-4\">\n      <img className=\"mb-5 size-7 object-contain dark:invert\" src=\"/openwork-sidebar-mark.svg\" alt=\"\"/>\n      <h1 className=\"text-2xl font-semibold tracking-tight text-balance\">{label}</h1>\n    </div>",
+  "session.webSetup.optional": "({ label }) => <h2 className=\"mt-9 text-[13px] font-medium text-muted-foreground\">{label}</h2>",
   "settings.computerUse.summary.symbol": "({ Icon: StatusIcon }) => <StatusIcon className=\"size-5\"/>",
   "settings.devices.inventory.empty": "({ label }) => <p className=\"text-sm text-muted-foreground\">{label}</p>",
   "settings.devices.inventory.row.events.empty": "({ label: empty }) => <p className=\"text-muted-foreground\">{empty}</p>",

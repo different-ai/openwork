@@ -39,6 +39,11 @@ export function managedWorkspace(actor: CloudActor) {
   return `${actor.organizationId}/${actor.memberId}`
 }
 
+export async function canUseCloudComputer(actor: CloudActor) {
+  const { getOpenWorkWebRuntimeAccess } = await import("../openwork-web-runtime-access.js")
+  return (await withPrimaryReads(() => getOpenWorkWebRuntimeAccess(actor.organizationId, { memberId: actor.memberId }))).hasAccess
+}
+
 export class ChatComputerFailure extends Error {
   constructor(public readonly status: number, public readonly code: string, message: string) {
     super(message)
@@ -229,19 +234,27 @@ export function createCloudChatDispatch(services: Services) {
   }
 }
 
-async function productionDispatch() {
+async function productionDispatch(managed: boolean) {
   const [services, source] = await Promise.all([import("./service.js"), import("./cloud-chat-source.js")])
-  return createCloudChatDispatch({ ...services, cloudChatSource: source.cloudChatSource, managedSandbox: configuredManagedSandbox, sandboxes: chatSandboxes })
+  return createCloudChatDispatch({
+    ...services, cloudChatSource: source.cloudChatSource,
+    ...(managed && { managedSandbox: configuredManagedSandbox, sandboxes: chatSandboxes }),
+  })
 }
 
 export async function listChatComputers(actor: CloudActor, includeSandboxes = true) {
-  return (await productionDispatch()).listChatComputers(actor, includeSandboxes)
+  return (await productionDispatch(await canUseCloudComputer(actor))).listChatComputers(actor, includeSandboxes)
 }
 
 export async function dispatchChatComputer(actor: CloudActor, input: unknown, signal?: AbortSignal) {
-  return (await productionDispatch()).dispatchChatComputer(actor, input, signal)
+  const parsed = cloudChatComputerCallSchema.safeParse(input)
+  const managed = parsed.success && !isDenTypeId("remoteDevice", parsed.data.computerId)
+  if (managed && !await canUseCloudComputer(actor)) {
+    throw failure(403, "openwork_web_access_required", "Choose your own computer or ask an admin for Cloud computer access.")
+  }
+  return (await productionDispatch(managed)).dispatchChatComputer(actor, input, signal)
 }
 
 export async function readDesktopFile(actor: CloudActor, computerId: string, folder: string, path: string, signal: AbortSignal) {
-  return (await productionDispatch()).readDesktopFile(actor, computerId, folder, path, signal)
+  return (await productionDispatch(false)).readDesktopFile(actor, computerId, folder, path, signal)
 }

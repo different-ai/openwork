@@ -7,6 +7,7 @@ import { isElectronRuntime } from "@/app/lib/runtime-env";
 import { settingsNavigationFromPathname } from "@/react-app/shell/workspace-routes";
 import { ComputerPicker } from "./computer-picker";
 import { ComputerSetupDialog } from "./computer-setup-dialog";
+import { useWebSetup } from "@/react-app/kernel/web-setup-context";
 
 export type CloudDirectoryClient = Pick<DenClient, "listCloudChatComputers"> & Partial<Pick<DenClient, "listRemoteDevices" | "listMemberSessions">>;
 
@@ -36,6 +37,7 @@ export function CloudComputerControl(props: {
   reselect?: boolean;
 }) {
   const [setup, setSetup] = useState(false);
+  const webSetup = useWebSetup();
   const [menuOpen, setMenuOpen] = useState(false);
   const devices = useQuery({
     queryKey: ["den", "cloud-computer-setup", props.org, props.scope],
@@ -103,9 +105,9 @@ export function CloudComputerControl(props: {
         }
         if (computers.some(row => row.id === id && row.selectable)) props.onSelect(id);
       }}
-      unbound={{ label: props.label, status: props.status, onClear: props.clear, reselect: props.reselect,
+      unbound={{ label: webSetup && props.label === "No computer" ? "Chat" : props.label, status: props.status, onClear: props.clear, reselect: props.reselect,
         empty: "No computers shared with Cloud chats. Choose Add computer for setup." }}
-      onAddComputer={() => setSetup(true)} pending={props.pending} loading={props.loading} error={props.error}
+      onAddComputer={() => webSetup ? webSetup.open("desktop") : setSetup(true)} pending={props.pending} loading={props.loading} error={props.error}
       lockedReason={props.lockedReason} onRetry={props.refresh} onOpenChange={open => { setMenuOpen(open); if (open) props.refresh(); }} />
     <ComputerSetupDialog open={setup} onOpenChange={setSetup} setupInstructions={steps}
       onRegisterSandbox={supportsRegistration(props.client) ? () => { setSetup(false); setRegister(true); } : undefined}

@@ -158,6 +158,19 @@ test("Free Auto fills an empty catalog but does not displace configured models o
   await assert.rejects(createCloudChatCatalog({ ...options, gatewayModels: async () => { throw new Error("outage") }, freeAvailable: async () => true })(actor), /cloud_catalog_unavailable/)
 })
 
+test("an empty catalog distinguishes a failed allowance check from a confirmed refusal", async () => {
+  const configured = fixtureModel("Configured")
+  const options = { configuredModelId: () => configured.id, gatewayModels: async () => [], gatewayModelConfigs: async () => new Map() }
+  const outage = async () => { throw new Error("free_accounting_unavailable") }
+  const refused = async () => { throw new Error("funded_model_account_suspended") }
+  for (const source of ["freeAvailable", "paidAvailable"]) {
+    await assert.rejects(createCloudChatCatalog({ ...options, [source]: outage })(actor), /cloud_catalog_unavailable/)
+    await assert.rejects(createCloudChatCatalog({ ...options, [source]: refused })(actor), /no_models_available/)
+  }
+  const free = await createCloudChatCatalog({ ...options, freeAvailable: async () => true, paidAvailable: outage })(actor)
+  assert.equal(free.modelId, "openwork-free-auto")
+})
+
 test("local model fixtures mark model facts unknown without reading gateway state", async () => {
   const { reads, configReads, catalog } = fixture(" local-test ", [])
   assert.deepEqual(await catalog(actor), {

@@ -16,6 +16,23 @@ import { TemporaryAuthNotice } from "./temporary-auth-notice";
 import { MemberAuthCheckError } from "./member-auth-guard";
 import { DenButton } from "./ui/button";
 
+function WebAccountChoice() {
+  const { user, authBusy, authError, webSignInStep, signOut, continueWebSignIn } = useDenFlow();
+  const retry = webSignInStep === "retry";
+  return (
+    <div className="grid gap-4">
+      <h1 className="den-title-lg">Continue to OpenWork?</h1>
+      <p className="den-copy [overflow-wrap:anywhere]">You’re signed in as {user?.email}.</p>
+      {retry && <p role="alert" className="den-copy">{authError}</p>}
+      <div className="grid gap-2">
+        <DenButton type="button" className="min-h-11" disabled={authBusy} onClick={continueWebSignIn}>{retry ? "Try again" : "Continue"}</DenButton>
+        <DenButton type="button" className="min-h-11" variant="secondary" loading={authBusy} onClick={() => void signOut()}>Use a different account</DenButton>
+      </div>
+      <p className="text-xs text-[var(--dls-text-secondary)]">Switching accounts signs you out of the dashboard in this browser.</p>
+    </div>
+  );
+}
+
 function WebsiteSignInConfirmation() {
   const { user, authError, webAuthConfirmation, confirmWebAuthHandoff, cancelWebAuthHandoff } = useDenFlow();
   if (!webAuthConfirmation) {
@@ -77,7 +94,7 @@ export function AuthScreen({ agentSignIn = false }: { agentSignIn?: boolean }) {
   const router = useRouter();
   const pathname = usePathname();
   const routingRef = useRef(false);
-  const { user, runtimeConfigLoaded, sessionHydrated, memberAuthCheckStatus, desktopAuthRequested, setupPending, authError, webAuthRequested, webAuthConfirmation, resolveUserLandingRoute } = useDenFlow();
+  const { user, runtimeConfigLoaded, sessionHydrated, memberAuthCheckStatus, desktopAuthRequested, setupPending, authError, webAuthRequested, webSignInStep, webAuthConfirmation, resolveUserLandingRoute } = useDenFlow();
   const hasResolvedSession = runtimeConfigLoaded && sessionHydrated && Boolean(user) && !authError && (!desktopAuthRequested || setupPending) && !webAuthRequested;
 
   useEffect(() => {
@@ -110,6 +127,7 @@ export function AuthScreen({ agentSignIn = false }: { agentSignIn?: boolean }) {
   return (
     <SetupFrame
       step="account"
+      single={webAuthRequested}
       panelVisual={<OnboardingTexture />}
       title=""
       description="One account for your desktop, your tools, and your team."
@@ -122,7 +140,9 @@ export function AuthScreen({ agentSignIn = false }: { agentSignIn?: boolean }) {
             <SessionStatusPanel mode="checking" />
           ) : webAuthConfirmation && user ? (
             <WebsiteSignInConfirmation />
-          ) : hasResolvedSession ? (
+          ) : webSignInStep === "choose" || webSignInStep === "retry" ? (
+            <WebAccountChoice />
+          ) : hasResolvedSession || webSignInStep === "returning" ? (
             <SessionStatusPanel mode="redirecting" />
           ) : (
             <div className="grid gap-5">

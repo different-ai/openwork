@@ -62,13 +62,17 @@ function cellConfig(): CellConfig | null {
   return { origin: url.origin, token, modelId }
 }
 
+export function cloudChatConfigured() {
+  return cellConfig() !== null
+}
+
 function ownerKey({ organizationId, userId }: Scope): string | null {
   const id = /^[a-zA-Z0-9_-]+$/
   return id.test(organizationId) && id.test(userId) ? `${organizationId}:${userId}` : null
 }
 
 function cellPathKind(path: string): string {
-  if (["/computers", "/api/event", "/api/model", "/api/session", "/api/session/active"].includes(path)) return path
+  if (["/internal/capabilities", "/computers", "/api/event", "/api/model", "/api/session", "/api/session/active"].includes(path)) return path
   if (/^\/files\/[^/]+\/[^/]+\/\d+$/.test(path)) return "/files/:id/:messageId/:index"
   if (/^\/live\/[^/]+$/.test(path)) return "/live/:id"
   const binding = /^\/binding\/[^/]+(\/file(?:\/target)?)?$/.exec(path)
@@ -132,6 +136,29 @@ async function requestCell(
   await response.body?.cancel().catch(() => { init?.signal?.throwIfAborted() })
   logFailure("cell_status", response.status)
   return Response.json(RUNTIME_FAILED, { status: 503 })
+}
+
+const capabilities = z.object({ fileContinuation: z.boolean(), refreshModels: z.boolean() })
+const previousWorkerRouteMissing = z.object({ error: z.literal("not_found") })
+export type ChatCellCapabilities = z.infer<typeof capabilities>
+
+export async function chatCellCapabilities(scope: Scope): Promise<ChatCellCapabilities | null> {
+  const config = cellConfig()
+  const owner = ownerKey(scope)
+  if (!config || !owner) return null
+  try {
+    const response = await requestCell(config, owner, "/internal/capabilities", {}, { lifetimeMs: 2500 })
+    if (!response.body) return null
+    const bytes = await readBoundedBody(response.body, 1024)
+    if (!bytes) return null
+    const body: unknown = JSON.parse(new TextDecoder().decode(bytes))
+    if (response.status === 404 && previousWorkerRouteMissing.safeParse(body).success) {
+      return { fileContinuation: false, refreshModels: false }
+    }
+    return response.status === 200 ? capabilities.safeParse(body).data ?? null : null
+  } catch {
+    return null
+  }
 }
 
 export async function chatCellHistoryRequest(scope: Scope, payload: WebHistoryRequest, signal?: AbortSignal): Promise<Response> {
@@ -348,8 +375,9 @@ export function chatCellDeps(
   const clients = new WeakMap<RemoteSessionRuntime, RemoteSessionThreadClient>()
   return {
     ...deps,
-    cloudAvailable: () => cellConfig() !== null,
-    async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, model, files, agent, promptContext, delivery }) {
+    getOpenWorkWebAccess: deps.getCloudChatAccess ?? deps.getOpenWorkWebAccess,
+    cloudAvailable: cloudChatConfigured,
+    async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, continueAfterMessageId, model, files, agent, promptContext, delivery }) {
       if (files?.length && !allowStructuredAttachments(process.env.OPENWORK_REQUIRED_ATTACHMENT_RULES, scope.organizationId)) {
         return Response.json({ error: "attachments_denied", message: "Your organization does not allow attachments here." }, { status: 403 })
       }
@@ -407,7 +435,7 @@ export function chatCellDeps(
       return chatCellRequest(scope, `/api/session/${sessionId}/prompt`, {
         method: "POST",
         body: JSON.stringify({
-          id: messageId, text: prompt, expectedBindingRevision, files, imagePreviews, agent, documentText, promptContext, modelId,
+          id: messageId, text: prompt, expectedBindingRevision, continueAfterMessageId, files, imagePreviews, agent, documentText, promptContext, modelId,
           modelVariant: model?.variant, delivery: model?.variant && delivery === "steer" ? "queue" : delivery,
         }),
         signal: scope.signal,

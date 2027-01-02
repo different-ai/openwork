@@ -14,7 +14,7 @@ import { bootDen, field, summary, text, type Call, type Json, type Member, type 
 
 const serviceToken = randomBytes(32).toString("hex")
 const den = await bootDen({ http: true, env: {
-  DEN_DEPLOYMENT: "cloud", OPENWORK_CHAT_DEN_TOKEN: serviceToken,
+  DEN_DEPLOYMENT: "cloud", DEN_OPENWORK_WEB_ENABLED: "true", OPENWORK_CHAT_DEN_TOKEN: serviceToken,
   DEN_AUDIT_CAPTURE_ENABLED: "true", DEN_AUDIT_SELF_HOSTED_ENABLED: "true",
 } })
 after(() => den.close())
@@ -231,7 +231,18 @@ test("only the member's explicit Cloud chats grant lists and authorizes their re
   assert.deepEqual(await commandRows(), before)
 })
 
-test("a regular member dispatches once through Den; only the target runner can claim and complete the scoped read", async () => {
+test("a member without paid compute can use only their explicitly shared desktop", async (t) => {
+  const access = `/v1/admin/organizations/${orgId}/openwork-web-access`
+  const set = async (enabled: boolean) => ok(await den.asPlatformAdmin("PUT", access, { enabled, reason: "Chat access test" }))
+  await set(false)
+  t.after(() => set(true))
+  const web = ok(await asMember("GET", "/v1/billing/web"))
+  assert.equal(field(web, "billing", "stripe", "web", "memberHasAccess"), false)
+  assert.equal(field(web, "billing", "stripe", "web", "memberCanChat"), true)
+  for (const computerId of ["managed", `sandbox_${"a".repeat(64)}`]) {
+    const result = await internal("POST", execute, { ...payload(target.id, read, unusedFolder), computerId, folder: "/shared" })
+    assert.equal(field(ok(result, 403), "error"), "openwork_web_access_required")
+  }
   await report(cloudGrant)
   const request = begin(await bindingFolder())
   const id = await takePending()

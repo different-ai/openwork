@@ -11,7 +11,7 @@ if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { STORAGE_BASE_URL } = await import("../src/app/lib/den");
 const { DenAuthContext } = await import("../src/react-app/kernel/den-auth-context");
-const { DEPLOYMENT_FEATURE_STALE_MS, useDeploymentFeature } = await import("../src/react-app/domains/session/status/use-deployment-feature");
+const { DEPLOYMENT_FEATURE_STALE_MS, useDeploymentFeature } = await import("../src/react-app/kernel/use-deployment-feature");
 const { useDesktopFeature } = await import("../src/react-app/domains/session/status/use-desktop-feature");
 const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);

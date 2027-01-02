@@ -10,7 +10,6 @@ import { openWorkWebAccessRequiredPayload } from "../../openwork-web-access-erro
 import type { OpenWorkWebRuntimeAccessResolver } from "../../openwork-web-runtime-access.js"
 import { chatCellRequest } from "../../remote-sessions/chat-cell.js"
 import { cloudChatCatalog, publicCatalogModel } from "../../remote-sessions/cloud-catalog.js"
-import { CLOUD_FREE_MODEL_ID } from "../../remote-sessions/cloud-free-id.js"
 
 const describeMemberRoute = (options: DescribeRouteOptions & { "x-mcp": false }) => describeRoute(options)
 const fileParamsSchema = z.object({
@@ -72,7 +71,7 @@ export function registerCloudComposerRoutes<T extends { Variables: Partial<Organ
         const options = cloudChatComposerSchema.parse({
           modelId: catalog.modelId,
           agents: ["build", "plan"],
-          ...(catalog.modelId.startsWith("gwm_") || catalog.modelId === CLOUD_FREE_MODEL_ID ? { models: models.map(publicCatalogModel) } : {}),
+          ...(catalog.modelId.startsWith("gwm_") || models.some(model => model.provider) ? { models: models.map(publicCatalogModel) } : {}),
         })
         return c.json(options, 200)
       } catch (error) {

@@ -26,6 +26,7 @@ import {
   type DenUser,
 } from "../../../app/lib/den";
 import { exchangeHandoffAndSignIn } from "../../../app/lib/den-handoff";
+import { clearWebHandoffs } from "../../../app/lib/gateway-runtime";
 import { enterpriseActivationRequired } from "../../../app/lib/enterprise-activation";
 import { connectionDiagnosticHistory, type ConnectionDiagnosticReason, type ConnectionDiagnosticSource } from "../../../app/lib/connection-diagnostic-history";
 import { readOrgSelectionPending } from "../../../app/lib/den-sign-in-intent";
@@ -346,10 +347,11 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
 
     const checkSharedSession = () => {
       if (isDenSessionSnapshotCurrent(observed)) return;
+      if (observed.authToken !== readDenSettings().authToken) clearWebHandoffs();
       updateStatus("checking");
       setUser(null);
       updateVerifiedIdentity(null);
-      queryClient?.removeQueries({ queryKey: ["den"] });
+      queryClient?.removeQueries({ queryKey: ["den"], predicate: query => query.queryKey[1] !== "deployment-features" });
       handleSessionUpdated();
     };
     window.addEventListener("storage", checkSharedSession, true);

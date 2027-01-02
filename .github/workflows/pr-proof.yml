@@ -169,6 +169,14 @@ jobs:
           pnpm --filter @openwork/desktop exec node -e 'const fs = require("node:fs"); const binary = require("electron"); fs.accessSync(binary, fs.constants.X_OK); console.log("Electron executable is ready")'
       - name: Build local Den dependencies
         uses: ./.github/actions/den-deps
+      - name: Prepare the isolated Cloud chat host
+        if: matrix.spec == 'evals/proofs/assignment-chats.proof.test.ts' || matrix.spec == 'evals/proofs/phone-web-chat.proof.test.ts'
+        run: |
+          set -euo pipefail
+          bash ee/apps/headless-runner/scripts/workerd-install-linux.sh "$RUNNER_TEMP/bin"
+          npm install --prefix "$RUNNER_TEMP/chat-sdk" --ignore-scripts --no-audit --no-fund --no-package-lock --workspaces=false --save-exact @opencode/sdk@2.4.6 @opencode/plugin@2.4.6
+          echo "WORKERD_BIN=$RUNNER_TEMP/bin/workerd" >> "$GITHUB_ENV"
+          echo "NODE_PATH=$RUNNER_TEMP/chat-sdk/node_modules" >> "$GITHUB_ENV"
       - name: Run the selected changed spec on the PR head
         timeout-minutes: 20
         env:

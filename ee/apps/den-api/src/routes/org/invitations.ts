@@ -21,7 +21,7 @@ import { isEmailAllowedForOrganization, listAssignableRoles, removeOrganizationM
 import type { PermissionDatabase } from "@openwork-ee/den-db/permissions"
 import { resolveTeamActorInTransaction, teamGrantDecisionInTransaction, teamGrantsForbiddenResponse, roleAssignmentDeniedHeaders, roleAssignmentDeniedResponse, roleAssignmentDenial, roleAssignmentDenialInTransaction, type RoleAssignmentDenial } from "../../permissions/team-grants.js"
 import { resolvePermissionsForMember } from "../../permissions/resolve.js"
-import { getOrganizationSeatAddEligibility, getSeatPlanQuote } from "../../stripe-billing.js"
+import { chatInvitationCost, getOrganizationSeatAddEligibility, getSeatPlanQuote } from "../../stripe-billing.js"
 import { freePlanLimitReachedMessage, planLimitReachedMessage } from "../../organization-plan.js"
 import { seatPlanQuoteSchema } from "@openwork/types/den/billing-plans"
 import { DenEmailSendError, sendEmail } from "../../utils/email/send-email.js"
@@ -48,6 +48,8 @@ import {
 const inviteMemberSchema = z.object({
   email: z.string().email(),
   role: z.string().trim().min(1).max(64),
+  chatQuote: z.object({ additionalMonthly: z.number().int().nonnegative() }).optional()
+    .describe("The monthly increase shown for one new member in Web chat. Rechecked before saving."),
   teamId: denTypeIdSchema("team").nullable().optional().describe("Team to join when the invitation is accepted. Requires Manage teams and every permission the team grants. Omit to preserve a refreshed invitation's team; null clears it."),
 })
 const logger = appLogger.child({ component: "invitations" })
@@ -284,6 +286,14 @@ export async function createInvitationAction(
         .orderBy(desc(InvitationTable.createdAt))
         .for("update")
       const existingInvitation = existingInvitationRows.find((row) => row.status === "pending") ?? null
+      if (input.chatQuote) {
+        if (existingInvitation) return { status: "invitation_exists" as const }
+        const amount = await chatInvitationCost(payload.organization.id, tx)
+        if (amount === null || amount !== input.chatQuote.additionalMonthly ||
+          (amount > 0 && (!inviter.has("billing.view") || !inviter.has("billing.manage")))) {
+          return { status: "quote_changed" as const }
+        }
+      }
       const now = new Date()
       const reactivatesExpiredInvitation = Boolean(existingInvitation && existingInvitation.expiresAt <= now)
 
@@ -444,6 +454,13 @@ export async function createInvitationAction(
 
     if (invitationWrite.status === "invalid_team") return c.json({ error: "invalid_request", message: "Choose a team in this organization that is not managed by your identity provider." }, 400)
 
+    if (invitationWrite.status === "quote_changed" || invitationWrite.status === "invitation_exists") {
+      return c.json({
+        error: invitationWrite.status,
+        message: invitationWrite.status === "quote_changed" ? "Review the latest invitation cost and permissions."
+          : "This address already has an invitation. Check it in Members.",
+      }, 409)
+    }
     if (invitationWrite.status === "member_exists") {
       return c.json({
         error: "member_exists",
@@ -711,7 +728,7 @@ export function registerOrgInvitationRoutes<T extends { Variables: OrgRouteVaria
         402: jsonResponse("A seat subscription is required before inviting more members. The body includes billingUrl, where an owner starts seat billing.", invitePaymentRequiredSchema),
         403: jsonResponse("The caller needs the Invite people permission and a recent sign-in. Inviting with a role other than member also needs Change member roles, and with Permissions on inviting an admin needs every Admin permission; reusing an invitation with Admin team access needs Manage Admin teams.", forbiddenSchema),
         404: jsonResponse("The organization could not be found.", notFoundSchema),
-        409: jsonResponse("The email address is outside this workspace's allowed domains, or the plan OpenWork set for this workspace has no room for another user.", z.union([inviteEmailDomainNotAllowedSchema, inviteOrgLimitReachedSchema])),
+        409: jsonResponse("An existing invitation or member, a changed price, the workspace’s email policy or its plan prevents this invitation.", z.union([inviteEmailDomainNotAllowedSchema, inviteOrgLimitReachedSchema, z.object({ error: z.enum(["quote_changed", "invitation_exists", "member_exists"]), message: z.string() })])),
         502: jsonResponse("The invitation was saved but no email was sent, or sending could not be confirmed. Submitting the same email again reuses the invitation and sends again.", invitationEmailFailedSchema),
       },
     }),

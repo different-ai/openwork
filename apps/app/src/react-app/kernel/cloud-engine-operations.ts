@@ -94,7 +94,7 @@ export function createCloudEngineOperations(input: {
       return { id: chat.sessionId, title: chat.title, time: { created, updated: created } }
     },
 
-    async prompt({ sessionID: sessionId, messageID, text, context, files: parts, agent, model, variant, expectedBindingRevision, delivery, signal }) {
+    async prompt({ sessionID: sessionId, messageID, text, context, files: parts, agent, model, variant, expectedBindingRevision, continueAfterMessageId, delivery, signal }) {
       assertActive()
       const files = cloudFilesFromParts(parts)
       const pickedAgent = cloudTurnAgent(agent)
@@ -114,7 +114,7 @@ export function createCloudEngineOperations(input: {
       let payload: unknown
       try {
         payload = await client.remoteSessionAction(orgId, "send",
-          cloudChatSendInput({ sessionId, messageId, expectedBindingRevision: revision, turn, delivery }), signal)
+          cloudChatSendInput({ sessionId, messageId, expectedBindingRevision: revision, continueAfterMessageId, turn, delivery }), signal)
       } catch (error) {
         throw cloudSendError(denRequestFailure(error), messageId, error instanceof DenApiError ? error.status : undefined)
       }

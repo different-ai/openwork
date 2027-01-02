@@ -58,8 +58,9 @@ import type { Parts as P54 } from "./parts/switcher"
 import type { Parts as P55 } from "./parts/task-starters"
 import type { Parts as P56 } from "./parts/tools"
 import type { Parts as P57 } from "./parts/usage"
+import type { Parts as P58 } from "./parts/web-setup"
 
-export type Parts = P0 & P1 & P2 & P3 & P4 & P5 & P6 & P7 & P8 & P9 & P10 & P11 & P12 & P13 & P14 & P15 & P16 & P17 & P18 & P19 & P20 & P21 & P22 & P23 & P24 & P25 & P26 & P27 & P28 & P29 & P30 & P31 & P32 & P33 & P34 & P35 & P36 & P37 & P38 & P39 & P40 & P41 & P42 & P43 & P44 & P45 & P46 & P47 & P48 & P49 & P50 & P51 & P52 & P53 & P54 & P55 & P56 & P57
+export type Parts = P0 & P1 & P2 & P3 & P4 & P5 & P6 & P7 & P8 & P9 & P10 & P11 & P12 & P13 & P14 & P15 & P16 & P17 & P18 & P19 & P20 & P21 & P22 & P23 & P24 & P25 & P26 & P27 & P28 & P29 & P30 & P31 & P32 & P33 & P34 & P35 & P36 & P37 & P38 & P39 & P40 & P41 & P42 & P43 & P44 & P45 & P46 & P47 & P48 & P49 & P50 & P51 & P52 & P53 & P54 & P55 & P56 & P57 & P58
 export type UI = {
   activity?: {
     when?: PartCondition
@@ -823,6 +824,7 @@ export type UI = {
       symbol?: PartChange<Parts["composer.remoteAccess.symbol"], false>
     }
     submit?: PartChange<Parts["composer.submit"], true>
+    submitControl?: PartChange<Parts["composer.submitControl"], true>
     suggestions?: {
       when?: PartCondition
       mention?: PartChange<Parts["composer.suggestions.mention"], true> & {
@@ -1087,6 +1089,12 @@ export type UI = {
   }
   dashboard?: {
     when?: PartCondition
+    billing?: {
+      when?: PartCondition
+      receiptPending?: PartChange<Parts["dashboard.billing.receiptPending"], true>
+      receiptWorkspace?: PartChange<Parts["dashboard.billing.receiptWorkspace"], true>
+      webCheckout?: PartChange<Parts["dashboard.billing.webCheckout"], true>
+    }
     body?: PartChange<Parts["dashboard.body"], true>
     docs?: PartChange<Parts["dashboard.docs"], false>
     download?: PartChange<Parts["dashboard.download"], true>
@@ -2113,6 +2121,82 @@ export type UI = {
       when?: PartCondition
       addToChat?: PartChange<Parts["session.selection.addToChat"], false>
       askInSideChat?: PartChange<Parts["session.selection.askInSideChat"], false>
+    }
+    webSetup?: PartChange<Parts["session.webSetup"], true> & {
+      account?: PartChange<Parts["session.webSetup.account"], true>
+      addDraft?: PartChange<Parts["session.webSetup.addDraft"], true>
+      addresses?: PartChange<Parts["session.webSetup.addresses"], true>
+      app?: PartChange<Parts["session.webSetup.app"], false>
+      authorization?: PartChange<Parts["session.webSetup.authorization"], true>
+      back?: PartChange<Parts["session.webSetup.back"], false>
+      billing?: PartChange<Parts["session.webSetup.billing"], true>
+      cancelPayment?: PartChange<Parts["session.webSetup.cancelPayment"], true>
+      catalog?: PartChange<Parts["session.webSetup.catalog"], false>
+      chat?: PartChange<Parts["session.webSetup.chat"], false>
+      checkPayment?: PartChange<Parts["session.webSetup.checkPayment"], true>
+      computerReturn?: PartChange<Parts["session.webSetup.computerReturn"], true>
+      confirmInvite?: PartChange<Parts["session.webSetup.confirmInvite"], true>
+      connect?: PartChange<Parts["session.webSetup.connect"], false>
+      connectAdmin?: PartChange<Parts["session.webSetup.connectAdmin"], true>
+      connectCheck?: PartChange<Parts["session.webSetup.connectCheck"], true>
+      connectContinue?: PartChange<Parts["session.webSetup.connectContinue"], true>
+      connectLibrary?: PartChange<Parts["session.webSetup.connectLibrary"], true>
+      connectRetry?: PartChange<Parts["session.webSetup.connectRetry"], true>
+      connectReturn?: PartChange<Parts["session.webSetup.connectReturn"], true>
+      connectSkip?: PartChange<Parts["session.webSetup.connectSkip"], true>
+      continueOn?: PartChange<Parts["session.webSetup.continueOn"], false>
+      copy?: PartChange<Parts["session.webSetup.copy"], false>
+      desktopLink?: PartChange<Parts["session.webSetup.desktopLink"], true>
+      dialog?: PartChange<Parts["session.webSetup.dialog"], true>
+      dismissPayment?: PartChange<Parts["session.webSetup.dismissPayment"], true>
+      download?: PartChange<Parts["session.webSetup.download"], false>
+      draft?: PartChange<Parts["session.webSetup.draft"], false>
+      email?: PartChange<Parts["session.webSetup.email"], false>
+      fileCloud?: PartChange<Parts["session.webSetup.fileCloud"], true>
+      fileDesktop?: PartChange<Parts["session.webSetup.fileDesktop"], true>
+      fileRefresh?: PartChange<Parts["session.webSetup.fileRefresh"], true>
+      fileSkip?: PartChange<Parts["session.webSetup.fileSkip"], true>
+      fileTask?: PartChange<Parts["session.webSetup.fileTask"], true>
+      greeting?: PartChange<Parts["session.webSetup.greeting"], false>
+      heading?: PartChange<Parts["session.webSetup.heading"], false>
+      hide?: PartChange<Parts["session.webSetup.hide"], false>
+      host?: PartChange<Parts["session.webSetup.host"], true>
+      invitation?: PartChange<Parts["session.webSetup.invitation"], true>
+      invite?: PartChange<Parts["session.webSetup.invite"], true>
+      keepChatting?: PartChange<Parts["session.webSetup.keepChatting"], true>
+      members?: PartChange<Parts["session.webSetup.members"], true>
+      offer?: PartChange<Parts["session.webSetup.offer"], false>
+      open?: PartChange<Parts["session.webSetup.open"], false>
+      optional?: PartChange<Parts["session.webSetup.optional"], false>
+      ownComputer?: PartChange<Parts["session.webSetup.ownComputer"], true>
+      paymentReturn?: PartChange<Parts["session.webSetup.paymentReturn"], true>
+      progress?: PartChange<Parts["session.webSetup.progress"], false>
+      purchase?: PartChange<Parts["session.webSetup.purchase"], true>
+      recovery?: PartChange<Parts["session.webSetup.recovery"], true>
+      retryPayment?: PartChange<Parts["session.webSetup.retryPayment"], true>
+      review?: PartChange<Parts["session.webSetup.review"], true>
+      reviewPayment?: PartChange<Parts["session.webSetup.reviewPayment"], true>
+      search?: PartChange<Parts["session.webSetup.search"], false>
+      signIn?: PartChange<Parts["session.webSetup.signIn"], true>
+      signUp?: PartChange<Parts["session.webSetup.signUp"], true>
+      skipDraft?: PartChange<Parts["session.webSetup.skipDraft"], true>
+      slack?: PartChange<Parts["session.webSetup.slack"], true>
+      slackCancel?: PartChange<Parts["session.webSetup.slackCancel"], true>
+      slackCheck?: PartChange<Parts["session.webSetup.slackCheck"], true>
+      slackConfirm?: PartChange<Parts["session.webSetup.slackConfirm"], true>
+      slackOpen?: PartChange<Parts["session.webSetup.slackOpen"], true>
+      slackPreview?: PartChange<Parts["session.webSetup.slackPreview"], true>
+      slackReview?: PartChange<Parts["session.webSetup.slackReview"], true>
+      slackShare?: PartChange<Parts["session.webSetup.slackShare"], true>
+      slackSkip?: PartChange<Parts["session.webSetup.slackSkip"], true>
+      start?: PartChange<Parts["session.webSetup.start"], true>
+      startComputer?: PartChange<Parts["session.webSetup.startComputer"], true>
+      starter?: PartChange<Parts["session.webSetup.starter"], false>
+      starters?: PartChange<Parts["session.webSetup.starters"], false>
+      step?: PartChange<Parts["session.webSetup.step"], false>
+      texture?: PartChange<Parts["session.webSetup.texture"], false>
+      useOwn?: PartChange<Parts["session.webSetup.useOwn"], true>
+      welcomeBack?: PartChange<Parts["session.webSetup.welcomeBack"], true>
     }
   }
   settings?: {
@@ -5397,4 +5481,83 @@ export const partDefinitions = {
   "tools.todoWrite.result": { fields: [], data: ["failed","running"], preserve: true },
   "tools.lsp.result": { fields: [], data: ["failed","running"], preserve: true },
   "settings.providers.row.usage.quota": { fields: [], data: [], preserve: true },
+  "session.webSetup.fileTask": { fields: [], data: [], preserve: true },
+  "session.webSetup.continueOn": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "session.webSetup.useOwn": { fields: [], data: [], preserve: true },
+  "session.webSetup.fileDesktop": { fields: [], data: [], preserve: true },
+  "session.webSetup.fileCloud": { fields: [], data: [], preserve: true },
+  "session.webSetup.fileRefresh": { fields: [], data: [], preserve: true },
+  "session.webSetup.fileSkip": { fields: [], data: [], preserve: true },
+  "session.webSetup.slack": { fields: [], data: [], preserve: true },
+  "session.webSetup.slackReview": { fields: [], data: [], preserve: true },
+  "session.webSetup.slackOpen": { fields: [], data: [], preserve: true },
+  "session.webSetup.slackCheck": { fields: [], data: [], preserve: true },
+  "session.webSetup.slackSkip": { fields: [], data: [], preserve: true },
+  "session.webSetup.slackShare": { fields: [], data: [], preserve: true },
+  "session.webSetup.slackPreview": { fields: [], data: [], preserve: true },
+  "session.webSetup.slackConfirm": { fields: [], data: [], preserve: true },
+  "session.webSetup.slackCancel": { fields: [], data: [], preserve: true },
+  "session.webSetup.host": { fields: [], data: [], preserve: true },
+  "session.webSetup.dialog": { fields: [], data: [], preserve: true },
+  "session.webSetup": { fields: [], data: ["phone"], preserve: true },
+  "session.webSetup.texture": { fields: ["visible"], data: [], preserve: false },
+  "session.webSetup.starters": { fields: ["visible"], data: [], preserve: false },
+  "session.webSetup.welcomeBack": { fields: [], data: [], preserve: true },
+  "session.webSetup.signIn": { fields: [], data: [], preserve: true },
+  "session.webSetup.signUp": { fields: [], data: [], preserve: true },
+  "session.webSetup.addDraft": { fields: [], data: [], preserve: true },
+  "session.webSetup.skipDraft": { fields: [], data: [], preserve: true },
+  "session.webSetup.open": { fields: ["action","label","visible"], data: ["invoke","label"], preserve: false },
+  "session.webSetup.hide": { fields: ["action","label","visible"], data: ["invoke","label"], preserve: false },
+  "session.webSetup.heading": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "session.webSetup.progress": { fields: ["visible"], data: ["completed","total"], preserve: false },
+  "session.webSetup.back": { fields: ["action","label","visible"], data: ["invoke","label"], preserve: false },
+  "session.webSetup.step": { fields: ["label","visible"], data: ["done","expanded","label"], preserve: false },
+  "session.webSetup.chat": { fields: ["action","label","visible"], data: ["invoke","label"], preserve: false },
+  "session.webSetup.connect": { fields: ["action","label","visible"], data: ["invoke","label"], preserve: false },
+  "session.webSetup.app": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
+  "session.webSetup.catalog": { fields: ["action","label","visible"], data: ["invoke","label"], preserve: false },
+  "session.webSetup.search": { fields: ["placeholder","visible"], data: ["placeholder"], preserve: false },
+  "session.webSetup.connectReturn": { fields: [], data: [], preserve: true },
+  "session.webSetup.connectAdmin": { fields: [], data: [], preserve: true },
+  "session.webSetup.connectLibrary": { fields: [], data: [], preserve: true },
+  "session.webSetup.connectContinue": { fields: [], data: [], preserve: true },
+  "session.webSetup.connectCheck": { fields: [], data: [], preserve: true },
+  "session.webSetup.connectRetry": { fields: [], data: [], preserve: true },
+  "session.webSetup.connectSkip": { fields: [], data: [], preserve: true },
+  "session.webSetup.addresses": { fields: [], data: [], preserve: true },
+  "session.webSetup.members": { fields: [], data: [], preserve: true },
+  "session.webSetup.billing": { fields: [], data: [], preserve: true },
+  "session.webSetup.invite": { fields: [], data: [], preserve: true },
+  "session.webSetup.confirmInvite": { fields: [], data: [], preserve: true },
+  "session.webSetup.desktopLink": { fields: [], data: [], preserve: true },
+  "session.webSetup.download": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "session.webSetup.copy": { fields: ["action","label","visible"], data: ["invoke","label"], preserve: false },
+  "session.webSetup.email": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "session.webSetup.optional": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "session.webSetup.offer": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "session.webSetup.startComputer": { fields: [], data: [], preserve: true },
+  "session.webSetup.start": { fields: [], data: [], preserve: true },
+  "session.webSetup.computerReturn": { fields: [], data: [], preserve: true },
+  "session.webSetup.checkPayment": { fields: [], data: [], preserve: true },
+  "session.webSetup.cancelPayment": { fields: [], data: [], preserve: true },
+  "session.webSetup.retryPayment": { fields: [], data: [], preserve: true },
+  "session.webSetup.dismissPayment": { fields: [], data: [], preserve: true },
+  "session.webSetup.paymentReturn": { fields: [], data: [], preserve: true },
+  "session.webSetup.ownComputer": { fields: [], data: [], preserve: true },
+  "session.webSetup.reviewPayment": { fields: [], data: [], preserve: true },
+  "session.webSetup.keepChatting": { fields: [], data: [], preserve: true },
+  "dashboard.billing.webCheckout": { fields: [], data: [], preserve: true },
+  "dashboard.billing.receiptWorkspace": { fields: [], data: [], preserve: true },
+  "dashboard.billing.receiptPending": { fields: [], data: [], preserve: true },
+  "composer.submitControl": { fields: [], data: [], preserve: true },
+  "session.webSetup.starter": { fields: ["action","label","visible"], data: ["invoke","label"], preserve: false },
+  "session.webSetup.draft": { fields: ["action","label","visible"], data: ["invoke","label"], preserve: false },
+  "session.webSetup.greeting": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "session.webSetup.account": { fields: [], data: [], preserve: true },
+  "session.webSetup.recovery": { fields: [], data: [], preserve: true },
+  "session.webSetup.invitation": { fields: [], data: [], preserve: true },
+  "session.webSetup.purchase": { fields: [], data: [], preserve: true },
+  "session.webSetup.authorization": { fields: [], data: [], preserve: true },
+  "session.webSetup.review": { fields: [], data: [], preserve: true },
 } as const

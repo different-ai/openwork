@@ -206,6 +206,13 @@ try {
   relay.listen(Number(address.port), address.hostname)
   await once(relay, "listening")
   await boot()
+  assert.deepEqual(await json("/internal/capabilities"), { fileContinuation: true, refreshModels: true })
+  const unlisted = await fetch(`http://127.0.0.1:${port}/internal/capabilities`, {
+    headers: { "x-openwork-chat-owner": `org_${"3".repeat(26)}:usr_${"2".repeat(26)}`, authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(5_000),
+  })
+  assert.equal(unlisted.status, 401)
+  await unlisted.body?.cancel()
   const verifyHistory = await importLongChat()
   const created = await json("/api/session", { id: sessionId, title: "Connector continuity fixture", model: { providerID: "openwork", id: model.id } })
   assert.equal(created.data.id, sessionId)

@@ -83,6 +83,7 @@ import {
   OrganizationRoleTable,
   OrganizationTable,
   OrganizationWebOriginTable,
+  OrgProductCheckoutTable,
   OrgSubscriptionTable,
   PermissionSetPermissionTable,
   PermissionSetTable,
@@ -661,6 +662,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
         await unlessResumeTableMissing("headless_resume_revocation", () => tx.delete(HeadlessResumeRevocationTable).where(eq(HeadlessResumeRevocationTable.organizationId, organizationId)))
         await tx.delete(TeamTable).where(eq(TeamTable.organizationId, organizationId))
 
+        await tx.delete(OrgProductCheckoutTable).where(eq(OrgProductCheckoutTable.organizationId, organizationId))
         await tx.delete(OrgSubscriptionTable).where(eq(OrgSubscriptionTable.organization_id, organizationId))
         await tx.delete(FreeAutoLimitEventTable).where(eq(FreeAutoLimitEventTable.organization_id, organizationId))
         await tx.delete(FreeAutoPurchaseTable).where(eq(FreeAutoPurchaseTable.organization_id, organizationId))

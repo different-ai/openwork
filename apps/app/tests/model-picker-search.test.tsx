@@ -53,7 +53,7 @@ async function mount(query: string, options = [claude, sol, unrelated], mediaCap
   return { host, render, onQueryChange };
 }
 
-type CloudCatalogProps = Pick<Parameters<typeof ModelSelect>[0], "cloudCatalogState" | "cloudCatalogMessage" | "onRetryCloudCatalog" | "fallbackOptions">;
+type CloudCatalogProps = Pick<Parameters<typeof ModelSelect>[0], "cloudCatalogState" | "cloudCatalogMessage" | "onRetryCloudCatalog" | "fallbackOptions" | "sessionId">;
 
 async function mountCloudCatalog(props: CloudCatalogProps, initiallyOpen = false) {
   const host = document.createElement("div");
@@ -98,6 +98,40 @@ test("ready cloud catalog allows choosing a model", async () => {
   expect(row).toBeDefined();
   await act(async () => row?.click());
   expect(onChange).toHaveBeenCalledWith({ providerID: claude.providerID, modelID: claude.modelID });
+});
+
+test("the hosted phone picker uses local marks and lets touch generate a single native click", async () => {
+  const original = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
+  const gateway = window.__OPENWORK_GATEWAY__;
+  cleanups.push(async () => {
+    if (original) Object.defineProperty(window.navigator, "userAgent", original);
+    else Reflect.deleteProperty(window.navigator, "userAgent");
+    if (gateway) window.__OPENWORK_GATEWAY__ = gateway;
+    else Reflect.deleteProperty(window, "__OPENWORK_GATEWAY__");
+  });
+  window.__OPENWORK_GATEWAY__ = { version: 1 };
+  Object.defineProperty(window.navigator, "userAgent", { value: "iPhone", configurable: true });
+  const paid = model("openwork", "deepseek/deepseek-v4-flash", "OpenWork: DeepSeek V4 Flash", "openwork");
+  const { onChange } = await mountCloudCatalog({ cloudCatalogState: "ready", fallbackOptions: [paid] }, true);
+  const row = cloudPicker()?.querySelector<HTMLElement>("[data-model-key]");
+  if (!row) throw new Error("Missing paid model");
+  expect(row.querySelector("img[src^=https]")).toBeNull();
+  const down = new PointerEvent("pointerdown", { pointerType: "touch", bubbles: true, cancelable: true });
+  await act(async () => { row.dispatchEvent(down); });
+  expect(down.defaultPrevented).toBe(false);
+  expect(onChange).not.toHaveBeenCalled();
+  await act(async () => row.click());
+  expect(onChange).toHaveBeenCalledTimes(1);
+});
+
+test("Use another model opens just the matching Cloud chat picker and waits for an explicit selection", async () => {
+  const { openAlternativeModelPicker } = await import("../src/app/lib/inference-access");
+  const { onChange } = await mountCloudCatalog({ sessionId: "chat", cloudCatalogState: "ready", fallbackOptions: [sol, claude] });
+  await act(async () => openAlternativeModelPicker("other"));
+  expect(cloudPicker()).toBeNull();
+  await act(async () => openAlternativeModelPicker("chat"));
+  expect(cloudPicker()).not.toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
 });
 
 test("cloud catalog error shows recovery and retries", async () => {

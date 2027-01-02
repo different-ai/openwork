@@ -98,7 +98,10 @@ export function autoAccessWallFromError(value: unknown, model?: ModelRef | null,
     const minimumVersion = Reflect.get(value, "minimumVersion");
     return typeof minimumVersion === "string" && minimumVersion.trim() ? { state: "update", minimumVersion, ...known } : { state: "update", ...known };
   }
-  if (["anonymous_limit_exceeded", "free_allowance_exhausted", "anonymous_new_identity_capped"].includes(code)) return { state: "limit", ...known };
+  if (["anonymous_limit_exceeded", "free_allowance_exhausted", "anonymous_new_identity_capped"].includes(code)) {
+    const resetsAt = z.iso.datetime().safeParse(Reflect.get(value, "resetsAt"));
+    return { state: "limit", ...known, ...(resetsAt.success && { resetsAt: resetsAt.data }) };
+  }
   if (["anonymous_capacity_exceeded", "anonymous_unavailable", "free_auto_busy"].includes(code)) return { state: "unavailable", ...known };
   if (model && isAutoModel(model)) {
     if (["free_member_unavailable", "free_inference_upstream_error", "free_inference_upstream_unavailable", "request_log_unavailable",

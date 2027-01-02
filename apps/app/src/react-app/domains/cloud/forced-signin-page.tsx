@@ -32,10 +32,16 @@ import { applyBrandAppName, readDesktopDistributionInfo } from "../../../app/lib
 import { DenSignInSurface } from "./den-signin-surface";
 import { tryOpenBrowserAuthUrl } from "./open-browser-auth";
 import { saveControlPlaneUrl } from "../settings/cloud/control-plane-url";
+import { isHostedPhone } from "@/app/lib/gateway-runtime";
+import type { ComponentType, ReactNode, Ref } from "react";
 
 export type ForcedSigninPageProps = {
   developerMode: boolean;
   updateNotice?: string | null;
+  phoneWelcome?: ComponentType<{
+    name: string; logo?: string | null; onContinue: (mode: "sign-in" | "sign-up") => void;
+    error?: string | null; busy: boolean; ref?: Ref<HTMLDivElement>; fallback: ReactNode;
+  }>;
 };
 
 function signinWebBaseUrl(baseUrl: string | null | undefined, activation: DenBootstrapConfig["enterpriseActivation"]) {
@@ -56,7 +62,7 @@ function signinWebBaseUrl(baseUrl: string | null | undefined, activation: DenBoo
   return savedBaseUrl;
 }
 
-export function ForcedSigninPage({ developerMode, updateNotice }: ForcedSigninPageProps) {
+export function ForcedSigninPage({ developerMode, updateNotice, phoneWelcome: PhoneWelcome }: ForcedSigninPageProps) {
   const signinRef = useOnboardingStep("signin");
   const platform = usePlatform();
   const denAuth = useDenAuth();
@@ -88,11 +94,15 @@ export function ForcedSigninPage({ developerMode, updateNotice }: ForcedSigninPa
   }, [baseUrl, platform]);
 
   const openBrowserAuth = useCallback(
-    (mode: "sign-in" | "sign-up") => {
+    (mode: "sign-in" | "sign-up", sameTab = false) => {
       captureOnboardingEvent("onboarding_signin_selected", { choice: mode === "sign-in" ? "sign_in" : "sign_up" });
       const url = buildDenAuthUrl(baseUrl, mode);
       clearSignInReturnTarget();
       markDesktopSignInInitiated();
+      if (sameTab) {
+        window.location.assign(url);
+        return;
+      }
       setSigninFallbackUrl(url);
       setStatusMessage(
         mode === "sign-up"
@@ -281,7 +291,7 @@ export function ForcedSigninPage({ developerMode, updateNotice }: ForcedSigninPa
     };
   }, []);
 
-  return (
+  const signin = (
     <DenSignInSurface
       ref={signinRef}
       variant="fullscreen"
@@ -320,4 +330,8 @@ export function ForcedSigninPage({ developerMode, updateNotice }: ForcedSigninPa
       }}
     />
   );
+
+  if (!PhoneWelcome || !isHostedPhone() || !new URL(buildDenAuthUrl(baseUrl, "sign-in")).searchParams.has("webAuth")) return signin;
+  return <PhoneWelcome ref={signinRef} name={appName} logo={bootstrap.brandLogoUrl} fallback={signin}
+    onContinue={mode => openBrowserAuth(mode, true)} busy={authBusy || denAuth.status === "checking"} error={authError ?? denAuth.error} />;
 }

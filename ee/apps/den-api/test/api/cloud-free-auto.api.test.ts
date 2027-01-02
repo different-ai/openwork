@@ -2,11 +2,12 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Hono } from "hono"
 import { eq } from "@openwork-ee/den-db/drizzle"
-import { AuthUserTable } from "@openwork-ee/den-db/schema"
+import { AuthUserTable, InferenceFreeUsageBucketTable as Bucket } from "@openwork-ee/den-db/schema"
+import { freeInferenceDigest } from "@openwork-ee/utils/free-inference-digest"
 import { createGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { CLOUD_CHAT_FREE_GRANT_HEADER, MEMBER_FREE_RESPONSES_PATH } from "@openwork/free-auto"
-import { INFERENCE_FREE_MODEL_ID } from "@openwork/types/den/inference"
+import { freeInferenceWindow, INFERENCE_FREE_MODEL_ID } from "@openwork/types/den/inference"
 import { CLOUD_FREE_MODEL_ID } from "../../src/remote-sessions/cloud-free-id.js"
 import { bootDen, field, summary } from "./harness.js"
 
@@ -45,7 +46,8 @@ test("an eligible Web member without providers can use Free Auto through the aut
   t.after(async () => { if ("end" in client) await client.end() })
   const config = readAutoConfig(settings)
   let calls = 0
-  const handler = createFreeMemberHandler({ config, store: createFreeAllowanceStore(config, "member", db),
+  const store = createFreeAllowanceStore(config, "member", db)
+  const handler = createFreeMemberHandler({ config, store,
     requireDesktop: () => true, findMember: key => findMemberFreePrincipal(key, db),
     defaultPinned: principal => readFreePrincipalDefaultPinned(principal, db), fetch: async () => {
       calls++
@@ -70,6 +72,28 @@ test("an eligible Web member without providers can use Free Auto through the aut
   assert.equal(reply.status, 200, await reply.clone().text())
   assert.equal(reply.headers.has(CLOUD_CHAT_FREE_GRANT_HEADER), false)
   assert.equal((await reply.json()).status, "completed")
+  const denied = t.mock.method(store, "admit", async () => ({ ok: false, code: "anonymous_limit_exceeded" }))
+  const limit = await send()
+  assert.equal(limit.status, 429)
+  assert.equal(limit.headers.get("x-openwork-error-code"), "free_allowance_exhausted")
+  assert.equal(limit.headers.get("x-openwork-usage-state"), "blocked")
+  assert.equal(limit.headers.get("x-should-retry"), "false")
+  assert.equal((await limit.json()).error.code, "free_allowance_exhausted")
+  const { env } = await import("../../src/env.js")
+  const identity = freeInferenceDigest("member", owner.userId)
+  const { start, end } = freeInferenceWindow(new Date())
+  await db.insert(Bucket).values({
+    id: freeInferenceDigest("free", ["usage", "member", identity, "weekly", start.toISOString()].join(":")),
+    identity_hash: identity, window_start_at: start, window_end_at: end,
+    limit_amount: env.inferenceFree.weeklyLimitAmount, used_amount: env.inferenceFree.weeklyLimitAmount,
+  }).onDuplicateKeyUpdate({ set: { used_amount: env.inferenceFree.weeklyLimitAmount } })
+  assert.equal(field((await composer()).body, "modelId"), CLOUD_FREE_MODEL_ID)
+  const preflight = await send()
+  assert.equal(preflight.status, 429)
+  assert.equal(preflight.headers.get("x-openwork-limit-reset-at"), end.toISOString())
+  assert.equal(preflight.headers.get("x-should-retry"), "false")
+  assert.equal((await preflight.json()).error.code, "free_allowance_exhausted")
+  assert.equal(denied.mock.callCount(), 1, "an exhausted personal allowance must stop before gateway dispatch")
   await verify(false)
   assert.equal((await composer()).status, 409)
   assert.equal((await send()).status, 403)

@@ -95,19 +95,33 @@ test("a member can start two assignments and reopen the original private chats",
     await user.screenshot();
     await user.click(button(`Stop: ${launch}`));
     const stopped = await seeStatus(launch, /^(Idle|Stopped)$/, 5_000);
+    if (stopped === "Stopped") await user.see({ text: /1 idle · 1 stopped/ }, wait);
     await user.screenshot();
     await user.click(open);
     await user.see({ text: "slow 12: Draft release notes" }, wait);
     await user.notSee({ text: /Working:\s*Draft release notes — done\./ });
-    expect(await probe.hash()).toBe(b);
+    const stoppedRoute = await probe.hash();
+    expect(stoppedRoute).toBe(b);
     evidence.recordAssertionEvidence(
       "Swarm Office shows the assignment goal, sends to the original chat, and stops a running reply",
       `Interview guide: Goal · ${interviewStatus}. Launch checklist replied “Echo: Add a thumbnail check.”; the slow reply went ${idle} → ${working} → ${stopped} without finishing.`,
-      true,
+      stoppedRoute === b && interviewStatus === "Idle" && idle === "Idle" && working === "Working" && (stopped === "Stopped" || stopped === "Idle"),
     );
   });
-  await step("after Cloud access is withdrawn, the open page cannot reopen a saved chat", async () => {
+  await step("a provider refusal still counts as an error on the affected assignment", async () => {
     await office();
+    await user.type({ role: "textbox", label: "Follow-up: Launch checklist" }, "Queue proof failure");
+    await user.click(button("Send follow-up: Launch checklist"));
+    await user.see({ text: /1 idle · 1 error/ }, wait);
+    const badge = async (title: string) => (await probe.dom(`section:has([aria-label="Open chat: ${title}"]) [data-status]`)).elements[0]?.text;
+    const interview = await badge("Interview guide");
+    const launch = await badge("Launch checklist");
+    evidence.recordAssertionEvidence("Only the refused follow-up shows an error", `Interview guide: ${interview}. Launch checklist: ${launch}.`,
+      interview === "Idle" && launch === "Error");
+    expect([interview, launch]).toEqual(["Idle", "Error"]);
+    await user.screenshot();
+  });
+  await step("after Cloud access is withdrawn, the open page cannot reopen a saved chat", async () => {
     await world.seat(false);
     await user.click(button("Open chat: Interview guide"));
     await user.see({ text: "Check your extension and Cloud chat access." }, wait);

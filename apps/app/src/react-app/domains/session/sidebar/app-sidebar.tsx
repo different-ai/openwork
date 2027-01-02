@@ -126,6 +126,8 @@ import { ChatGroupsSection, newChatGroup, RecentChatsDropZone, useChatSections }
 import { RemoteTaskSidebarRows } from "./remote-task-sidebar-rows";
 import { AccountStatusMenu, type AccountStatusMenuProps } from "./account-status-menu";
 import { ActivationCard } from "../../cloud/activation/activation-card";
+import { SetupEntry } from "../onboarding/setup-entry";
+import { useWebSetup } from "@/react-app/kernel/web-setup-context";
 import { usePlatform } from "../../../kernel/platform";
 import {
   sessionNumberAriaKeyShortcut,
@@ -716,7 +718,8 @@ export type AppSidebarProps = {
 export const AppSidebar = memoWithLatestHandlers(AppSidebarContent);
 
 function AppSidebarContent(props: AppSidebarProps) {
-  const { open, isMobile } = useSidebar();
+  const { open, isMobile, setOpenMobile } = useSidebar();
+  const webSetup = useWebSetup();
   const extensions = useSessionExtensions();
   const expandedWorkspaceIdList = useUiStateStore((state) => state.expandedWorkspaceIds);
   const expandWorkspace = useUiStateStore((state) => state.expandWorkspace);
@@ -1080,11 +1083,11 @@ function AppSidebarContent(props: AppSidebarProps) {
         </SidebarReorderScope>
 
         <SidebarFooter className="border-t border-sidebar-border/60 p-1.5 pe-0">
-          <ActivationCard
+          {webSetup ? <SetupEntry onOpen={() => setOpenMobile(false)} /> : <ActivationCard
             onOpenExtensions={props.onOpenExtensions}
             onOpenArtifacts={props.onOpenDashboard}
             onOpenAutomations={props.onOpenAutomations}
-          />
+          />}
           <AccountStatusMenu {...props.status} onOpenAccountSettings={props.onOpenAccountSettings} />
         </SidebarFooter>
 

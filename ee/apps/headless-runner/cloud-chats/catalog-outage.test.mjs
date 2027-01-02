@@ -108,6 +108,18 @@ function ok({ status, body }) {
   return body
 }
 
+test("the service can check capabilities without opening a chat or requesting a model", options, async t => {
+  const { boot, requests } = await fixture(t, () => [503, {}])
+  for (const enabled of [true, false]) {
+    const request = await boot(enabled ? "1" : "0")
+    assert.deepEqual(ok(await request("/internal/capabilities")), { fileContinuation: true, refreshModels: enabled })
+    assert.equal((await request("/internal/capabilities", undefined, true)).status, 404)
+    assert.equal((await request("/internal/capabilities?debug=1")).status, 404)
+    assert.equal((await request("/internal/capabilities", {})).status, 404)
+    assert.deepEqual(requests, [])
+  }
+})
+
 test("migrated side chat keeps its link in the live session list and a fresh verified export", options, async t => {
   const { webHistoryDigest } = await import("@openwork/types/den/web-history")
   const { boot } = await fixture(t, () => [200, { modelId: model.id, models: [model] }])
@@ -163,6 +175,34 @@ test("cold catalog 503 keeps reads available and rejects model-backed creation",
 
 test("cold catalog 409 keeps reads available and reports no models on creation", options, async t => {
   await assertDegraded(t, [409, { error: "no_models_available" }], 409, "no_models_available")
+})
+
+test("the member picker can retry a cold catalog outage immediately without starting a chat", options, async t => {
+  let reply = [503, { error: "fixture_unavailable" }]
+  const { boot, requests } = await fixture(t, () => reply)
+  const request = await boot()
+  const list = () => request("/api/model", undefined, true)
+  const first = await list()
+  assert.equal(first.status, 503)
+  assert.equal(first.body.error, "cloud_catalog_unavailable")
+  assert.equal(first.body.retryable, true)
+  assert.deepEqual(ok(await request("/api/session", undefined, true)).data, [])
+  assert.deepEqual(await modelIds(request), [])
+  assert.equal(requests.length, 1)
+  reply = [200, { modelId: model.id, models: [model] }]
+  assert.deepEqual(ok(await list()).data.map(row => row.id), [model.id])
+  assert.equal(requests.length, 2)
+  assert.deepEqual(ok(await request("/api/session", undefined, true)).data, [])
+})
+
+test("a member with no models can recheck after access is granted", options, async t => {
+  let reply = [409, { error: "no_models_available" }]
+  const { boot } = await fixture(t, () => reply)
+  const request = await boot()
+  const list = async () => ok(await request("/api/model", undefined, true)).data.map(row => row.id)
+  assert.deepEqual(await list(), [])
+  reply = [200, { modelId: model.id, models: [model] }]
+  assert.deepEqual(await list(), [model.id])
 })
 
 test("catalog lists the valid model and drops the entry with an empty name", options, async t => {
@@ -222,6 +262,35 @@ test("healthy catalog lists both models and uses its configured default for crea
   assert.deepEqual(await modelIds(request), [model.id, secondModel.id])
   assert.equal(ok(await request("/api/model/default")).data.id, secondModel.id)
   assert.equal(ok(await request("/api/session", session)).data.model.id, secondModel.id)
+})
+
+test("a running chat picks up a purchase and a withdrawal without changing its saved model", options, async t => {
+  const free = { id: "openwork-free-auto", name: "Free Auto", protocol: "openai-responses" }
+  const paid = { id: "z-ai/glm-5.2", name: "OpenWork: GLM-5.2", protocol: "openai" }
+  let models = [free]
+  let unavailable = false
+  const { boot } = await fixture(t, () => unavailable ? [503, { error: "fixture_unavailable" }] : [200, { modelId: free.id, models }])
+  const request = await boot()
+  const path = `/api/session/${session.id}`
+  const current = async () => ok(await request(path)).data.model.id
+  const change = () => request(`${path}/model`, { model: { providerID: "openwork", id: paid.id } })
+  assert.deepEqual(await modelIds(request), [free.id])
+  assert.equal(ok(await request("/api/session", session)).data.model.id, free.id)
+  assert.equal((await change()).status, 400)
+  models = [free, paid]
+  assert.deepEqual(await modelIds(request), [free.id, paid.id])
+  assert.equal(await current(), free.id)
+  assert.equal((await change()).status, 204)
+  assert.equal(await current(), paid.id)
+  unavailable = true
+  assert.deepEqual(await modelIds(request), [free.id, paid.id])
+  assert.equal(await current(), paid.id)
+  unavailable = false
+  models = [free]
+  assert.deepEqual(await modelIds(request), [free.id])
+  assert.equal(await current(), paid.id)
+  assert.equal((await change()).status, 400)
+  assert.deepEqual(ok(await request(`${path}/message`)).data.filter(row => row.type === "user"), [])
 })
 
 test("side chats survive a restart and promotion without copying parent context or accepting arbitrary metadata", options, async t => {

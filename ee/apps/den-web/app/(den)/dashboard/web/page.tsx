@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { PublicPart } from "@openwork/ui/modules";
 import { ExternalLink, Globe, Loader2, RefreshCw } from "lucide-react";
 import { notFound } from "next/navigation";
 
@@ -100,9 +101,11 @@ function WebOpenButton({ openworkWebUrl }: { openworkWebUrl: string }) {
 
 function WebPurchaseButton({ disabled, loading, onClick }: { disabled: boolean; loading: boolean; onClick: () => void }) {
   return (
-    <DenButton disabled={disabled} loading={loading} onClick={onClick}>
-      Purchase OpenWork Web — $50 per member/month
-    </DenButton>
+    <PublicPart path="dashboard.billing.webCheckout" value={{}}>
+      <DenButton className="max-w-full" disabled={disabled} loading={loading} onClick={onClick}>
+        Review in Stripe
+      </DenButton>
+    </PublicPart>
   );
 }
 
@@ -127,6 +130,7 @@ export default function WebPage() {
   const [errorRecord, setErrorRecord] = useState<{ orgId: string; message: string } | null>(null);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [returnChecking, setReturnChecking] = useState(false);
+  const [canceledOrg, setCanceledOrg] = useState<string | null>(null);
   const currentOrgIdRef = useRef(orgId);
   const checkoutStartingRef = useRef(false);
   const syncedSessionsRef = useRef(new Map<string, Promise<boolean>>());
@@ -193,10 +197,7 @@ export default function WebPage() {
     const sessionId = params.get("session_id")?.trim() ?? "";
     if (!sessionId) {
       setReturnChecking(false);
-      setErrorRecord({
-        orgId,
-        message: "Checkout was canceled and no payment was made. You can purchase whenever you're ready.",
-      });
+      setCanceledOrg(orgId);
       clearStripeReturnParameters();
       return;
     }
@@ -221,7 +222,7 @@ export default function WebPage() {
                 {
                   method: "POST",
                   headers: { [ORG_SCOPE_HEADER]: expectedOrgId },
-                  body: JSON.stringify({ sessionId, type: OPENWORK_WEB_CHECKOUT_TYPE }),
+                  body: JSON.stringify({ sessionId, receiptContext: { kind: "web", returnTo: null } }),
                 },
                 12000,
               );
@@ -291,6 +292,7 @@ export default function WebPage() {
     if (billing.hasAccess || hasOngoingWebSubscription(billing)) return;
 
     checkoutStartingRef.current = true;
+    setCanceledOrg(null);
     setCheckoutBusy(true);
     setErrorRecord(null);
     try {
@@ -356,9 +358,10 @@ export default function WebPage() {
     <DashboardPageTemplate
       icon={Globe}
       title="OpenWork Web"
-      description="Use OpenWork in your browser with an organization subscription."
+      description="Manage your workspace’s Cloud computers."
     >
       <div data-testid="openwork-web-access" data-access-state={accessState} data-access-source={billing?.accessSource ?? "none"}>
+        {canceledOrg === orgId && <DenNotice className="mb-4" tone="neutral" message="Checkout canceled. Your plan hasn’t changed." />}
         {accessState === "error" ? (
           <DenCard size="spacious" data-testid="openwork-web-error">
             <p className="text-[18px] font-medium text-gray-950">OpenWork Web remains locked</p>
@@ -386,7 +389,7 @@ export default function WebPage() {
         {accessState === "unsubscribed" && billing ? (
           <DenCard size="spacious" data-testid="openwork-web-purchase">
             <p className="text-[12px] font-semibold uppercase tracking-[0.12em] text-blue-600">OpenWork Web</p>
-            <h2 className="mt-2 text-[22px] font-semibold tracking-[-0.03em] text-gray-950">Browser access for your organization</h2>
+            <h2 className="mt-2 text-[22px] font-semibold tracking-[-0.03em] text-gray-950">Cloud computers for your workspace</h2>
             <p className="mt-3 text-[14px] leading-6 text-gray-600">{getOpenWorkWebQuantityExplanation(billing.quantityDefinition)}</p>
             <div className="mt-5 rounded-2xl border border-gray-200 bg-gray-50 p-4" data-testid="openwork-web-price-breakdown">
               <p className="text-[22px] font-semibold tracking-[-0.03em] text-gray-950">

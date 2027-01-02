@@ -1877,6 +1877,13 @@
       "when": 1798830000000,
       "tag": "0268_multi_agent_slack_channels",
       "breakpoints": true
+    },
+    {
+      "idx": 269,
+      "version": "5",
+      "when": 1798830000001,
+      "tag": "0269_product_checkout",
+      "breakpoints": true
     }
   ]
 }

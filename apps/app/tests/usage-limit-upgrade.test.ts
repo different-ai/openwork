@@ -42,6 +42,15 @@ describe("a used-up OpenWork Models allowance", () => {
       .toEqual({ windowType: null, resetAt: null });
   });
 
+  test("hosted history retains a validated allowance reset even when the engine omits response headers", () => {
+    const error = (details: unknown) => ({ name: "APIError", data: { statusCode: 429, responseBody: JSON.stringify({ error: details }) } });
+    const details = { ...openWorkModelsAllowanceErrorBody().error, windowType: "weekly", resetAt };
+    expect(parseOpenWorkModelsLimitError(error(details), now)).toEqual({ windowType: "weekly", resetAt });
+    expect(parseOpenWorkModelsLimitError(error({ ...details, resetAt: "invalid", windowType: "other" }), now))
+      .toEqual({ windowType: null, resetAt: null });
+    expect(parseOpenWorkModelsLimitError(error({ ...details, source: "upstream" }), now)).toBeNull();
+  });
+
   test("engine v2's bare gateway message is the same limit, without a reset it cannot read", () => {
     expect(parseOpenWorkModelsLimitError({ name: "UnknownError", data: { message: "Your workspace used its OpenWork Models allowance." } }, now))
       .toEqual({ windowType: null, resetAt: null });

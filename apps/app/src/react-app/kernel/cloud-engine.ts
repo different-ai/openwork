@@ -1,5 +1,6 @@
 import { DenApiError, resolveDenBaseUrls, resolveFetch, type DenSettings } from "@/app/lib/den";
 import { desktopStreamFetch, hasDesktopStreamFetch } from "@/app/lib/desktop";
+import { webReadSignal } from "@/app/lib/gateway-runtime";
 import { setV2ExternalEngine, type V2ExternalEngineOperations } from "@/app/lib/opencode-v2-adapter";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { createCloudEngineOperations, type CloudEngineDen } from "./cloud-engine-operations";
@@ -91,9 +92,14 @@ export function registerCloudEngine(input: {
     const acceptsEvents = headers.get("accept")?.split(",").some((mediaType) =>
       mediaType.split(";", 1)[0]?.trim().toLowerCase() === "text/event-stream");
     const signal = init?.signal === undefined ? source?.signal : init.signal;
-    if (!acceptsEvents) return requireEngineResponse(await resolveFetch(url.href)(source ?? url.href, options), signal);
-    const streamSignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
+    if (!acceptsEvents && (init?.method ?? source?.method ?? "GET").toUpperCase() !== "GET") {
+      return requireEngineResponse(await resolveFetch(url.href)(source ?? url.href, options), signal);
+    }
+    const active = signal ? AbortSignal.any([abort.signal, signal]) : abort.signal;
+    const streamSignal = typeof window !== "undefined" && !isDesktopRuntime() ? webReadSignal(active) : active;
+    streamSignal.throwIfAborted();
     const streamOptions = { ...options, signal: streamSignal };
+    if (!acceptsEvents) return requireEngineResponse(await resolveFetch(url.href)(source ?? url.href, streamOptions), streamSignal);
     if (isDesktopRuntime()) {
       if (hasDesktopStreamFetch()) return requireEngineResponse(await desktopStreamFetch(source ?? url.href, streamOptions), streamSignal);
       if (url.origin !== window.location.origin) throw new CloudEngineStreamingUnavailableError();

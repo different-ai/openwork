@@ -19,6 +19,8 @@ import {
   cloudChatRunsSchema,
   cloudChatSchema,
   cloudChatSessionIdSchema,
+  slackReviewResponseSchema,
+  type SlackReviewRequest,
   type CloudChat,
   type CloudChatLiveReply,
   type CloudChatRuns,
@@ -96,6 +98,7 @@ import {
   cloudCodingPushDecisionInputSchema, cloudCodingRedirectSchema, type CloudCodingPushDecisionInput,
 } from "@openwork/types/den/cloud-coding";
 import type { GatewayAuthorizationRequest, GatewayProviderSummary } from "@openwork/types/den/gateway";
+import { chatReceiptSchema, chatSetupSchema, checkoutStartResponseSchema, type ChatCheckout } from "@openwork/types/den/billing-plans";
 import { canAnswerTestPrompt, gatewayModelConfigurationError, sortModelsNewestFirst } from "@openwork/types/den/inference";
 import { claimNotificationResponseSchema, notificationListSchema, type Notification } from "@openwork/types/den/notifications";
 import { parseGatewayUsableModel } from "./gateway-usable-model";
@@ -173,7 +176,7 @@ import {
 } from "./desktop";
 import { enterpriseActivationRequired } from "./enterprise-activation";
 import { observeDenRequest } from "./den-request-diagnostics";
-import { getOpenworkGatewayOrigin, readOpenworkGatewayDenBaseUrl } from "./gateway-runtime";
+import { clearWebHandoffs, getOpenworkGatewayOrigin, isHostedPhone, isOpenworkGatewayRuntime, readOpenworkGatewayDenBaseUrl, webReadSignal } from "./gateway-runtime";
 import { clearDesktopSignInIntent, clearOrgSelectionPending, readOrgSelectionPending } from "./den-sign-in-intent";
 import { rememberDenOrganization } from "./den-org-memory";
 import { clearDashboardTileCacheStorage } from "./dashboard-cache-storage";
@@ -530,6 +533,8 @@ export type DenOpenWorkWebAccess = {
   hasAccess: boolean;
   accessSource: DenOpenWorkWebAccessSource;
   memberHasAccess: boolean;
+  memberCanChat?: boolean;
+  chatReady?: boolean;
 };
 
 type DenAuthResult = {
@@ -1424,6 +1429,7 @@ export function buildDenAuthUrl(baseUrl: string, mode: "sign-in" | "sign-up"): s
   } else if (webReturnOrigin !== null) {
     target.searchParams.set("webAuth", "1");
     target.searchParams.set("webAuthReturn", webReturnOrigin);
+    if (isHostedPhone()) target.searchParams.set("prompt", "select_account");
   }
   return target.toString();
 }
@@ -1609,6 +1615,7 @@ export function writeDenSettings(
   window.localStorage.removeItem(LEGACY_STORAGE_API_BASE_URL);
   if (previous.baseUrl !== baseUrl || (previous.authToken ?? "") !== authToken) {
     window.localStorage.removeItem(CLOUD_MCP_SYNC_MARKER_STORAGE_KEY);
+    if (previous.authToken && !preserveQuarantinedSession) clearWebHandoffs();
   }
   if (!preserveQuarantinedSession) {
     if (authToken) {
@@ -1670,6 +1677,7 @@ export function clearDenSession(options?: { includeBaseUrls?: boolean }) {
     return;
   }
 
+  clearWebHandoffs();
   if (import.meta.env.DEV) {
     warnOnUnexpectedActiveOrgDrop({
       previousActiveOrgId: readDenSettings().activeOrgId,
@@ -2822,6 +2830,8 @@ export function parseDenOpenWorkWebAccess(payload: unknown): DenOpenWorkWebAcces
     hasAccess: web.hasAccess,
     accessSource,
     memberHasAccess: web.hasAccess && web.memberHasAccess !== false,
+    ...(typeof web.memberCanChat === "boolean" && { memberCanChat: web.memberCanChat }),
+    ...(typeof web.chatReady === "boolean" && { chatReady: web.chatReady }),
   };
 }
 
@@ -2856,6 +2866,9 @@ type DenRequestOptions = {
 };
 
 async function fetchWithTimeout(fetchImpl: FetchLike, url: string, init: RequestInit, timeoutMs: number, onTimeout?: () => void) {
+  if (isOpenworkGatewayRuntime() && !isDesktopRuntime() && (init.method ?? "GET").toUpperCase() === "GET") {
+    init = { ...init, signal: webReadSignal(init.signal) };
+  }
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     return fetchImpl(url, init);
   }
@@ -3703,6 +3716,47 @@ export function createDenClient(options: {
       return instance;
     },
 
+    async getChatSetup(orgId: string, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/billing/web?offers=true", {
+        method: "GET", token, organizationId: orgId, signal,
+      });
+      const access = parseDenOpenWorkWebAccess(payload);
+      if (!access?.memberCanChat) throw new DenApiError(403, "chat_unavailable", "Chat is unavailable.");
+      const { billing: { stripe: { web } } } = z.object({
+        billing: z.object({ stripe: z.object({ web: z.object({ setup: chatSetupSchema }) }) }),
+      }).parse(payload);
+      return { ...web.setup, hasComputer: access.memberHasAccess };
+    },
+
+    async startChatCheckout(orgId: string, chatCheckout: ChatCheckout) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/billing/stripe/checkout", {
+        method: "POST", token, organizationId: orgId, body: { type: chatCheckout.product, chatCheckout },
+      });
+      const result = checkoutStartResponseSchema.extend({ sessionId: z.string().min(1) }).parse(payload);
+      const target = new URL(result.url);
+      if (target.origin !== "https://checkout.stripe.com" || target.username || target.password) {
+        throw new DenApiError(502, "invalid_checkout_url", "Couldn’t verify the checkout link.");
+      }
+      return result;
+    },
+
+    async checkChatCheckout(orgId: string, receipt: Pick<ChatCheckout, "reference" | "product"> & { sessionId: string }, intent: "check" | "claim" | "withdraw") {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/billing/stripe/checkout/sync", {
+        method: "POST", token, organizationId: orgId, body: {
+          sessionId: receipt.sessionId, intent,
+          receiptContext: { kind: receipt.product === "web" ? "web" : "models", chatReference: receipt.reference, returnTo: null },
+        },
+      });
+      return chatReceiptSchema.parse(payload);
+    },
+
+    async inviteChatTeammate(orgId: string, email: string, additionalMonthly: number) {
+      const result = await requestJson<unknown>(baseUrls, "/v1/invitations", {
+        method: "POST", token, organizationId: orgId, body: { email, role: "member", chatQuote: { additionalMonthly } },
+      });
+      return z.object({ invitationId: z.string().min(1), email: z.string() }).parse(result);
+    },
+
     async getOpenWorkWebAccess(orgId: string): Promise<DenOpenWorkWebAccess> {
       const context = await readOrganizationPayload(baseUrls, token, { organizationId: orgId, representation: "settings" });
       const capabilities = isRecord(context) && isRecord(context.capabilities)
@@ -3712,7 +3766,7 @@ export function createDenClient(options: {
         return { hasAccess: false, accessSource: null, memberHasAccess: false };
       }
 
-      const payload = await requestJson<unknown>(baseUrls, "/v1/billing/web", {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/billing/web?chat=true", {
         method: "GET",
         token,
         organizationId: orgId,
@@ -4456,6 +4510,13 @@ export function createDenClient(options: {
       const blob = await response.blob();
       signal?.throwIfAborted();
       return blob;
+    },
+
+    async reviewSlackRequest(orgId: string, input: SlackReviewRequest, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud/chats/slack-review", {
+        method: "POST", token, organizationId: orgId, body: input, signal, cache: "no-store", timeoutMs: 35_000,
+      });
+      return slackReviewResponseSchema.parse(payload);
     },
 
     async listCloudChats(orgId: string, cursor?: string, signal?: AbortSignal) {

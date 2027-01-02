@@ -23,6 +23,10 @@ const strippedGatewayRequestHeaders = new Set([
 const forwardedGatewayResponseHeaders = [
   "retry-after", "x-openwork-request-id", "x-openwork-error-code", "x-openwork-usage-state",
 ]
+const chatAllowanceHeaders = [
+  "retry-after", "x-openwork-error-code", "x-openwork-usage-state", "x-should-retry",
+  "x-openwork-limit-window-type", "x-openwork-limit-reset-at",
+]
 
 export function denOrigin(address) {
   if (!/^api-private(?:-[a-z0-9]{4,12})?:10000$/.test(address ?? "")) throw new Error("Expected the private Den API address.")
@@ -148,7 +152,15 @@ export function callbackRelay({ origin, gatewayOrigin: gateway, token, org, memb
         res.writeHead(502).end()
         return
       }
-      res.writeHead(response.status, { "content-type": type, "cache-control": "no-store" })
+      const responseHeaders = { "content-type": type, "cache-control": "no-store" }
+      if (response.status === 429 && (path === "/responses" || path === "/chat/completions")
+          && response.headers.get("x-openwork-usage-state") === "blocked") {
+        for (const name of chatAllowanceHeaders) {
+          const value = response.headers.get(name)
+          if (value !== null) responseHeaders[name] = value
+        }
+      }
+      res.writeHead(response.status, responseHeaders)
       if (!response.body) return res.end()
       await pipeline(Readable.fromWeb(response.body), res)
     } catch {

@@ -139,6 +139,32 @@ test("relay forwards only exact chat callbacks and injects its own credentials",
   ])
 })
 
+test("only model limit responses carry safe allowance and retry information to the worker", async t => {
+  const headers = {
+    "x-should-retry": "false", "retry-after": "60", "x-openwork-usage-state": "blocked",
+    "x-openwork-error-code": "openwork_models_allowance_reached", "x-openwork-limit-window-type": "weekly",
+    "x-openwork-limit-reset-at": new Date().toISOString(),
+  }
+  const relay = callbackRelay({ origin: denOrigin(den.serviceDetails.url), org, token: env.OPENWORK_CHAT_DEN_TOKEN,
+    request: async (_url, init) => {
+      await new Response(init.body).text()
+      return Response.json({}, { status: 429, headers: { ...headers, "x-openwork-limit-bucket-id": "internal", "set-cookie": "no" } })
+    } })
+  relay.listen(0, "127.0.0.1")
+  await once(relay, "listening")
+  t.after(() => relay.close())
+  for (const path of ["responses", "chat/completions", "mcp"]) {
+    const response = await fetch(`http://127.0.0.1:${relay.address().port}/v1/internal/cloud-chats/${path}`, {
+      method: "POST", headers: { "x-openwork-chat-owner": owner, "x-openwork-chat-relay": "1" }, body: "{}",
+    })
+    assert.equal(response.status, 429)
+    for (const [name, value] of Object.entries(headers)) assert.equal(response.headers.get(name), path === "mcp" ? null : value)
+    assert.equal(response.headers.has("x-openwork-limit-bucket-id"), false)
+    assert.equal(response.headers.has("set-cookie"), false)
+    await response.json()
+  }
+})
+
 test("relay allows the full Computer dispatch window without extending other callbacks or retrying", { timeout: 5_000 }, async t => {
   // AbortSignal.timeout uses internal timers that the test clock cannot advance.
   t.mock.timers.enable({ apis: ["setTimeout"] })

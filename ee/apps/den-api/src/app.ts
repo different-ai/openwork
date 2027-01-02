@@ -143,7 +143,7 @@ app.use("*", requestId({
 }))
 app.use("*", async (c, next) => {
   await next()
-  sanitizePublicResponseHeaders(c.res.headers)
+  sanitizePublicResponseHeaders(c.res.headers, c.req.path, c.res.status)
 })
 app.use("*", async (c, next) => {
   await next()

@@ -39,6 +39,10 @@ import type { ProviderListResponse } from "@opencode-ai/sdk/v2/client";
 import { captureAnalyticsEvent, featureAnalytics, captureOnboardingEvent } from "@/app/lib/analytics";
 import { trackSessionActive, trackTaskStarted } from "@/app/lib/den-telemetry";
 import { noteActivationConnectionStatuses, noteActivationRunStarted } from "../domains/cloud/activation/use-activation";
+import { WebSetup } from "./web-setup";
+import { HostedAccountContext } from "../kernel/web-setup-context";
+import { WebSlackReview } from "../domains/session/onboarding/web-slack-review";
+import { isHostedPhone, isOpenworkGatewayRuntime } from "@/app/lib/gateway-runtime";
 import { buildDiagnosticsBundleJson } from "@/app/lib/diagnostics-bundle";
 import { downloadTextAsFile } from "@/app/lib/download";
 import { canCreateWorkspaces } from "@/app/lib/workspace-creation-policy";
@@ -77,8 +81,6 @@ import {
   workspaceSetRuntimeActive,
   workspaceSetSelected,
   type OpenworkServerInfo,
-  type WorkspaceInfo,
-  type WorkspaceList,
 } from "@/app/lib/desktop";
 import type {
   ComposerAttachment,
@@ -1103,6 +1105,11 @@ export function SessionRoute() {
   const onboardingImprovement = useDesktopFeature("onboardingImprovement");
   const starterIdentity = denAuth.isSignedIn && denAuth.verifiedIdentity?.organizationId === agentsDen.organizationId
     ? denAuth.verifiedIdentity : null;
+  const hostedAccount = useMemo(() => isOpenworkGatewayRuntime() && cloudEngine && cloudChatAccess.enabled
+    && cloudChatAccess.client && starterIdentity && starterIdentity.organizationId === cloudChatAccess.organizationId && sessionDraftScope
+    ? { client: cloudChatAccess.client, org: starterIdentity.organizationId, principal: starterIdentity.principalId, scope: sessionDraftScope } : null,
+  [cloudEngine, cloudChatAccess.client, cloudChatAccess.enabled, cloudChatAccess.organizationId, starterIdentity, sessionDraftScope]);
+  const phoneAccount = isHostedPhone() ? hostedAccount : null;
   const starterQueryKey = ["den", "connected-app-starters", denSettings.baseUrl,
     starterIdentity?.organizationId, starterIdentity?.principalId] as const;
   const showConnectedAppStarters = onboardingImprovement && Boolean(starterIdentity) && !hasOrganizationStarterPrompts(orgRestrictions.onboardingPrompts);
@@ -1649,15 +1656,24 @@ export function SessionRoute() {
   const autoReady = !isDesktopRuntime() || initialAutoAccess.data?.state === "ready";
   const recent = currentDraftModel || workspaceDefault ? null : lastUsedModel;
   const preferred = currentDraftModel ?? newChatDefault;
+  const useHostedDefault = phoneAccount && !currentDraftModel && !workspaceDefault && !orgNewTaskModel && !recent;
   const { model: newTaskModel, variant: newTaskVariant } = useMemo(() => {
     const configured = { model: modelForNewTask(preferred.model, observedAutoStatus, autoChecking), variant: preferred.variant };
+    if (useHostedDefault) {
+      if (!liveProviders) return { model: null, variant: null };
+      const available = getConnectedProviderItems(liveProviders);
+      if (!available.some(p => p.id === configured.model?.providerID && p.models[configured.model.modelID])) {
+        const provider = available.find(p => p.models[liveProviders.default[p.id]]);
+        if (provider) return { model: { providerID: provider.id, modelID: liveProviders.default[provider.id] }, variant: null };
+      }
+    }
     if (!signedOut && !recent) return configured;
     const connected = new Map(getConnectedProviderItems(liveProviders).map(provider => [provider.id, provider.models]));
     return resolveNewChatModel({
       configured, recent, signedOut, options: modelPicker.actionOptions, autoReady,
       connected: model => Boolean(connected.get(model.providerID)?.[model.modelID]),
     });
-  }, [signedOut, preferred.model, preferred.variant, recent, modelPicker.actionOptions, autoReady, liveProviders, observedAutoStatus, autoChecking]);
+  }, [signedOut, preferred.model, preferred.variant, recent, modelPicker.actionOptions, autoReady, liveProviders, observedAutoStatus, autoChecking, useHostedDefault]);
   const noConnectedModel = signedOut && !newTaskModel && Boolean(liveProviders)
     && !(initialAutoAccess.isPending && initialAutoAccess.fetchStatus !== "idle");
   const newTaskBehavior = useMemo(() => getModelBehaviorSummary(newTaskModel?.providerID ?? "",
@@ -1805,7 +1821,7 @@ export function SessionRoute() {
   const autoOpenedUnavailableModelRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (hasPendingGatewayModelSelection()) return;
+    if (hasPendingGatewayModelSelection() || (isHostedPhone() && cloudEngine)) return;
     if (!selectedModelUnavailableKey || activityRouteActive) {
       autoOpenedUnavailableModelRef.current = null;
       return;
@@ -1976,10 +1992,10 @@ export function SessionRoute() {
   const listAgents = useCallback(async () => {
     void engineReloadVersion;
     if (!opencodeClient) return [];
-    if (pluginAgents && isOpencodeV2Client(opencodeClient)) await opencodeClient.discoverPluginAgents();
+    if (!cloudEngine && pluginAgents && isOpencodeV2Client(opencodeClient)) await opencodeClient.discoverPluginAgents();
     const list = unwrap(await opencodeClient.app.agents());
     return list.filter(isLibraryAgent);
-  }, [engineReloadVersion, opencodeClient, pluginAgents]);
+  }, [cloudEngine, engineReloadVersion, opencodeClient, pluginAgents]);
 
   const handleOpenSettings = useCallback((route = "/settings/general", workspaceId = sidebarActiveWorkspaceId) => {
     const sessionId = workspaceId === sidebarActiveWorkspaceId ? connectSessionId : null;
@@ -2174,6 +2190,7 @@ export function SessionRoute() {
         const generation = getQueuedSendGeneration(targetSessionId);
         const assertCurrent = () => {
           assertWorkspaceChat(targetSessionId);
+          if (delivery?.canContinue && !delivery.canContinue()) throw new Error("Review the latest request in the original chat before continuing.");
           assertQueuedSendCurrent(targetSessionId, generation);
           if (draft.persistent && !draft.persistent.current()) throw new Error(persistentUnavailable);
           if (sessionWorkHeld(opencodeBaseUrl, targetSessionId)) throw new Error("This conversation is being archived.");
@@ -2324,7 +2341,12 @@ export function SessionRoute() {
                       ...(draft.persistent ? { persistent: draft.persistent } : {}),
                       system,
                     },
-                    send: (request) => promptClient.session.promptAsync(cloudEngine && delivery ? { ...request, ...delivery } : request),
+                    send: (request) => {
+                      assertCurrent();
+                      if (!cloudEngine || !delivery) return promptClient.session.promptAsync(request);
+                      const { canContinue, ...options } = delivery;
+                      return promptClient.session.promptAsync({ ...request, ...options });
+                    },
                     refreshModels: () => ensureProviderListQuery(getReactQueryClient(), {
                       client: promptClient,
                       baseUrl: opencodeBaseUrl,
@@ -4337,30 +4359,22 @@ export function SessionRoute() {
     setCreateWorkspaceError(null);
     try {
       const workspaceName = options?.projectName ?? folderNameFromPath(folder);
-      let list: WorkspaceList | null = null;
-      let createdOnServer = false;
-      if (client) {
-        list = await client
-          .createLocalWorkspace({ folderPath: folder, name: workspaceName, preset })
-          .then((serverList) => {
-            createdOnServer = true;
-            return serverList;
-          })
-          .catch(() => null);
-      }
-      if (!list) {
+      if (!client) {
         throw new Error("OpenWork server is unavailable. Start or reconnect the server before creating a workspace.");
       }
-      const createdId = resolveWorkspaceListSelectedId(list) || list.workspaces[list.workspaces.length - 1]?.id || "";
-      let targetWorkspaceId = createdId;
-      let targetWorkspace = list.workspaces.find((workspace: WorkspaceInfo) => workspace.id === createdId) ?? null;
-      if (createdId) {
-        await workspaceSetSelected(createdId).catch(() => undefined);
-        await workspaceSetRuntimeActive(createdId).catch(() => undefined);
-      }
+      const list = await client.createLocalWorkspace({ folderPath: folder, name: workspaceName, preset });
+      const selectedId = resolveWorkspaceListSelectedId(list);
+      const targetWorkspace = list.workspaces.find((workspace) =>
+        selectedId ? workspace.id === selectedId : normalizeDirectoryPath(workspace.path) === normalizeDirectoryPath(folder),
+      );
+      if (!targetWorkspace?.id) throw new Error("Created workspace is unavailable. Reconnect and retry.");
+      const targetWorkspaceId = targetWorkspace.id;
+      const workspacePath = targetWorkspace.path?.trim() || folder;
+      await workspaceSetSelected(targetWorkspaceId).catch(() => undefined);
+      await workspaceSetRuntimeActive(targetWorkspaceId).catch(() => undefined);
       let sessionBaseUrl = baseUrl;
       let sessionToken = token;
-      if (targetWorkspace && isDesktopRuntime()) {
+      if (isDesktopRuntime()) {
         await ensureDesktopLocalOpenworkConnection({
           route: "session",
           workspace: targetWorkspace,
@@ -4376,17 +4390,14 @@ export function SessionRoute() {
       local.setPrefs((prev) => ({ ...prev, hasCompletedOnboarding: true }));
       await refreshRouteState();
       if (onPrepared) {
-        const endpoint = targetWorkspace ? resolveWorkspaceEndpoint(targetWorkspace, { baseUrl: sessionBaseUrl, token: sessionToken }) : null;
-        if (!targetWorkspaceId || !endpoint) throw new Error("Created workspace is unavailable. Reconnect and retry.");
+        const endpoint = resolveWorkspaceEndpoint(targetWorkspace, { baseUrl: sessionBaseUrl, token: sessionToken });
+        if (!endpoint) throw new Error("Created workspace is unavailable. Reconnect and retry.");
         captureAnalyticsEvent("workspace_created", { workspace_type: "local" });
-        onPrepared({ workspaceId: targetWorkspaceId, title: workspaceName, path: targetWorkspace?.path?.trim() || folder, endpoint });
-        return;
-      }
-      if (targetWorkspaceId) {
-        const workspacePath = targetWorkspace?.path?.trim() || folder;
+        onPrepared({ workspaceId: targetWorkspaceId, title: workspaceName, path: workspacePath, endpoint });
+      } else {
         const firstTaskPrompt = options?.firstTaskPrompt?.trim() ?? "";
         const firstTaskAttachments = options?.firstTaskAttachments ?? [];
-        const session = createdOnServer && sessionBaseUrl && sessionToken && (firstTaskPrompt || firstTaskAttachments.length > 0)
+        const session = sessionBaseUrl && sessionToken && (firstTaskPrompt || firstTaskAttachments.length > 0)
           ? await createClient(
               `${(buildOpenworkWorkspaceBaseUrl(sessionBaseUrl, targetWorkspaceId) ?? sessionBaseUrl).replace(/\/+$/, "")}/opencode`,
               workspacePath || undefined,
@@ -4434,8 +4445,10 @@ export function SessionRoute() {
       }
     } catch (error) {
       captureOnboardingEvent("onboarding_workspace_failed", { reason: "workspace_setup_failed" });
-      setCreateWorkspaceError(describeWorkspaceCreateError(error));
+      const message = describeWorkspaceCreateError(error);
+      setCreateWorkspaceError(message);
       if (onPrepared || options?.projectName || options?.firstTaskPrompt || options?.firstTaskAttachments?.length) throw error;
+      return { ok: false as const, error: message };
     } finally {
       setCreateWorkspaceBusy(false);
     }
@@ -4489,6 +4502,7 @@ export function SessionRoute() {
   const createWorkspaceControlAction = useMemo<OpenworkControlAction>(() => ({
     id: "workspace.create",
     label: "Create a local workspace",
+    disabled: !client || createWorkspaceBusy || !canCreateWorkspaces(),
     description: "Create a workspace at the given folder path without showing the file picker dialog, optionally labeling its project for analytics.",
     sideEffect: "mutation",
     requiresArgs: true,
@@ -4502,10 +4516,10 @@ export function SessionRoute() {
       const folder = parsed?.path?.trim();
       if (!folder) return { ok: false, error: "path is required" };
       const trimmedLabel = parsed?.projectLabel?.trim() ?? "";
-      await handleCreateWorkspace("starter", folder, trimmedLabel ? { projectLabel: trimmedLabel } : undefined);
-      return { path: folder };
+      const failure = await handleCreateWorkspace("starter", folder, trimmedLabel ? { projectLabel: trimmedLabel } : undefined);
+      return failure ?? { path: folder };
     },
-  }), [handleCreateWorkspace]);
+  }), [client, createWorkspaceBusy, handleCreateWorkspace]);
   useControlAction(createWorkspaceControlAction);
 
   const reloadWorkspaceSessionsControlAction = useMemo<OpenworkControlAction>(() => ({
@@ -4592,6 +4606,9 @@ export function SessionRoute() {
       <CloudFileRenderer.Provider value={cloudEngine ? CloudFileChip : null}>
     <CloudEngineCatalogContext.Provider value={engineCatalog}>
     <ArtifactWindowHost>
+    <HostedAccountContext.Provider value={hostedAccount}>
+    <WebSlackReview account={hostedAccount} />
+    <WebSetup account={phoneAccount} chat={selectedSessionId || null} newChat={createNewChat} library={() => handleOpenExtensions()}>
     <SessionPage
       sandboxTrialNotice={<SandboxTrialNotice />}
       startupComposerRef={startupComposerRef}
@@ -5021,6 +5038,8 @@ export function SessionRoute() {
       extensionsActive={extensionsMainOpen}
       onAccessibleTargetsChange={updatePaletteAccessibleTargets}
     />
+    </WebSetup>
+    </HostedAccountContext.Provider>
     </ArtifactWindowHost>
     </CloudEngineCatalogContext.Provider>
       </CloudFileRenderer.Provider>

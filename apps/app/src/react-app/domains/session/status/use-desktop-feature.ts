@@ -2,7 +2,7 @@ import { useMemo } from "react"
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider"
 import { useOrgFeatureState } from "@/react-app/domains/cloud/use-org-feature"
 import { useAutomationsDenContext } from "@/react-app/domains/automations/use-automations"
-import { useDeploymentFeatures } from "@/react-app/domains/session/status/use-deployment-feature"
+import { useDeploymentFeatures } from "@/react-app/kernel/use-deployment-feature"
 
 export function useCloudChatAccess(scope: string | null) {
   const context = useAutomationsDenContext()

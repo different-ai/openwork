@@ -1,6 +1,16 @@
 # Cloud chats on workerd
 
-**Flag:** `cloudChats` · Cloud only · off by default. A member needs OpenWork Web access. Computer execution also checks `computers`, which is already on for Cloud. Without the chat service the request fails rather than starting a Web VM.
+**Flag:** `cloudChats` · Cloud only · off by default. Joined members with Web access assigned can chat without a Web subscription when the deployment offers Web and the workspace permits managed models and free inference. Otherwise the existing Web entitlement applies. Model use still requires an available model and its own authorization. Computer execution also checks `computers` and the grant for that computer. A chat service outage never starts a Web VM.
+
+## Getting started on a phone
+
+From the [welcome screen](./phone-welcome.png), choose **Write a draft first** to type a question or pick an example. Sign in, review the draft and tap **Send**. Return starts a new line. Opening an old link still requires the account that owns the conversation. A request brought over from Slack has a separate review step; sending it in chat and sharing a reply to Slack are separate choices.
+
+Open [Get set up](./phone-setup.png) to connect an app, invite teammates or get the desktop app. You can leave and resume setup. Copying a download link leaves the desktop step open until OpenWork sees the sign-in. A paid invitation shows the monthly increase before you confirm it.
+
+Eligible billing managers can review a Cloud computer or OpenWork Models in Stripe. The [price review](./phone-models-review.png) shows the selected product and the combined monthly cost when the workspace already pays for the other product. If the existing price, payment or quantity is uncertain, the second offer waits. Completing payment leaves the draft unsent. Starting a computer or changing models takes a separate action.
+
+Phone draft recovery uses this tab for up to one hour. For a draft with attachments, the recovery limit is 2 MiB in total. If the tab cannot preserve the draft, return to chat and send it or remove the attachments before checkout. Signing out clears saved drafts and handoffs.
 
 ## One app, two runtimes
 
@@ -70,11 +80,11 @@ Chat history and Computers still load. The model control says models are unavail
 | `cloud_runtime_unreachable` | 503 | Yes | Den could not reach the chat cell. |
 | `cloud_runtime_failed` | 503 | Yes | The chat cell answered with a server error. |
 
-If the member doesn't have access to the deployment's default model, their chats use another model they have access to, preferring one in the same model group. For managed catalogs, eligible Web members also see Free Auto. It becomes the default only if no ordinary gateway default is available. A failed gateway lookup is not an empty catalog and never redirects a request to Free Auto.
+For managed catalogs, new chats prefer an authorized workspace default, then an available model in the same group, then another ordinary workspace model. Eligible members can also choose Free Auto and enabled OpenWork Models. If there is no workspace default available, Free Auto takes precedence over the paid fallback. A failed catalog lookup never redirects a request to Free Auto. Reaching the free allowance shows when it resets and leaves the choice of another model to the member.
 
-Deploy the gateway before Den. Both use the existing hosted grant secret, with a separate signature context and a one-minute grant restricted to the member Responses route. No credentials are issued on catalog reads. Den rechecks eligibility on inference and the gateway still enforces member and organization allowances. Turning off Cloud chats, withdrawing Web access or disabling free inference removes this path. Local model fixtures and the Workbot protocol are unchanged.
+Free Auto uses a one-minute grant restricted to the member Responses route. Paid OpenWork Models use the member's authenticated Chat Completions route after provider activation. Catalog reads issue no credentials. Den rechecks eligibility at inference time and the gateway enforces member and organization allowances. Turning off Cloud chats or withdrawing the member's Web assignment blocks chat access. See [Service boundaries and rollback](#service-boundaries-and-rollback) for the deployment order and compatibility checks.
 
-Den logs the route, error code and organization ID, but no chat content. The cell retries loading the model list no more than once every 15 seconds and recovers without losing chats.
+Den logs the route, error code and organization ID, but no chat content. After a failed catalog lookup, the cell waits 15 seconds before another background attempt. Members can retry immediately from the model picker without starting a chat or resending a message.
 
 ## Tools shared with Desktop
 
@@ -148,7 +158,9 @@ Native remote sessions run the conversation on a remote target. A Cloud chat sta
 
 If you already have a Web computer, select it in the Computer menu to work with its files. Listing or selecting it leaves it asleep. The first tool request wakes the same computer, even if the provider archived it. If that computer cannot start, the tool reports it as unavailable and leaves the computer and its storage in place.
 
-With no saved preference, new chats start with **No computer** unless your deployment offers a managed **Cloud sandbox**. Changing the computer keeps the same conversation.
+On a phone, each new chat starts with **No computer**. On desktop, a confirmed preference applies only while that computer is available. Changing the computer keeps the same conversation.
+
+If a file task stops because you haven't selected a computer, choose one you own or set one up. Review the folder before continuing. Only the latest request in the original chat can resume, and its original attachments must still be available.
 
 ![A local Cloud chat writing and reading a file on the selected test workspace](./selected-workspace.png)
 
@@ -235,7 +247,7 @@ Office files, images and PDFs render in the browser from the file's bytes, with 
 
 For Desktop, Den sends a read request for the selected private `/shared` workspace through the existing runner queue. The claiming runner reads the file inside the guest and returns the bytes separately from tool output. Den passes them to the waiting request through a single-use transfer that expires after 60 seconds. Den checks the grant and chat selection again before returning the file. File contents stay out of the command table and transcript.
 
-`POST /v1/cloud/chats/:sessionId/computer/file/bytes` takes the same `path` and `revision` as the text route. It needs `cloudChats`, `computers` and Web access, asks for no approval and writes no receipt. The member's cell checks that the chat is theirs, that the revision is current and that the path stays inside the shared folder, using the same code as the text route, and returns only the Computer and the resolved path. Den then reads the file itself. The response has a content type chosen from the file name, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and a sandboxing content security policy.
+`POST /v1/cloud/chats/:sessionId/computer/file/bytes` takes the same `path` and `revision` as the text route. It needs `cloudChats`, `computers`, chat access and permission to use the selected computer. It asks for no approval and writes no receipt. The member's cell checks that the chat is theirs, that the revision is current and that the path stays inside the shared folder, using the same code as the text route, and returns only the Computer and the resolved path. Den then reads the file itself. The response has a content type chosen from the file name, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and a sandboxing content security policy.
 
 For the Cloud sandbox, Den reads from storage, not from a guest: it finds the file in the workspace manifest, checks its size, loads the stored archive, checks the archive's SHA-256, takes the file out of it and checks the file's SHA-256 from the manifest. Opening a file never creates or starts a guest, and works after the guest is gone. The one exception is a change that ran but could not be saved, for example a workspace over its size limit: until the next successful save, Den reads the file from the guest that holds it through the sandbox provider's file API. Each open loads the whole workspace archive, up to 64 MB. The client also reads text from the Cloud sandbox through this route, so a page with its stylesheets and scripts opens without a guest.
 
@@ -306,17 +318,21 @@ node --conditions=development --import tsx --test --test-concurrency=1 "$C/sync-
 
 `sync-integration.mjs` checks that idle viewers receive accepted turns and completed replies. `live-integration.mjs` checks growing text through Den and the Web gateway, including owner isolation. With the deterministic launcher and two Web profiles, run `browser-proof.mjs --stream` to reload the sender mid-answer. The peer's private draft must survive, and the partial and final answer must have the same ID in both profiles.
 
-`managed-integration.mjs`, `managed-files-integration.mjs` and `managed-office-integration.mjs` cover the [managed sandbox](#managed-sandbox) and need no host folder. `integration.mjs` uses a deterministic model and verifies restarts, retries, actor isolation, immutable history, different guest files at the same path, denial and revocation while waiting for approval. The registered test Computer uses a disposable runner identity and a real sandbox read through Den. `browser-proof.mjs --help` describes the separate two-profile test. Use `--native-composer --files` to send a file from Desktop, close that profile, send a second file from Web, reload and compare message IDs, run history and downloaded bytes. `attachments-integration.mjs` also checks text, CSV, Markdown and Word content in the model request, file isolation, changed-payload retries, large binary attachments and recovery after a workerd restart. This exercises the Desktop renderer in headless Chrome, not packaged Electron. The UI spec in `evals/proofs` uses fixture responses for Cloud chat calls.
+`managed-integration.mjs`, `managed-files-integration.mjs` and `managed-office-integration.mjs` cover the [managed sandbox](#managed-sandbox) and need no host folder. `integration.mjs` uses a deterministic model and verifies restarts, retries, actor isolation, immutable history, different guest files at the same path, denial and revocation while waiting for approval. The registered test Computer uses a disposable runner identity and a real sandbox read through Den. `browser-proof.mjs --help` describes the separate two-profile test. Use `--native-composer --files` to send a file from Desktop, close that profile, send a second file from Web, reload and compare message IDs, run history and downloaded bytes. `attachments-integration.mjs` also checks text, CSV, Markdown and Word content in the model request, file isolation, changed-payload retries, large binary attachments and recovery after a workerd restart. This exercises the Desktop renderer in headless Chrome.
+
+`evals/proofs/phone-web-chat.proof.test.ts` uses an isolated Den, a local workerd chat worker and a deterministic model. It checks that an unpaid member can restore a draft, send one private message, reopen setup and return to the same reply. It requires `WORKERD_BIN` and `NODE_PATH` for the worker dependencies.
+
+![The same unpaid test workspace on a phone: the previous subscription prompt, the new composer and the reply from a local model after Send.](./phone-chat.png)
 
 ### Choose a Computer before the first task
 
-In the Cloud workspace, open **New session** and use the Computer menu in the top bar. Once confirmed, your choice becomes the preference for new chats in this browser, for this account and organization. If that Computer is unavailable, new chats use the managed **Cloud sandbox** when offered, otherwise **No computer**. An existing chat or a Computer you explicitly picked for this draft never switches automatically. If the selection cannot be confirmed, the message stays unsent. Choose **No computer** to turn off computer tools for this chat and clear the preference.
+In the Cloud workspace, open **New session** and use the Computer menu in the top bar. On desktop, your confirmed choice becomes the preference for this browser, account and organization. If that Computer is unavailable, new chats use **No computer**. An existing chat or a Computer you explicitly picked for this draft never switches automatically. If the selection cannot be confirmed, the message stays unsent. Choose **No computer** to turn off computer tools for this chat and clear the preference.
 
 ![The Computer menu on a new Cloud session with an unsent draft](./first-task-computer.png)
 
 Press Enter to see the [first message](./first-send-pending.png). It stays in place as [the reply arrives](./first-send-reply.png). If the selected Computer [goes offline before sending](./first-send-offline.png), choose an available Computer beside the message and click **Retry**.
 
-From `apps/server` on a sandbox-capable Apple silicon Mac with Chrome and the local prerequisites above, run `node --conditions=development --import tsx ../../ee/apps/headless-runner/cloud-chats/bench-hosted-computer.mjs`. The proof checks the first message stays in place through a delayed send, reads a registered runner's private note, reloads, then checks the next chat uses that runner. It takes a preferred Computer offline and checks Cloud fallback and recovery.
+From `apps/server` on a sandbox-capable Apple silicon Mac with Chrome and the local prerequisites above, run `node --conditions=development --import tsx ../../ee/apps/headless-runner/cloud-chats/bench-hosted-computer.mjs`. The proof checks the first message stays in place through a delayed send, reads a registered runner's private note, reloads, then checks the next chat uses that runner. It takes a preferred Computer offline, checks that no substitute is selected and verifies recovery when it returns.
 
 In an idle chat, a [follow-up appears in the conversation](./follow-up-enter.png) as soon as you send it. During a run, the [new message appears in the queue](./follow-up-queued.png) until the chat takes it. If the server rejects the send, the [draft returns to the composer](./follow-up-restored.png).
 
@@ -378,13 +394,7 @@ Calls for one workspace run one at a time. The workspace key is a parameter of t
 
 The new chat picker checks the signed-in member's available Computers. Only a confirmed preference can select a member's Web computer, registered VM or desktop for a new chat. With no preference, the first send can proceed without waiting for the computer directory.
 
-For a chat with no saved selection, the worker can adopt only the managed Cloud sandbox:
-
-* A chat-only turn selects nothing and creates no guest.
-* The first tool call selects the Cloud sandbox for the chat. The selection is stored with a fresh revision under the same lock and transaction as a manual choice, and the running turn's entry in **Run history** records it.
-* A send that still carries "never chosen" is accepted while the stored selection is that automatic default, so a window that has not refreshed yet does not fail. Any manual choice ends this allowance.
-* Choosing another Computer wins. Choosing **No computer** on purpose stores an empty selection with a revision, keeps tools off and is never replaced by the default.
-* With no managed sandbox, an existing unbound chat stays on **No computer** until you choose a Computer.
+With no selection, a file or shell request stops before any guest starts. To use the managed Cloud sandbox, select it in the Computer menu. The worker records that choice with a revision and checks it again before execution. **Run history** keeps the computer used for each turn. Choosing **No computer** stores an empty selection with a fresh revision.
 
 The approval menu appears once the chat has a selection. A file opened before the window has seen the new selection asks for it first.
 
@@ -414,7 +424,7 @@ The guest is a microsandbox with outbound network access and no host folder moun
 
 `managed-integration.mjs` proves the behavior on that stack: no guest for a chat-only turn or a selection, a guest on the first write, the same file from a new guest after the first is destroyed and workerd restarts, the same file from a second chat of the same member and not from another member, and a shell write by absolute path that the read tool sees.
 
-`managed-files-integration.mjs` proves files and the default on the same stack. Tool calls make a real `.pptx`, a `.png`, a text file, a file of exactly 12 MiB and one a byte larger. The byte route returns each file with the same SHA-256 and the right content type while no guest is running. It refuses the larger file, paths outside `/shared`, a stale selection, another member and a local test Computer. The same bytes come back after the guest is destroyed and workerd restarts. A chat with no selection uses the Cloud sandbox on its first tool call, a chat-only turn creates no guest and no selection, and **No computer** chosen on purpose keeps tools off.
+`managed-files-integration.mjs` checks that both an unbound chat and an explicit **No computer** choice prevent file execution. After selection, tool calls make a real `.pptx`, a `.png`, a text file, a file of exactly 12 MiB and one a byte larger. The byte route returns each permitted file with the same SHA-256 and the right content type while no guest is running. It refuses the larger file, paths outside `/shared`, a stale selection, another member and a local test Computer. The same bytes come back after the guest is destroyed and workerd restarts.
 
 `managed-office-integration.mjs` runs with `OPENWORK_CHAT_OFFICE_LIVE=1` and needs the network on its first run. The agent writes a Python script and runs it; the script makes a `.pptx`, a `.docx` and an `.xlsx`, and each opens through the byte route and is read by the Office preview reader.
 
@@ -430,6 +440,8 @@ The guest is a microsandbox with outbound network access and no host folder moun
 ## Service boundaries and rollback
 
 The [private fleet](../../../ee/apps/headless-runner/cloud-chats/fleet/README.md) uses an isolated R2 prefix and a loopback relay to Den. The configured alias is the initial model if the member has access to it. Managed inference uses the member's current gateway grant for Chat Completions, Responses, Anthropic Messages or Google GenerateContent. The worker never receives provider credentials. Stored model identifiers can reopen history when the catalog is unavailable; they do not authorize inference.
+
+Apply `0269_product_checkout` before deploying Den. Deploy the gateway, Den and Web before rolling the Cloud chat worker separately. Keep the existing fleet audience. The worker checks the service credential and the member's admission on `GET /internal/capabilities` without opening a chat or contacting a computer. An admitted member on the preceding worker can still chat. Phone setup waits for file continuation support before offering a Cloud computer and for catalog refresh support before offering Models. Den checks again at checkout and before confirming access. If the service cannot verify the account, Web offers Retry and Sign out.
 
 External MCP reads require a current grant, matching schema, a read-only non-destructive tool and applicable Den permissions. Discovery filters by grants and supported schemas and shows up to ten results. Eligible external MCP writes also require a current Connect write grant and one-time chat approval; neither substitutes for the other. Native account reads are limited to bounded Calendar and recent Gmail summaries for eligible Google accounts. Arbitrary native account operations and Microsoft 365 reads are not enabled here. Local tests substitute provider responses.
 

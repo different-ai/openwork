@@ -136,6 +136,15 @@
       "override": null
     },
     {
+      "host": "checkout.stripe.com",
+      "kind": "link-only",
+      "components": ["renderer"],
+      "purpose": "Review and pay for an optional Cloud computer or OpenWork Models subscription in Stripe Checkout.",
+      "requirement": "opt-in",
+      "blockedEffect": "Workspace administrators cannot complete a purchase from Web chat.",
+      "override": null
+    },
+    {
       "host": "code.claude.com",
       "kind": "link-only",
       "components": ["server"],

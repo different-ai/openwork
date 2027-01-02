@@ -34,6 +34,9 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
 import { blockFirstSubmit, captureTaskRetry, featureAnalytics, rememberFailedTurn } from "@/app/lib/analytics";
+import { SetupEntry } from "../onboarding/setup-entry";
+import { waitingFileRequest, type ContinueFileTask } from "../onboarding/web-file-task";
+import { restoreWebDraft } from "../sync/web-draft-parts";
 import { firstSubmitErrorDetail, firstSubmitErrorReason } from "../sync/first-submit-error";
 import { startSendPreparation, taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption, type SendPreparation, type TrackedTaskTurn } from "../sync/task-turn-analytics";
 import type { TaskTurnOrigin } from "@openwork/product-analytics";
@@ -755,7 +758,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       for (const attachment of getComposerAttachments(currentState, props.sessionId)) {
         revokeAttachmentPreview(attachment);
       }
-      hydrateComposerDraft(props.sessionId, nextDraft);
+      const recovered = restoreWebDraft(persistedDraftKey, storedDraft);
+      if (recovered) {
+        recovered.draft = [...restoredQueue, recovered.draft].filter(Boolean).join("\n\n");
+        useComposerStateStore.setState(state => ({ sessions: { ...state.sessions, [props.sessionId]: recovered } }));
+      } else hydrateComposerDraft(props.sessionId, nextDraft);
     } else {
       const liveText = persistableComposerDraftText(currentDraft);
       if (liveText !== storedDraft) persistDraft({ text: liveText, mode: persistedDraftSnapshot?.mode ?? "prompt" });
@@ -2603,7 +2610,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const handleExpandPastedText = useCallback((id: string) => {
     const part = pasteParts.find((item) => item.id === id);
     if (!part) return;
-    setComposerDraft(props.sessionId, draft.replace(`[pasted text ${part.label}]`, part.text));
+    setComposerDraft(props.sessionId, draft.replace(`[pasted text ${part.label}]`, () => part.text));
     setComposerPasteParts(props.sessionId, pasteParts.filter((item) => item.id !== id));
   }, [draft, pasteParts, props.sessionId, setComposerDraft, setComposerPasteParts]);
 
@@ -3243,6 +3250,24 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const computerRequest = useComputerRequest(props.sessionId);
   const continueAfterConnectionRef = useRef({ status, messages: baseRenderedMessages, asking: Boolean(props.activeQuestion) });
   continueAfterConnectionRef.current = { status, messages: baseRenderedMessages, asking: Boolean(props.activeQuestion) };
+  const fileRequest = !props.client && props.readPromptBindingRevision && props.isControlTarget && recoveryWritable && !childReadOnly
+    ? waitingFileRequest(baseRenderedMessages) : null;
+  const activeFileRequest = useRef(fileRequest);
+  activeFileRequest.current = fileRequest;
+  const continueFileTask: ContinueFileTask = async (messageId, revision, current) => {
+    const canContinue = () => current() && autoSubmissionRef.current.mounted && activeSessionOwnerRef.current === sessionOwner
+      && autoSubmissionRef.current.model === modelRefKey(sessionModel.selectedModel)
+      && activeFileRequest.current === messageId && !continueAfterConnectionRef.current.asking;
+    if (!canContinue() || continueAfterConnectionRef.current.status !== "ready" || sessionModelPending
+      || sessionModelUnavailable || pendingSendsRef.current.size || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return false;
+    const id = createPromptMessageID();
+    const text = "Continue the file task from my last request on the selected computer. Check what already finished and don’t repeat completed actions.";
+    dispatchQueuedDrain(props.sessionId, { type: "user_retry" });
+    if (!claimQueuedSend(props.sessionId, id, true)) return false;
+    const result = await sendDraft({ messageId: id, mode: "prompt", text, parts: [{ type: "text", text }], attachments: [] },
+      id, undefined, { delivery: { delivery: "queue", expectedBindingRevision: revision, continueAfterMessageId: messageId, canContinue } });
+    return result.outcome === "sent" || result.outcome === "accepted";
+  };
   const continueAfterConnection = useCallback((toolCallId: string, prompt?: string) => {
     const context = continueAfterConnectionRef.current;
     if (context.status !== "ready" || context.asking || !isLatestTurnToolCall(context.messages, toolCallId)) return;
@@ -3647,6 +3672,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         <RemoteAccessAsk />
         <SignInHandoffNotice workspaceId={props.workspaceId} sessionId={props.sessionId} hasDraft={Boolean(persistableComposerDraftText(draft).trim())} />
         {sandboxSendNotice?.owner === sessionOwner ? <p role="status" data-testid="sandbox-send-note" className="mx-3 mb-2 text-xs text-muted-foreground">{sandboxSendNotice.message}</p> : null}
+        {!props.client && !composerBusy && !error && !usageError && !props.activePermission && !props.activeQuestion
+          && (fileRequest || !draft && !attachments.length && visibleMessages.some(row => row.role === "assistant" && row.parts.some(part => part.type === "text" && part.text.trim())))
+          && <SetupEntry sessionId={props.sessionId} fileTask={fileRequest ? { messageId: fileRequest, resume: continueFileTask } : undefined} />}
         <SessionHeaderComputerPicker key={props.sessionId} target={computerTarget} />
         <ReactSessionComposer
           inlineSuggestions={true}
