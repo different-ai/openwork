@@ -15,7 +15,7 @@ Import types and components from `@openwork/ui/modules`. The `openwork.d.ts` fil
 | `Button` | `PageProps`, or `usePrimitives()` below the page | Every action |
 | `Badge` | `usePrimitives()` | A short status, such as **Pending** |
 | `MemberLink` | `@openwork/ui/modules` | Copying a [link to a saved item](/extensions/workspaces#link-to-a-saved-item) |
-| `WorkspaceSharing` | `openwork:workspace` | Letting an owner manage access |
+| `WorkspaceSharing` | `openwork:workspace` | Letting an owner [add, change, check and remove access](/extensions/workspaces#share-from-the-page) |
 
 ```tsx
 import type { ClientExports, PageProps } from "@openwork/ui/modules"
@@ -32,7 +32,7 @@ export const content = { "@orders": { label: "Lunch orders", render: Orders } } 
 ```
 
 - `label` is the name a screen reader announces. Make it specific when several buttons share the same text, such as `label={"Open " + order.name}`.
-- `Button` does not submit a form. Call the same function from `onClick` and the form's `onSubmit`, so pressing Enter works too.
+- `Button` does not submit a form. Call the same function from `onClick` and the form's `onSubmit`. Enter submits a form with one text field. With several fields, also add `<input type="submit" hidden />`.
 - Show progress in the button's text, such as **Saving…**, and disable it until the action ends.
 - Sidebar icons are `mic`, `waveform`, `notebook`, `map` and `add`. You can also pass your own React component.
 
@@ -77,6 +77,8 @@ function Orders({ Button }: PageProps) {
 While the value is `true`, OpenWork waits before it changes the layout, switches apps or applies an update by itself. It does not stop someone from leaving the page or choosing **Update**. Ask before your own controls discard a draft.
 
 Keep the draft in the page component, not in a component that disappears when the connection drops. While `space.current` is empty, hide saved records and show the draft as read-only text that the person can copy. [Real-time updates](/extensions/realtime#protect-drafts) covers conflicts and lost access.
+
+An update starts the page fresh, so a draft does not carry over. While one waits, `space.connection?.state` is `update-required`. Ask the person to copy the draft before they choose **Update**, as the starter does. OpenWork does not provide storage for unsent drafts yet.
 
 ## Preview without OpenWork
 
