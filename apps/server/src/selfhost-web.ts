@@ -292,11 +292,7 @@ export async function seedManagedOpencodePluginDeps(input: {
   const pending = [...configDirs].filter(dir => !hasOpencodeInstallState(dir));
   if (!pending.length || readBinaryVersion(input.bin) !== input.expectedVersion) return [];
 
-  const results: Array<{ configDir: string; result: PluginDepsSeedResult }> = [];
-  for (const configDir of pending) {
-    results.push({ configDir, result: await seedOpencodePluginDeps({ archive: input.archive, configDir }) });
-  }
-  return results;
+  return Promise.all(pending.map(async (configDir) => ({ configDir, result: await seedOpencodePluginDeps({ archive: input.archive, configDir }) })));
 }
 
 type PersistedTokens = { token: string; hostToken: string };
