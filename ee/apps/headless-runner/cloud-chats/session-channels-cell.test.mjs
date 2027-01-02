@@ -19,6 +19,10 @@ const participants = [
   { id: "receiver", ref: "b".repeat(64), name: "Fixture Receiver", sessionId: `ses_${"b".repeat(32)}` },
 ]
 const [sender, receiver] = participants.map(participant => participant.sessionId)
+const computers = ["a", "b"].map((digit, index) => ({
+  id: `rdv_${digit.repeat(26)}`, label: `Test computer ${index + 1}`,
+  folder: `/shared/${digit.repeat(64)}`, kind: "member_machine", online: true,
+}))
 const senderPrivate = "Sender-only history: private-sender-517"
 const receiverPrivate = "Receiver-only history: private-receiver-834"
 const ask = "Start the approved exchange and ask the Receiver to check a fixture."
@@ -57,6 +61,9 @@ test("existing chats exchange an explicit reply through workerd, with the sender
     response.setHeader("content-type", "application/json")
     if (request.method === "GET" && request.url === "/v1/internal/cloud-chats/context") {
       return response.end(JSON.stringify({ context: "" }))
+    }
+    if (request.method === "GET" && request.url === "/v1/internal/cloud-chats/computers") {
+      return response.end(JSON.stringify({ computers }))
     }
     if (request.method !== "POST" || request.url !== "/v1/internal/cloud-chats/channel-access") {
       return response.writeHead(404).end()
@@ -104,7 +111,7 @@ test("existing chats exchange an explicit reply through workerd, with the sender
       if (!reply) return fail("The linked receiver turn was not offered reply_to_peer")
       const replyIds = [...new Set(context.match(peerId))]
       if (replyIds.length !== 1) return fail(`Expected one reply target in the receiver context, saw ${replyIds.length}`)
-      return toolCall("reply_to_peer", { inReplyTo: replyIds[0], text: answer, requestId: "reply-once" })
+      return toolCall("reply_to_peer", { text: answer, requestId: "reply-once" })
     }
     if (stage === answer) return say("Sender received the explicit peer reply.")
     if (send || reply) return fail("An ordinary turn was offered a peer tool")
@@ -156,8 +163,9 @@ test("existing chats exchange an explicit reply through workerd, with the sender
   allowed = true
   await api("/internal/session-channels", { op: "channelOpen", id, grant, participants, confirm: true }, 404, "POST", true)
   const selections = await Promise.all([sender, receiver].map((sessionId, index) =>
-    api(`/binding/${sessionId}`, { computerId: null, revision: null, approval: index ? "ask" : "auto" }, 200, "PUT")))
+    api(`/binding/${sessionId}`, { computerId: computers[index].id, revision: null, approval: index ? "ask" : "auto" }, 200, "PUT")))
   assert.deepEqual(selections.map(selection => selection.approval), ["auto", "ask"])
+  assert.deepEqual(selections.map(selection => selection.computerId), computers.map(computer => computer.id))
   const preview = await channel("channelOpen", { participants })
   assert.equal(preview.approved, false, "An access check is not consent")
   const opened = await channel("channelOpen", { participants, confirm: true })
@@ -186,6 +194,10 @@ test("existing chats exchange an explicit reply through workerd, with the sender
   await completed(sender, response.id)
   for (const [index, sessionId] of [sender, receiver].entries()) {
     assert.deepEqual(await api(`/binding/${sessionId}`), selections[index])
+    const { runs } = await api(`/runs/${sessionId}`)
+    const received = runs.find(run => run.messageId === (index ? request.id : response.id))
+    assert.equal(received.computerId, computers[index].id)
+    assert.equal(received.bindingRevision, selections[index].revision)
   }
 
   for (const [sessionId, toolName] of [[sender, "message_peer"], [receiver, "reply_to_peer"]]) {

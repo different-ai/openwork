@@ -38,6 +38,8 @@ export function createSessionChannels({ storage, owner, authorize, deliver, stat
   const orderKey = (id, n) => `${channelKey(id)}:history:${n}`
   const turnKey = (sessionId, messageId) => `${prefix}turn:${JSON.stringify([sessionId, messageId])}`
   const countKey = origin => `${origin}:count`
+  const requestKeyFor = async (sessionId, messageId, requestId) =>
+    `${turnKey(sessionId, messageId)}:request:${await digest(JSON.stringify(requestId))}`
   const inFlight = new Map()
 
   async function allowed(grant) {
@@ -77,6 +79,7 @@ export function createSessionChannels({ storage, owner, authorize, deliver, stat
     if (observed === "failed" || observed === "cancelled") return stopped && observed === "cancelled" ? "stopped" : "failed"
     if (observed === "running" || observed === "waiting" || observed === "completed" ||
       (observed == null && typeof turn.receipt?.alreadyPresent === "boolean")) return "delivered"
+    if (turn.queueFull && !turn.receipt && !observed && !stopped) return "failed"
     return stopped ? "stopped" : "queued"
   }
 
@@ -104,13 +107,14 @@ export function createSessionChannels({ storage, owner, authorize, deliver, stat
     return reserved?.replyParent === context.key && !reserved.receipt && !reserved.failure ? original : null
   }
 
-  async function pendingRequest(key) {
+  async function pendingRecipients(key) {
     const requests = await storage.list({ prefix: `${key}:request:`, limit: maxSends })
+    const recipients = new Set()
     for (const target of requests.values()) {
       const request = await storage.get(target)
-      if (request && !request.inReplyTo && !request.failure && !request.receipt) return true
+      if (request && !request.inReplyTo && !request.failure && !request.receipt) recipients.add(request.to)
     }
-    return false
+    return [...recipients]
   }
 
   async function scope(sessionId, messageId) {
@@ -119,14 +123,14 @@ export function createSessionChannels({ storage, owner, authorize, deliver, stat
     const { turn, channel, self } = context
     const peers = channel.participants.filter(p => p.id !== self.id)
     const underLimit = (await storage.get(countKey(turn.origin))) < maxSends
-    const canSend = underLimit ? peers.some(p => !turn.visited.includes(p.id)) : await pendingRequest(context.key)
+    const askable = underLimit ? peers.filter(p => !turn.visited.includes(p.id)).map(p => p.id) : await pendingRecipients(context.key)
     const original = await replyTarget(storage, context, true, underLimit)
     const incoming = turn.from ? await view(turn, false) : null
     if ((await storage.get(channelKey(turn.channelId))).stopped) return null
     return {
       self: publicParticipant(self), peers: peers.map(publicParticipant),
-      canSend,
-      ...(original ? { replyTo: original.id } : {}),
+      canSend: askable.length > 0, askable,
+      ...(original ? { replyTo: original.id, replyRecipient: original.from } : {}),
       ...(incoming ? { incoming } : {}),
     }
   }
@@ -158,11 +162,18 @@ export function createSessionChannels({ storage, owner, authorize, deliver, stat
         if (!result) throw transient()
         await storage.transaction(async tx => {
           const current = await tx.get(key)
-          await tx.put(key, { ...current, receipt: result })
+          await tx.put(key, { ...current, receipt: result, queueFull: false })
         })
         return result
       } catch (cause) {
-        if ([400, 403, 404, 409].includes(cause?.status) && cause.code !== "cloud_run_queue_full") {
+        if (cause?.code === "cloud_run_queue_full") {
+          await storage.transaction(async tx => {
+            const current = await tx.get(key)
+            await tx.put(key, { ...current, queueFull: true })
+          })
+          throw fault(503, "The recipient’s queue is full. Retry later with the same request ID.")
+        }
+        if ([400, 403, 404, 409].includes(cause?.status)) {
           const code = cause.status === 404 ? 409 : cause.status
           await storage.transaction(async tx => {
             const current = await tx.get(key)
@@ -239,11 +250,27 @@ export function createSessionChannels({ storage, owner, authorize, deliver, stat
     return admitDelivery(origin, { ...turn, text })
   }
 
+  // A repeated call may arrive after the last send or the one reply closed its
+  // tool slot. Only return the matching receipt; never admit or redeliver here.
+  async function replay(sessionId, messageId, input, signal) {
+    signal?.throwIfAborted()
+    const context = await live(sessionId, messageId)
+    if (!context || input.to === undefined && input.inReplyTo === undefined && !context.turn.replyTo) return null
+    const { to, text, inReplyTo, requestId } = modelInput(input.to === undefined && input.inReplyTo === undefined
+      ? { ...input, inReplyTo: context.turn.replyTo } : input)
+    const key = await storage.get(await requestKeyFor(sessionId, messageId, requestId))
+    const previous = key && await storage.get(key)
+    if (!previous?.receipt || previous.failure || previous.text !== text || previous.inReplyTo !== inReplyTo ||
+      (to !== undefined && previous.to !== to)) return null
+    signal?.throwIfAborted()
+    return { id: previous.id, state: (await view(previous, false)).state }
+  }
+
   async function send(sessionId, messageId, input, signal) {
     signal?.throwIfAborted()
     const { to, inReplyTo, text, requestId } = modelInput(input)
     if (!await live(sessionId, messageId)) throw denied()
-    const requestKey = `${turnKey(sessionId, messageId)}:request:${await digest(JSON.stringify(requestId))}`
+    const requestKey = await requestKeyFor(sessionId, messageId, requestId)
     const id = `msg_${crypto.randomUUID().replaceAll("-", "")}`
     const at = Date.now()
     signal?.throwIfAborted()
@@ -291,5 +318,5 @@ export function createSessionChannels({ storage, owner, authorize, deliver, stat
     return { id: turn.id, state: (await view(await storage.get(key), stopped)).state }
   }
 
-  return { request, scope, send, check }
+  return { request, scope, send, check, replay }
 }

@@ -23,8 +23,13 @@ export function Review({ sessions, channels, Button, interviews, launch }: Revie
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState("")
   const [readFailed, setReadFailed] = useState(false)
-  const [retry, setRetry] = useState(false)
+  const [retry, setRetry] = useState(() => {
+    try { return id ? localStorage.getItem(`${storageKey}:pending`) : null }
+    catch { return null }
+  })
   const pending = useRef(false)
+  const last = messages.at(-1)
+  const failed = last?.state === "failed" ? last.id : null
 
   useEffect(() => {
     if (!id) return
@@ -72,12 +77,15 @@ export function Review({ sessions, channels, Button, interviews, launch }: Revie
         setStopped(opened.stopped)
         try { localStorage.setItem(storageKey, opened.id) } catch {}
         if (!opened.stopped) {
-          setRetry(true)
+          const requestId = opened.id === id && (retry || failed) || opened.id
+          setRetry(requestId)
+          try { localStorage.setItem(`${storageKey}:pending`, requestId) } catch {}
           await sessions.send(interviews, {
-            channelId: opened.id, requestId: opened.id, delivery: "queue",
+            channelId: opened.id, requestId, delivery: "queue",
             prompt: "Ask the producer which recording check to add to the interview guide.",
           })
-          setRetry(false)
+          setRetry(null)
+          try { localStorage.removeItem(`${storageKey}:pending`) } catch {}
         }
       }
     } catch (cause) {
@@ -89,7 +97,7 @@ export function Review({ sessions, channels, Button, interviews, launch }: Revie
   return <section style={{ borderTop: "1px solid var(--border)", paddingBlock: 20 }}>
     <h2 style={{ fontWeight: 600, marginBottom: 8 }}>Chat review</h2>
     {!stopped && <Button label={label} disabled={busy} onClick={() => void act(!!id)}>{label}</Button>}
-    {retry && !busy && !stopped && !messages.length && <Button label="Retry review" onClick={() => void act(false)}>Retry review</Button>}
+    {(failed || retry) && !busy && !stopped && !readFailed && <Button label="Retry review" onClick={() => void act(false)}>Retry review</Button>}
     <p role="status" style={{ color: "var(--muted-foreground)", marginTop: 8 }}>
       {stopped ? "Messaging stopped" : feedback || (id && !messages.length && !readFailed && "No review messages yet.")}
       {readFailed && " Couldn’t refresh messages. Retrying…"}

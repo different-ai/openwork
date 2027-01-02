@@ -35,8 +35,9 @@ const compacted = { type: "compaction", id: "msg_summary", status: "completed", 
 const stored = participant => ({ ...participant, ref: "private-ref", sessionId: "ses_private" })
 const self = { id: "planner", name: "Planner" }
 const peer = { id: "reviewer", name: "Reviewer", description: "Reviews drafts" }
-const grant = { self: stored(self), peers: [stored(peer)], canSend: true }
-const incoming = { ...grant, replyTo: replyID, incoming: { from: peer.id, text: "Private input", id: replyID } }
+const grant = { self: stored(self), peers: [stored(peer)], canSend: true, askable: [peer.id] }
+const incoming = { ...grant, canSend: false, askable: [], replyTo: replyID, replyRecipient: peer.id,
+  incoming: { from: peer.id, text: "Private input", id: replyID } }
 const providerUser = ({ id, metadata }) => ({ role: "user", id, metadata })
 const assistant = (name, part = {}, message = {}) => ({
   type: "assistant", id: "msg_assistant", agent: "build", time: {},
@@ -101,6 +102,31 @@ test("a live scope without remaining send or reply permission exposes neither to
   await hooks.context(request)
   assert.deepEqual(request.tools, { read: {} })
   assert.deepEqual(JSON.parse(request.system[0].text.split("\n").at(-1)), { self, peers: [peer], incoming: { from: peer.id } })
+})
+
+test("the reply tool can use the current authorized return address without copying an opaque ID", async () => {
+  const { tools, call, sent } = await setup({ scope: incoming, messages: [linked, assistant(reply)] })
+  const args = { text: "Confirmed from table 3.", requestId: "one" }
+  await tools[reply].execute(args, call)
+  assert.deepEqual(sent, [[sessionID, linked.id, { ...args, inReplyTo: replyID }, call.signal]])
+  const unlinked = await setup({ messages: [linked, assistant(reply)] })
+  await assert.rejects(unlinked.tools[reply].execute(args, call), /not available/)
+  assert.deepEqual(unlinked.sent, [])
+})
+
+test("a requester is a reply destination even when other participants can receive new questions", async () => {
+  const other = { id: "editor", name: "Editor" }
+  const scope = { ...incoming, peers: [stored(peer), stored(other)], canSend: true, askable: [other.id] }
+  const { hooks, event, tools, call, sent } = await setup({ scope, messages: [linked, assistant(send)] })
+  const request = event()
+  await hooks.context(request)
+  assert.match(request.system[0].text, /only valid "to" values are \["editor"\]/)
+  assert.match(request.system[0].text, /To answer "reviewer", call reply_to_peer/)
+  const args = { to: peer.id, text: "Confirmed.", requestId: "return" }
+  await assert.rejects(tools[send].execute(args, call), /Use reply_to_peer/)
+  assert.deepEqual(sent, [])
+  await tools[send].execute({ ...args, to: other.id }, call)
+  assert.equal(sent.length, 1)
 })
 
 test("context hides both tools for Plan, children, unbound or synthetic turns, and compacted history", async () => {

@@ -184,6 +184,8 @@ test("rejects ancestor loops and allows only an explicit reply from the bound in
   const first = await h.ask(lead, humanId, reviewer)
   h.setStatus(reviewer, first.id, "running")
   assert.equal((await h.scope(reviewer, first.id)).replyTo, first.id)
+  assert.deepEqual((await h.scope(reviewer, first.id)).askable, [analyst.id])
+  assert.equal((await h.scope(reviewer, first.id)).replyRecipient, lead.id)
   assert.equal((await h.scope(reviewer, first.id)).incoming.id, first.id)
   await assert.rejects(h.ask(reviewer, first.id, lead))
   await assert.rejects(h.reply(analyst, first.id, first.id))
@@ -199,6 +201,8 @@ test("rejects ancestor loops and allows only an explicit reply from the bound in
   assert.equal(h.deliveries.at(-1).peer.inReplyTo, nested.id)
   // This response resumes the reviewer's original request from the lead.
   assert.equal((await h.scope(reviewer, nestedReply.id))?.replyTo, first.id)
+  assert.equal((await h.scope(reviewer, nestedReply.id))?.replyRecipient, lead.id)
+  assert.deepEqual((await h.scope(reviewer, nestedReply.id))?.askable, [])
   await assert.rejects(h.reply(reviewer, nestedReply.id, nestedReply.id))
 
   const returning = await h.reply(reviewer, nestedReply.id, first.id, "return-upstream")
@@ -228,6 +232,26 @@ test("revocation denies new turns, history, and a previously queued dispatch", a
     sessionId: lead.sessionId, messageId: ordinaryId, text: "After revocation",
   }), deniedOrUnavailable)
   assert.equal(h.deliveries.length, 2)
+})
+
+test("a closed reply slot returns the original receipt only for the same call and never sends again", async () => {
+  const h = harness()
+  await begin(h)
+  const { id } = await h.ask(lead, humanId, reviewer)
+  const reply = await h.reply(reviewer, id, id)
+  h.restart()
+  assert.equal((await h.scope(reviewer, id)).replyTo, undefined)
+  const args = { text: "Verified.", requestId: "reply-1" }
+  const repeat = input => h.channels.replay(reviewer.sessionId, id, input)
+  assert.deepEqual(await repeat(args), reply)
+  assert.deepEqual(await repeat({ ...args, inReplyTo: id }), reply)
+  assert.equal(await repeat({ ...args, text: "Changed." }), null)
+  assert.equal(await repeat({ ...args, requestId: "reply-2" }), null)
+  assert.equal(await repeat({ ...args, inReplyTo: ordinaryId }), null)
+  assert.equal(await repeat({ ...args, to: lead.id }), null)
+  h.revoke()
+  assert.equal(await repeat(args), null)
+  assert.equal(h.deliveries.length, 3)
 })
 
 test("stop is terminal across restart and reopen without erasing history", async () => {
@@ -377,6 +401,39 @@ test("the last uncertain ask can still be retried through the tool after restart
   assert.equal((await h.ask()).id, last.messageId)
   assert.deepEqual(h.deliveries.slice(64), [last, last])
   assert.equal((await h.channels.scope(lead.sessionId, humanId)).canSend, false)
+  const replay = await h.channels.replay(lead.sessionId, humanId, { to: reviewer.id, text: last.text, requestId: "ask" })
+  assert.equal(replay?.id, last.messageId)
+  assert.equal(h.deliveries.length, 66)
+})
+
+test("a full recipient queue is visible as a failure and an exact retry recovers the same message", async () => {
+  const h = await recoveryHarness()
+  await h.start()
+  h.receipt = () => { throw Object.assign(new Error("Queue full"), { status: 409, code: "cloud_run_queue_full" }) }
+  await assert.rejects(h.ask(), { status: 503 })
+  const [{ id, state }] = (await h.request("channelRead")).messages
+  assert.equal(state, "failed")
+  h.restart()
+  h.receipt = () => h.queued
+  assert.deepEqual(await h.ask(), { id, state: "queued" })
+  assert.deepEqual((await h.request("channelRead")).messages.map(m => [m.id, m.state]), [[id, "queued"]])
+  assert.equal(h.deliveries.length, 3)
+  assert.deepEqual(h.deliveries[2], h.deliveries[1])
+})
+
+test("an unavailable recipient shows a failed message and never redirects the turn to another chat", async () => {
+  const h = await recoveryHarness()
+  await h.start()
+  h.receipt = () => { throw Object.assign(new Error("Unavailable"), { status: 404 }) }
+  await assert.rejects(h.ask(), { status: 409 })
+  h.restart()
+  h.receipt = () => h.queued
+  await assert.rejects(h.ask(), { status: 409 })
+  await h.ask({ requestId: "new-attempt" })
+  assert.deepEqual((await h.request("channelRead")).messages.map(m => [m.to, m.state]),
+    [[reviewer.id, "failed"], [reviewer.id, "queued"]])
+  assert.equal(h.deliveries.length, 3)
+  assert.equal(h.deliveries[2].sessionId, reviewer.sessionId)
 })
 
 test("a cancelled response never labels a request as answered", async () => {
