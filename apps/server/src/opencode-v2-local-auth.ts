@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { opencodeDataDirs, resolveGlobalOpencodeConfigPath } from "@openwork/paths";
 import { ApiError } from "./errors.js";
 import { readJsoncFile } from "./jsonc.js";
+import { definitionFromNativeProvider } from "./native-provider-definition.js";
 import { ORGANIZATION_PROVIDER_ID } from "./organization-provider-gate.js";
 import { loopbackFetch } from "./server-fetch.js";
 import type { ServerConfig } from "./types.js";
@@ -54,10 +55,13 @@ export async function readUserConfigProviders(path = resolveGlobalOpencodeConfig
   } catch {
     return { directory, providers: {} };
   }
-  const providers = record(value) && record(value.provider) ? value.provider : {};
+  const entries = (key: string) => record(value) && record(value[key]) ? Object.entries(value[key]) : [];
   return {
     directory,
-    providers: Object.fromEntries(Object.entries(providers).flatMap(([id, provider]) => record(provider) ? [[id, provider]] : [])),
+    providers: Object.fromEntries([
+      ...entries("provider").flatMap(([id, provider]) => record(provider) ? [[id, provider]] : []),
+      ...entries("providers").flatMap(([id, provider]) => record(provider) ? [[id, definitionFromNativeProvider(provider)]] : []),
+    ]),
   };
 }
 
