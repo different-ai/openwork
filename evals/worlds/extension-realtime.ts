@@ -26,8 +26,8 @@ async function verifiedVisitor(den: Den) {
   return signIn(den.ref, account);
 }
 
-async function installed(seed: Seed, den: Den, org: string) {
-  const built = await buildWorkspaceExample(seed, "examples/modules/meetings");
+export async function installWorkspaceExample(seed: Seed, den: Den, org: string, project: string) {
+  const built = await buildWorkspaceExample(seed, project);
   const original = extensionRelease.parse(built.release);
   const root = "/v1/org/extensions";
   const editor = den.members.editor;
@@ -42,7 +42,7 @@ async function installed(seed: Seed, den: Den, org: string) {
     const response = await seed.api(den.admin, root, {
       method: "PUT", body: JSON.stringify({ organizationId: org, id: release.id, release, approvedDigest: await extensionDigest(release), ...change }),
     });
-    if (!response.response.ok) throw new Error("Cannot install Meetings, HTTP " + response.response.status);
+    if (!response.response.ok) throw new Error("Cannot install " + project + ", HTTP " + response.response.status);
   }
   await install();
   const workspaceId = crypto.randomUUID();
@@ -60,15 +60,21 @@ async function installed(seed: Seed, den: Den, org: string) {
     return read.snapshot;
   }
   const amend = async (operation: object) => call({ revision: (await snapshot()).revision, ...operation });
-  const add = (collection: string, data: object) => call({ op: "put", collection, id: crypto.randomUUID(), expected: 0, data });
-  await call({ op: "create", name: "Design review" });
-  await add("notes", { text: "The team picked the blue cover." });
-  await amend({ op: "share", email: editor.email, role: "editor" });
+  const add = (collection: string, data: object, parent?: string[]) =>
+    call({ op: "put", collection, id: crypto.randomUUID(), expected: 0, data, parent });
   return {
-    snapshot, add, amend, email: editor.email, editorId,
+    call, snapshot, add, amend, email: editor.email, editorId,
     revoke: () => amend({ op: "revoke", memberId: editorId }),
     replace: () => install(true),
   };
+}
+
+async function installed(seed: Seed, den: Den, org: string) {
+  const meeting = await installWorkspaceExample(seed, den, org, "examples/modules/meetings");
+  await meeting.call({ op: "create", name: "Design review" });
+  await meeting.add("notes", { text: "The team picked the blue cover." });
+  await meeting.amend({ op: "share", email: meeting.email, role: "editor" });
+  return meeting;
 }
 
 export async function extensionRealtime(seed: Seed, { place }: { place: Place }) {

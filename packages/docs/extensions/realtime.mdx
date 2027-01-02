@@ -41,7 +41,7 @@ These hooks are the subscription. Calling them in several components in the same
 
 - Save a note with `await notes.create({ text })`. Pass the original row to `await notes.update(row, { text })` or `await notes.remove(row)`. An edit to a different row can succeed independently.
 - Check `space.can(notes.path, "create")` and `space.can(row.path, "update")` before offering actions. When `space.canShare` is true, `await space.share(email, "editor")` gives an assigned teammate edit access. For a narrower grant, use `await space.share(email, { resources: [{ path: notes.path, access: "viewer" }] })`.
-- For nested data, pass the parent path as the fourth argument to `useCollection`.
+- For nested data, pass the parent path as the fourth argument to `useCollection`. The [Approvals example](https://github.com/different-ai/openwork/tree/dev/examples/modules/approvals) shares design requests while keeping costs private.
 - With `workspace.agent`, `useAgent(space)` supplies the pending question, saved turns and stop action. Use `agent.prepare(message, { records: [row] })` for selected saved inputs. Only readers with access to all sources can see derived answers and records.
 
 ## Show who is here

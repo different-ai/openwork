@@ -225,8 +225,10 @@ test("workspace imports require a reviewed client and keep backend permissions s
   assert.doesNotMatch(release.client?.code ?? "", /node_modules|synthetic-server-secret/)
   write(["storage.read", "workspace.read"])
   assert.notEqual((await loadExtension(dir)).digest, digest)
-  const example = new URL("../../../examples/modules/meetings/openwork.d.ts", import.meta.url)
-  assert.equal(readFileSync(example, "utf8"), extensionTypes())
+  for (const name of ["approvals", "meetings"]) {
+    const example = new URL("../../../examples/modules/" + name + "/openwork.d.ts", import.meta.url)
+    assert.equal(readFileSync(example, "utf8"), extensionTypes())
+  }
   const cli = harness()
   assert.equal(await cli.run("extensions", "review", dir), 0, cli.err.join("\n"))
   assert.match(cli.out.join("\n"), /workspace.read/)
