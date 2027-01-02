@@ -1779,24 +1779,23 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     const wasMobile = Boolean(tab.agentViewportSize?.mobile);
     tab.pageSize = key === DEFAULT_PAGE_SIZE ? null : { key, by };
     if (tab.pageSize) await lockAgentViewport(tab, { forAgent: by === "agent" });
-    else releaseAgentViewport(tab, { keepPersonSize: false });
+    else releaseAgentViewport(tab);
     const contents = tab.view.webContents;
     if (by === "person" && wasMobile !== Boolean(tab.agentViewportSize?.mobile) && !contents.isDestroyed() && contents.getURL()) contents.reload();
   }
 
   /**
-   * Hand a tab back at the panel's own width when the agent's turn ends or the
-   * person takes over. A size the person picked for the tab stays.
+   * Restore the panel width unless the person picked a size.
+   * Keep the current document so the person can review unsaved changes.
    */
-  function releaseAgentViewport(tab, { keepPersonSize = true } = {}) {
+  function releaseAgentViewport(tab) {
     tab.agentTurn = false;
     updateTabActivity(tab);
     if (tab.background && registry.surfacingFor(tab.tabId) === "foreground") {
       exitBackgroundMode(tab);
       releaseEmptyBackgroundWindow();
     }
-    if (keepPersonSize && tab.pageSize?.by === "person") return;
-    const wasMobile = Boolean(tab.agentViewportSize?.mobile);
+    if (tab.pageSize?.by === "person") return;
     tab.pageSize = null;
     if (!tab.agentViewport) return;
     tab.agentViewport = null;
@@ -1822,7 +1821,6 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
           if (isOwned() && !tab.background && !tab.agentViewport) detachTabDebugger(tab);
         }
       });
-      if (wasMobile && keepPersonSize && tab.view.webContents.getURL()) tab.view.webContents.reload();
     }
     sendBrowserState();
   }
