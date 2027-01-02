@@ -7,7 +7,7 @@ const test = spec.world(extensionStarter, {
 });
 const ready = { timeoutMs: 45_000 };
 
-test("a new shared notes project keeps previous records and explains access with the host controls", async ({ world, step, user }) => {
+test("a new shared notes project keeps previous records and explains access with the host controls", async ({ world, step, user, evidence }) => {
   const warning = { text: "This version can’t display one saved note. Its data is unchanged." };
   await step("before: a generated notebook opens with one readable and one older note", async () => {
     await user.resizeViewport({ width: 1180, height: 800, deviceScaleFactor: 1 });
@@ -52,6 +52,9 @@ test("a new shared notes project keeps previous records and explains access with
     await user.see({ label: "New note" }, { value: draft });
     await user.click({ role: "button", label: "Save note" });
     await user.see({ text: "Saved notes · 3" }, ready);
+    const saved = (await world.stored()).filter(record => record.text === draft).length;
+    evidence.recordAssertionEvidence("The kept draft is saved once after reconnecting", String(saved), saved === 1);
+    expect(saved).toBe(1);
   });
   await step("create a second notebook and return to the list on a narrow screen", async () => {
     await user.resizeViewport({ width: 390, height: 844, deviceScaleFactor: 1 });
