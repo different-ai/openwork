@@ -182,6 +182,7 @@ function commandMatchesEngine(command: string, bin: string): boolean {
 type ProbeOutcome = "ours" | "stranger" | "unreachable";
 
 async function probeEngineIdentity(entry: EngineInstanceRecord, timeoutMs: number): Promise<ProbeOutcome> {
+  if (!entry.authProbe) return "unreachable";
   let target: string;
   try {
     target = new URL("/global/health", entry.url).toString();
@@ -190,10 +191,11 @@ async function probeEngineIdentity(entry: EngineInstanceRecord, timeoutMs: numbe
   }
   try {
     const response = await loopbackFetch(target, {
-      headers: entry.authProbe ? { Authorization: entry.authProbe } : {},
+      headers: { Authorization: entry.authProbe },
+      redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (response.ok) return "ours";
+    if (response.status === 200) return "ours";
     if (response.status === 401 || response.status === 403) return "stranger";
     return "unreachable";
   } catch {
@@ -224,51 +226,52 @@ export async function reapOrphanEngineInstances(
   const probeTimeoutMs = options?.probeTimeoutMs ?? 1000;
   const killWaitMs = options?.killWaitMs ?? 1000;
   const result: EngineReapResult = { killed: [], spared: [], dropped: [] };
-  const kept: EngineInstanceRecord[] = [];
+  const removedIds = new Set<string>();
   const toKill: EngineInstanceRecord[] = [];
+  const drop = (entry: EngineInstanceRecord): void => {
+    removedIds.add(entry.id);
+    result.dropped.push(entry.pid);
+  };
 
   for (const entry of await readEngineRegistry(config)) {
     if (entry.ownerPid === process.pid || processAlive(entry.ownerPid)) {
-      kept.push(entry);
       result.spared.push(entry.pid);
       continue;
     }
     if (!processAlive(entry.pid)) {
-      result.dropped.push(entry.pid);
+      drop(entry);
       continue;
     }
     const command = processCommand(entry.pid);
     if (command !== null && !commandMatchesEngine(command, entry.bin)) {
-      result.dropped.push(entry.pid);
+      drop(entry);
       continue;
     }
     const probe = await probeEngineIdentity(entry, probeTimeoutMs);
-    if (probe === "stranger") {
-      result.dropped.push(entry.pid);
-      continue;
-    }
-    if (command === null && probe !== "ours") {
-      result.dropped.push(entry.pid);
+    if (probe !== "ours") {
+      drop(entry);
       continue;
     }
     toKill.push(entry);
-  }
-
-  for (const entry of toKill) {
     killEngineProcess(entry.pid);
   }
+
   if (toKill.length > 0 && process.platform !== "win32") {
     await delay(killWaitMs);
     for (const entry of toKill) {
-      if (processAlive(entry.pid)) {
-        try {
-          process.kill(entry.pid, "SIGKILL");
-        } catch {
-        }
+      if (!processAlive(entry.pid)) continue;
+      const probe = await probeEngineIdentity(entry, Math.min(probeTimeoutMs, 500));
+      if (probe === "stranger" || !processAlive(entry.pid)) continue;
+      const command = processCommand(entry.pid);
+      if (command === null || !commandMatchesEngine(command, entry.bin)) continue;
+      try {
+        process.kill(entry.pid, "SIGKILL");
+      } catch {
       }
     }
   }
   for (const entry of toKill) {
+    removedIds.add(entry.id);
     result.killed.push(entry.pid);
     options?.logger?.log("info", `Reaped orphaned managed OpenCode engine (pid ${entry.pid}).`, {
       "engine.pid": entry.pid,
@@ -278,12 +281,10 @@ export async function reapOrphanEngineInstances(
     });
   }
 
-  await mutateRegistry(config, (entries) => {
-    const removed = new Set([...result.killed, ...result.dropped]);
-    const surviving = entries.filter((entry) => !removed.has(entry.pid));
-    const known = new Set(kept.map((entry) => entry.id));
-    return [...kept, ...surviving.filter((entry) => !known.has(entry.id))];
-  }).catch(() => undefined);
+  if (removedIds.size > 0) {
+    await mutateRegistry(config, (entries) => entries.filter((entry) => !removedIds.has(entry.id)))
+      .catch(() => undefined);
+  }
 
   return result;
 }
