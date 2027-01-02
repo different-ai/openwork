@@ -4,7 +4,7 @@ import * as ReactDOM from "react-dom";
 import * as modules from "@openwork/ui/modules";
 import {
   CHANNEL_FRAME_TYPE, extensionCatalog, extensionInvocation, extensionSessionAsk, extensionSessionCreate, extensionSessionFollowUp, extensionSessionRequest, extensionSessionResult, extensionSnapshot, sha256, verifyExtensionRelease,
-  extensionGuideQuery, extensionGuideResponse, matchingGuide,
+  extensionGuideQuery, extensionGuideResponse, extensionSessionChannelOpen, matchingGuide,
   type ExtensionCatalog, type ExtensionPin, type MediaAccess,
 } from "@openwork/types/extensions";
 import { z } from "zod";
@@ -16,7 +16,7 @@ import { workspaceHooks } from "./workspace-hooks";
 import { WorkspaceSharing } from "./workspace-sharing";
 import { GuestReview } from "./workspace-guest-review";
 import { mediaAccess } from "./media-access";
-import { beginPermissionPrompt, confirmChat } from "./media-consent";
+import { beginPermissionPrompt, confirmChat, confirmSessionChannel } from "./media-consent";
 import { savedConsent } from "./media-memory";
 import { systemAccess } from "./system-access";
 
@@ -27,6 +27,9 @@ const contributions = z.strictObject({
   features: z.custom<modules.ClientFeatures>(object),
   exports: z.custom<modules.ClientExports>(object).optional(),
 });
+const channelTitle = z.string().min(1).max(200).regex(/^[^\p{Cc}\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069\ud800-\udfff]+$/u)
+  .refine(title => title.trim().length > 0);
+const channelReadOptions = z.strictObject({ after: z.int().nonnegative().optional(), signal: z.instanceof(AbortSignal).optional() }).optional();
 type Call = (operation: string, input: unknown, options?: { signal?: AbortSignal; request?: string }) => Promise<unknown>;
 type Activate = (host: typeof peers, call: Call) => Promise<unknown>;
 type Client = Pick<DenClient, "requestOrganization">;
@@ -236,6 +239,9 @@ export function extensionSession(client: Client, organizationId: string, userId:
               case "create": return new Error("Couldn’t confirm this chat. Check Cloud chats before retrying.");
               case "send": return new Error("Couldn’t confirm this follow-up. Check Cloud chats before resending.");
               case "stop": return new Error("Couldn’t stop this chat. Try again.");
+              case "channelOpen": return new Error("Couldn’t open messaging between these chats. Try again.");
+              case "channelRead": return new Error("Couldn’t load messages between these chats. Try again.");
+              case "channelStop": return new Error("Couldn’t stop messaging between these chats. Try again.");
               case "computers": return new Error("Couldn’t load available computers. Try again.");
               case "agents": return new Error("Couldn’t load available agents. Try again.");
               case "ask": return new Error("Couldn’t reach that agent. Try again.");
@@ -246,8 +252,10 @@ export function extensionSession(client: Client, organizationId: string, userId:
           };
           const requestChat = async (input: unknown, requestSignal?: AbortSignal) => {
             const effectiveSignal = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
+            effectiveSignal.throwIfAborted();
             const parsed = extensionSessionRequest.parse(input);
             const response = await post(JSON.stringify(parsed), effectiveSignal, "/sessions", 50_000);
+            effectiveSignal.throwIfAborted();
             if (!response.ok) throw await sessionError(parsed.op, response);
             const result = extensionSessionResult.parse(await response.json());
             finish(effectiveSignal);
@@ -263,6 +271,52 @@ export function extensionSession(client: Client, organizationId: string, userId:
           sessions = navigate => ({
             storageKey,
             supportsFinalText: true,
+            channels: {
+              open: input => track(async () => {
+                begin(signal);
+                const channel = extensionSessionChannelOpen.parse(input);
+                const request = { op: "channelOpen", memberId, ...channel } as const;
+                const preview = await requestChat(request);
+                begin(signal);
+                if (preview.op !== "channelOpen" || preview.titles.length !== channel.participants.length ||
+                    preview.titles.some(title => !channelTitle.safeParse(title).success)) throw unavailable();
+                if (preview.approved) return { id: preview.id, stopped: preview.stopped };
+                if (preview.stopped) throw unavailable();
+
+                const closePrompt = beginPermissionPrompt();
+                if (!closePrompt) throw new Error("Finish the current permission request first.");
+                try {
+                  const participants = channel.participants.map(({ name, description }, i) => ({ name, description, title: preview.titles[i] }));
+                  const allowed = await confirmSessionChannel(pin.name, purpose, participants, signal);
+                  begin(signal);
+                  if (!allowed) throw new Error("Chat messaging cancelled.");
+                  const result = await requestChat({ ...request, confirm: true });
+                  begin(signal);
+                  if (result.op !== "channelOpen" || result.id !== preview.id || !result.approved ||
+                      result.titles.length !== channel.participants.length ||
+                      result.titles.some(title => !channelTitle.safeParse(title).success)) throw unavailable();
+                  return { id: result.id, stopped: result.stopped };
+                } finally { closePrompt(); }
+              }),
+              async read(id, options) {
+                const { after = 0, signal: requestSignal } = channelReadOptions.parse(options) ?? {};
+                const effective = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
+                begin(effective);
+                const result = await requestChat({ op: "channelRead", memberId, id, after }, requestSignal);
+                begin(effective);
+                if (result.op !== "channelRead" || result.id !== id) throw unavailable();
+                const { stopped, messages, more } = result;
+                if (messages[0] ? messages[0].sequence <= after : more) throw unavailable();
+                return { id, stopped, messages, more };
+              },
+              stop: id => track(async () => {
+                begin(signal);
+                const result = await requestChat({ op: "channelStop", memberId, id });
+                begin(signal);
+                if (result.op !== "channelStop") throw unavailable();
+                return { stopped: result.stopped };
+              }),
+            },
             create: input => track(async () => {
               begin(signal);
               const chat = extensionSessionCreate.parse({ ...input, requestId: input.requestId ?? crypto.randomUUID() });
@@ -298,8 +352,16 @@ export function extensionSession(client: Client, organizationId: string, userId:
             send: (ref, input) => track(async () => {
               begin(signal);
               const followUp = extensionSessionFollowUp.parse({ ...input, requestId: input.requestId ?? crypto.randomUUID() });
+              if (followUp.channelId && followUp.delivery === "steer") throw new Error("A message in these chats cannot steer a running reply.");
               const result = await requestChat({ op: "send", memberId, ref, ...followUp });
               if (result.op !== "send") throw unavailable();
+              if (followUp.channelId) {
+                begin(signal);
+                const receipt = result.queued
+                  ? result.position !== undefined && result.alreadyPresent === undefined
+                  : result.alreadyPresent !== undefined && result.position === undefined;
+                if (result.ref !== ref || result.steered || !receipt) throw unavailable();
+              }
               return {
                 ...(result.alreadyPresent !== undefined ? { alreadyPresent: result.alreadyPresent } : {}),
                 ...(result.queued ? { queued: true as const, ...(result.position !== undefined ? { position: result.position } : {}) } : {}),

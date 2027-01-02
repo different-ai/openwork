@@ -170,7 +170,7 @@ jobs:
       - name: Build local Den dependencies
         uses: ./.github/actions/den-deps
       - name: Prepare the isolated Cloud chat host
-        if: matrix.spec == 'evals/proofs/assignment-chats.proof.test.ts' || matrix.spec == 'evals/proofs/phone-web-chat.proof.test.ts'
+        if: matrix.spec == 'evals/proofs/assignment-chats.proof.test.ts' || matrix.spec == 'evals/proofs/phone-web-chat.proof.test.ts' || matrix.spec == 'evals/proofs/session-messages.proof.test.ts'
         run: |
           set -euo pipefail
           bash ee/apps/headless-runner/scripts/workerd-install-linux.sh "$RUNNER_TEMP/bin"

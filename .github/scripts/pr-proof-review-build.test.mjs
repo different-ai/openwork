@@ -81,7 +81,7 @@ test("only proofs that start a Cloud chat host install workerd and the fleet SDK
   const beforeRun = workflow.split("\n  proof:\n")[1].split("- name: Run the selected changed spec on the PR head")[0];
   const setup = beforeRun.split("      - name: ").find(step => step.includes("workerd-install-linux.sh"));
   assert.ok(setup, "the local chat host must be prepared before running the proof");
-  const specs = ["assignment-chats", "phone-web-chat"].map(name => `evals/proofs/${name}.proof.test.ts`);
+  const specs = ["assignment-chats", "phone-web-chat", "session-messages"].map(name => `evals/proofs/${name}.proof.test.ts`);
   assert.equal(setup.match(/^\s*if: (.+)$/m)?.[1], specs.map(path => `matrix.spec == '${path}'`).join(" || "));
   const fleet = readFileSync(join(root, ".github/workflows/cloud-chat-fleet.yml"), "utf8");
   const pins = fleet.match(/@opencode\/sdk@[\d.]+ @opencode\/plugin@[\d.]+/)?.[0];

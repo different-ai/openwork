@@ -8,6 +8,7 @@ import { chatCellDeps, chatCellEngineRequest, chatCellRequest } from "../remote-
 import { cloudChatOperation } from "../remote-sessions/cloud-chats.js"
 import { signalCloudChatChanged } from "../remote-sessions/work-signal.js"
 import { askExtensionAgent, listExtensionAgents } from "./extension-agents.js"
+import { extensionChannel, sendExtensionChannel } from "./extension-channels.js"
 import { InstallationError, readInstallation, type Principal, type Reference } from "./extension-registry.js"
 import { normalizeActor } from "./registry.js"
 
@@ -110,6 +111,20 @@ export async function extensionSession(
   }
 
   const derive = (kind: string, value: string) => sha256(JSON.stringify(["extension-chat-v1", organizationId, memberId, pin.id, kind, value]))
+  async function resolveThread(ref: string) {
+    const key = await derive("thread", ref)
+    return { key, sessionId: `ses_${key.slice(0, 32)}` }
+  }
+  const grant = { memberId, pin: { id: pin.id, revision: pin.revision, digest: pin.digest } }
+  async function checkChannel() {
+    await check()
+    await requireWebAccess()
+  }
+
+  if (input.op === "channelOpen" || input.op === "channelRead" || input.op === "channelStop") {
+    await requireWebAccess()
+    return extensionChannel(input, { scope, grant, derive, resolveThread, readSession, check: checkChannel })
+  }
 
   if (input.op === "agents") {
     await requireWebAccess()
@@ -138,8 +153,7 @@ export async function extensionSession(
   }
 
   const ref = input.op === "create" || input.op === "find" ? await derive("assignment", input.requestId) : input.ref
-  const key = await derive("thread", ref)
-  const sessionId = `ses_${key.slice(0, 32)}`
+  const { key, sessionId } = await resolveThread(ref)
 
   if (input.op === "find") {
     await requireWebAccess()
@@ -205,6 +219,16 @@ export async function extensionSession(
   if (input.op === "send") {
     await requireWebAccess()
     await readSession(sessionId)
+    if (input.channelId !== undefined) {
+      if (input.delivery === "steer") throw new InstallationError(400, "invalid_session_channel_request")
+      const hash = await derive("session-channel-send", JSON.stringify([input.channelId, ref, input.requestId]))
+      await checkChannel()
+      const result = await sendExtensionChannel(scope, ref, {
+        op: "send", id: input.channelId, grant, sessionId, messageId: `msg_${hash.slice(0, 32)}`, text: input.prompt,
+      })
+      signalCloudChatChanged(scope, sessionId)
+      return result
+    }
     const computersOn = await organizationFeatureEnabled(organizationId, "computers")
     const binding = computersOn ? await readBinding(sessionId, true) : null
     const followUpKey = await derive("followup", `${ref}:${input.requestId}`)
