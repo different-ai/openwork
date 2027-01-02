@@ -3,6 +3,7 @@ import path from "node:path"
 import {
   CatalogValidationError,
   MODELS_SOURCE_DIR,
+  includeVertexHelium,
   readBaseCatalog,
   readCustomProviders,
   readOpenworkProvider,
@@ -55,6 +56,7 @@ export function readBaseCatalogV2(sourceDir: string = MODELS_SOURCE_DIR): Models
   if (!isRecord(base)) throw new CatalogValidationError(["base-v2.json: must be an object keyed by provider id"])
   const catalog: ModelsCatalog = {}
   for (const [id, provider] of Object.entries(base)) if (isRecord(provider)) catalog[id] = provider
+  includeVertexHelium(catalog, 2)
   return catalog
 }
 

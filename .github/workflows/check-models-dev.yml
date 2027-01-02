@@ -1,0 +1,27 @@
+name: Check models.dev catalog
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/check-models-dev.yml
+      - ee/apps/gateway/src/models/**
+      - ee/apps/gateway/scripts/build-models.mjs
+      - ee/apps/gateway/test/models-dev.test.mjs
+
+permissions:
+  contents: read
+
+jobs:
+  catalog:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.24.0
+      - run: node ee/apps/gateway/scripts/build-models.mjs
+      - run: node --test ee/apps/gateway/test/models-dev.test.mjs

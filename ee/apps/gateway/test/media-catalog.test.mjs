@@ -18,6 +18,10 @@ for (const [index, source] of sources.entries()) {
         const caps = resolveMediaCapabilities({ npm: provider.npm ?? sources[0][vendor].npm, upstreamModelId: id, modalities: model.modalities, modelType: model.type })
         if (model.type && model.type !== 'chat') assert.equal(caps.protocol, null, `${vendor}/${id}`)
         const key = `${vendor}/${id}`
+        if (vendor === 'openai' && model.type === 'realtime' && model.recommended_api === 'live') {
+          assert.deepEqual(caps, { audio: [], video: [], protocol: null }, key)
+          continue
+        }
         if (vendor === 'anthropic' && input.some(value => /^(audio|video)(\/|$)/.test(value))) {
           assert.fail(`${key} added recording inputs. Review Messages API transport before enabling them.`)
         }
