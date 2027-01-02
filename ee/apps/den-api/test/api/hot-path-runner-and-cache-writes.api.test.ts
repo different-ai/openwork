@@ -1,11 +1,14 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
+import { eq } from "@openwork-ee/den-db/drizzle"
+import { AutomationRunnerTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import {
   AUTOMATION_FREE_MODEL,
   REMOTE_SESSION_DESKTOP_RUNNER_CAPABILITY,
   REMOTE_SESSION_ONLY_RUNNER_CAPABILITY,
   automationDetailSchema,
+  automationRunnerTokenResponseSchema,
 } from "@openwork/types/automations"
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
 import { Hono } from "hono"
@@ -28,6 +31,40 @@ const { SessionRunnerService } = await import("../../src/routes/session-runners/
 const { orgId, owner } = await den.createOrg(await den.signUp("Regression Owner"), "Regression Workspace")
 const organizationId = normalizeDenTypeId("organization", orgId)
 const ownerMemberId = normalizeDenTypeId("member", owner.memberId)
+
+for (const { scenario, errno, failures, attempts, status } of [
+  { scenario: "recovers from a temporary deadlock", errno: 1213, failures: 1, attempts: 2, status: 200 },
+  { scenario: "stops after three deadlocked writes", errno: 1213, failures: 3, attempts: 3, status: 500 },
+  { scenario: "does not retry other database errors", errno: 1205, failures: 1, attempts: 1, status: 500 },
+]) {
+  test(`desktop runner registration ${scenario}`, async (t) => {
+    const { dbQueryCounter } = await import("../../src/observability/db-query-count.js")
+    const logQuery = dbQueryCounter.logQuery.bind(dbQueryCounter)
+    const runnerId = `runner-${errno}-${failures}`
+    let writes = 0
+    t.mock.method(dbQueryCounter, "logQuery", (query: string, params: unknown[]) => {
+      if (/^insert into `automation_runner` /i.test(query) && params.includes(runnerId)) {
+        writes++
+        if (writes <= failures) {
+          const cause = Object.assign(new Error(`write aborted (errno ${errno})`), { name: "DatabaseError" })
+          throw new Error("Failed query", { cause })
+        }
+      }
+      logQuery(query, params)
+    })
+
+    const response = await den.as(owner, orgId)("POST", "/v1/automation-runners/token", {
+      runnerId, protocolVersion: 1, supportedExecutionTargets: ["desktop"], capabilities: [],
+      appVersion: "1.5.0", platform: "darwin", concurrency: 1,
+    })
+    assert.equal(response.status, status)
+    assert.equal(writes, attempts)
+    assert.equal(automationRunnerTokenResponseSchema.safeParse(response.body).success, status === 200)
+    const rows = await db.select({ id: AutomationRunnerTable.id }).from(AutomationRunnerTable)
+      .where(eq(AutomationRunnerTable.install_id, runnerId))
+    assert.equal(rows.length, status === 200 ? 1 : 0)
+  })
+}
 
 for (const sessionOnly of [true, false]) {
   test(`SSE sleeps with ${sessionOnly ? "a session-only desktop runner" : "no automation service"}`, async (t) => {

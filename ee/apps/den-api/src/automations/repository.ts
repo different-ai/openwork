@@ -60,6 +60,7 @@ import { cloudArtifactStateUpdate } from "./cloud-artifact-state.js"
 import { requireCloudAgentRuntime } from "./runtime-limit.js"
 import { signalAutomationRunnerNotification } from "../remote-sessions/work-signal.js"
 import { peopleMemberCondition } from "../setup-agent-members.js"
+import { withDeadlockRetry } from "../utils/deadlock-retry.js"
 
 type AutomationRow = typeof AutomationTable.$inferSelect
 type AgentRow = typeof PersonalAgentTable.$inferSelect
@@ -1287,7 +1288,7 @@ export class DenAutomationRepository implements AutomationRepository {
       || existing[0].ownerMemberId !== ownerMemberId
     )) throw new Error("automation_runner_identity_conflict")
     try {
-      await db.insert(AutomationRunnerTable).values({
+      await withDeadlockRetry(() => db.insert(AutomationRunnerTable).values({
         id,
         organization_id: organizationId,
         owner_member_id: ownerMemberId,
@@ -1312,7 +1313,7 @@ export class DenAutomationRepository implements AutomationRepository {
         updated_at: now,
         ...signIn,
         ...sessionReport,
-      } })
+      } }))
     } catch (error) {
       logger.error("automation runner registration upsert failed", {
         error,
