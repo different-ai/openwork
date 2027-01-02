@@ -6,7 +6,7 @@ import { Building2, Check, CircleAlert, Info, KeyRound, LoaderCircle, LockKeyhol
 import { DenButton } from "../../(den)/_components/ui/button";
 import { DenSecretInput } from "../../(den)/_components/ui/secret-input";
 import { DenStatusScreen } from "../../../components/den-status-screen";
-import { gatewayBrowserEndpoint } from "./gateway-browser-endpoint";
+import { denBrowserEndpoint } from "../../(den)/_lib/den-api-origin";
 
 type BrowserStep = "loading" | "sign_in_required" | "account_mismatch" | "ready" | "error" | "blocked" | "restart" | "connected" | "handoff";
 type ConnectMethod = "google" | "microsoft" | "aws_sso" | "oidc" | "litellm_key" | "litellm_issued" | "truefoundry_issued";
@@ -136,7 +136,7 @@ export function GatewayConnect() {
         setError("This sign-in link is invalid. Start signing in again in OpenWork.");
         return;
       }
-      const endpoint = await gatewayBrowserEndpoint(`/v1/inference-providers/oauth/browser-status?attempt=${encodeURIComponent(attempt)}`);
+      const endpoint = denBrowserEndpoint(`/v1/inference-providers/oauth/browser-status?attempt=${encodeURIComponent(attempt)}`);
       if (!current()) return;
       const response = await fetch(endpoint, {
         credentials: "include",
@@ -265,7 +265,7 @@ export function GatewayConnect() {
         setError("This sign-in link is invalid. Start signing in again in OpenWork.");
         return;
       }
-      const endpoint = await gatewayBrowserEndpoint(`/v1/inference-providers/oauth/browser-start?attempt=${encodeURIComponent(attempt)}`);
+      const endpoint = denBrowserEndpoint(`/v1/inference-providers/oauth/browser-start?attempt=${encodeURIComponent(attempt)}`);
       if (!current()) return;
       startAttempted.current = true;
       const response = await fetch(endpoint, {
@@ -333,7 +333,7 @@ export function GatewayConnect() {
         setError("This sign-in link is invalid. Start signing in again in OpenWork.");
         return;
       }
-      const endpoint = await gatewayBrowserEndpoint("/v1/inference-providers/oauth/browser-aws-start");
+      const endpoint = denBrowserEndpoint("/v1/inference-providers/oauth/browser-aws-start");
       if (!current()) return;
       startAttempted.current = true;
       const response = await fetch(endpoint, {
@@ -392,7 +392,7 @@ export function GatewayConnect() {
   async function pollAwsSignIn(attempt: string) {
     if (!mounted.current || connected.current) return;
     try {
-      const endpoint = await gatewayBrowserEndpoint("/v1/inference-providers/oauth/browser-aws-poll");
+      const endpoint = denBrowserEndpoint("/v1/inference-providers/oauth/browser-aws-poll");
       if (!mounted.current) return;
       const response = await fetch(endpoint, {
         method: "POST",
@@ -451,7 +451,7 @@ export function GatewayConnect() {
         setError("This sign-in link is invalid. Start signing in again in OpenWork.");
         return;
       }
-      const endpoint = await gatewayBrowserEndpoint("/v1/inference-providers/oauth/browser-litellm-key");
+      const endpoint = denBrowserEndpoint("/v1/inference-providers/oauth/browser-litellm-key");
       if (!current()) return;
       const response = await fetch(endpoint, {
         method: "POST",
@@ -513,7 +513,7 @@ export function GatewayConnect() {
         setError("This sign-in link is invalid. Start signing in again in OpenWork.");
         return;
       }
-      const endpoint = await gatewayBrowserEndpoint(method === "truefoundry_issued" ? "/v1/inference-providers/oauth/browser-truefoundry-check" : "/v1/inference-providers/oauth/browser-litellm-check");
+      const endpoint = denBrowserEndpoint(method === "truefoundry_issued" ? "/v1/inference-providers/oauth/browser-truefoundry-check" : "/v1/inference-providers/oauth/browser-litellm-check");
       if (!current()) return;
       const response = await fetch(endpoint, {
         method: "POST",
@@ -566,7 +566,7 @@ export function GatewayConnect() {
     setBusy(true);
     setError(null);
     try {
-      const endpoint = await gatewayBrowserEndpoint("/api/auth/sign-out");
+      const endpoint = denBrowserEndpoint("/api/auth/sign-out");
       if (!current()) return;
       const response = await fetch(endpoint, {
         method: "POST",
