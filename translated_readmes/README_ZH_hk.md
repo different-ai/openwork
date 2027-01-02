@@ -5,9 +5,9 @@
 
 我們為 AI 智能體配備您團隊已經在使用的工具，並讓它們從您的行為中學習。您使用 OpenWork 越多，工具之間的連接就越緊密，積累的知識就越多，能夠自動化的工作塊就越大。
 
-OpenWork 是 opencode 的最簡單介面。雙擊，選擇一個資料夾，即可立即獲得三大核心優勢：
-1. 零摩擦設置 — 您現有的 opencode 配置開箱即用，無需遷移
-2. 聊天集成 — WhatsApp 和 Telegram 即時可用（一個令牌，全部搞定）
+OpenWork 是 opencode 的最簡單界面。雙擊，選擇一個文件夾，即可立即獲得三大核心優勢：
+1. 零摩擦設定 — 您現有的 opencode 設定開箱即用，無需遷移
+2. 聊天整合 — WhatsApp 和 Telegram 即時可用（一個令牌，全部搞定）
 3. 雲端就緒 — 每個應用都可以作為客戶端；部署到雲端，隨時隨地訪問
 > **創建安全智能體工作流程並與團隊共享的最簡單方式**
 
@@ -31,12 +31,12 @@ OpenWork 圍繞一個核心理念設計：讓您可以輕鬆地將智能體工�
 
 目標：讓"智能體工作"感覺像一個產品，而不是終端。
 
-## 其他介面
+## 其他界面
 
 - **Owpenbot (WhatsApp 機器人)**：為運行中的 OpenCode 伺服器提供的輕量級 WhatsApp 橋接器。安裝方法：
   - `curl -fsSL https://raw.githubusercontent.com/different-ai/owpenbot/dev/install.sh | bash`
-  - 運行 `owpenbot setup`，然後 `owpenbot whatsapp login`，接著 `owpenbot start`
-  - 完整設置：https://github.com/different-ai/owpenbot/blob/dev/README.md
+  - 運行 `owpenbot setup`，然後 `owpenbot whatsapp login`，接着 `owpenbot start`
+  - 完整設定：https://github.com/different-ai/owpenbot/blob/dev/README.md
 - **OpenWork Server (CLI 主機)**：無需桌面 UI 即可運行 OpenWork 伺服器。使用 `npm install -g openwork-server` 安裝，然後運行 `openwork-server`。
 
 
@@ -51,7 +51,7 @@ OpenWork 的設計目標是：
 - **可擴展**：技能和 opencode 插件是可安裝的模組。
 - **可審計**：顯示發生了什麼、何時發生以及為什麼發生。
 - **權限控制**：訪問特權流程。
-- **本地/遠端**：OpenWork 可以在本地工作，也可以連接到遠端伺服器。
+- **本地/遠程**：OpenWork 可以在本地工作，也可以連接到遠程伺服器。
 
 ## 包含的功能
 
@@ -63,8 +63,8 @@ OpenWork 的設計目標是：
 - **權限**：顯示權限請求並回覆（允許一次/始終允許/拒絕）
 - **模板**：保存並重新運行常見工作流程（本地存儲）
 - **技能管理器**：
-  - 列出已安裝的 `.opencode/skills` 資料夾
-  - 將本地技能資料夾導入到 `.opencode/skills/<skill-name>`
+  - 列出已安裝的 `.opencode/skills` 文件夾
+  - 將本地技能文件夾導入到 `.opencode/skills/<skill-name>`
  
 
 ## 技能管理器    
@@ -110,14 +110,14 @@ pnpm dev:ui
 curl -fsSL https://opencode.ai/install | bash -s -- --version "$(node -e "const fs=require('fs'); const parsed=JSON.parse(fs.readFileSync('constants.json','utf8')); process.stdout.write(String(parsed.opencodeVersion||'').trim().replace(/^v/,''));")" --no-modify-path
 ```
 
-## 架構（高級）
+## 架構概覽
 
 - 在**主機模式**中，OpenWork 啟動：
   - `opencode serve --hostname 127.0.0.1 --port <free-port>`
-  - 以您選擇的專案資料夾作為進程工作目錄。
+  - 以您選擇的項目文件夾作為程序的工作目錄。
 在主機模式下，OpenWork 直接在您的電腦後台啟動 OpenCode 伺服器。
-當您選擇專案資料夾時，OpenWork 使用該資料夾在本地運行 OpenCode 並將桌面 UI 連接到它。
-這允許您完全在您的機器上運行智能體工作流程、發送提示並查看進度，而無需依賴遠端伺服器。
+當您選擇項目文件夾時，OpenWork 使用該文件夾在本地運行 OpenCode 並將桌面 UI 連接到它。
+這允許您完全在您的機器上運行智能體工作流程、發送提示並查看進度，而無需依賴遠程伺服器。
 
 - UI 使用 `@opencode-ai/sdk/v2/client` 來：
   - 連接到伺服器
@@ -128,9 +128,9 @@ curl -fsSL https://opencode.ai/install | bash -s -- --version "$(node -e "const 
 
 
 
-## 資料夾選擇器
+## 文件夾選擇器
 
-資料夾選擇器使用 Tauri 對話框插件。
+文件夾選擇器使用 Tauri 對話框插件。
 功能權限在以下檔案中定義：
 - `packages/desktop/src-tauri/capabilities/default.json`
 
@@ -138,7 +138,7 @@ curl -fsSL https://opencode.ai/install | bash -s -- --version "$(node -e "const 
 
 插件是擴展 OpenCode 的**原生**方式。OpenWork 現在通過從技能選項卡讀取和寫入 `opencode.json` 來管理它們。
 
-- **專案範圍**：`<workspace>/opencode.json`
+- **項目範圍**：`<workspace>/opencode.json`
 - **全局範圍**：`~/.config/opencode/opencode.json`（或 `$XDG_CONFIG_HOME/opencode/opencode.json`）
 
 您仍然可以手動編輯 `opencode.json`；OpenWork 使用與 OpenCode CLI 相同的格式：
@@ -177,8 +177,8 @@ WEBKIT_DISABLE_COMPOSITING_MODE=1 openwork
 
 ## 安全說明
 
-- OpenWork 默認隱藏模型推理和敏感工具元數據。
-- 主機模式默認綁定到 `127.0.0.1`。
+- OpenWork 預設隱藏模型推理和敏感工具元資料。
+- 主機模式預設綁定到 `127.0.0.1`。
 
 ## 貢獻
 
