@@ -90,6 +90,40 @@ Use `sessions.get(ref)` to read a structured summary and `sessions.subscribe(ref
 
 Keep Goals, Missions or Kanban cards in extension state and let native Cloud chats own durable execution and conversation history. Tool permissions stay with the native chat or Personal Agent; the extension does not gain an agent identity, agent-callable tool or local service. Removing access blocks the extension, not the member’s existing conversation. As with all installed React clients, approval is a user interaction, not a sandbox for untrusted code.
 
+### Let private Cloud chats message each other
+
+On supported hosts, `PageProps.sessions?.channels` lets an installed member page link 2–16 existing private Cloud chats created by the same extension for that member. Use the exact refs from `sessions.create` or `sessions.find`, not chat titles or Personal Agent IDs. Each participant needs a distinct lowercase handle, ref and display name. Describe peer messaging in the manifest's `sessions` purpose. The first open shows a native approval prompt with the participants, chat titles and any role descriptions. Changing the roster or updating the release requires fresh approval.
+
+```ts
+import type { PageProps } from "@openwork/ui/modules"
+
+// Call from the member's Send action. Both refs are already saved.
+async function startReview(sessions: PageProps["sessions"], leadRef: string, reviewerRef: string) {
+  if (!sessions?.channels) return
+  const { id, stopped } = await sessions.channels.open({
+    key: "launch-review",
+    participants: [
+      { id: "lead", ref: leadRef, name: "Lead" },
+      { id: "reviewer", ref: reviewerRef, name: "Reviewer", description: "Check the evidence" }
+    ]
+  })
+  if (stopped) return
+  await sessions.send(leadRef, {
+    channelId: id,
+    requestId: "launch-review-first-question",
+    prompt: "Ask the reviewer to check the evidence for the launch date.",
+    delivery: "queue"
+  })
+  return id
+}
+```
+
+Reuse the same key and roster to recover the channel. Reuse a send's `requestId` only to retry that same turn. The extension sends the member's starting turn; it does not relay peer replies. A linked Build turn can send a text request to an approved peer, and the recipient can reply explicitly or stay quiet, even after the page closes. Ordinary turns, Plan, and delegated child sessions cannot use these tools. `delivery: "steer"` is not supported with `channelId`.
+
+Read activity with `sessions.channels.read(id, { after, signal })`. Start at `after: 0`, use the last message's `sequence` for the next page, and continue while `more` is true. Each page returns up to 40 messages in order. The log shows peer text, sender and recipient handles, reply links and delivery state. It isn't a shared transcript: files, prior messages and tool permissions aren't shared, and final answers aren't forwarded automatically. Peer text is limited to 8,000 characters. This API doesn't reach other members, local chats, guests or Personal Agents.
+
+Keep a Stop action that calls `sessions.channels.stop(id)`. It prevents further delivery on that grant, including queued peer messages that have not started. It doesn't undo work already done or erase the channel log or the individual chats. Reopening the same stopped channel won't reactivate it.
+
 ### Guide Mac permission setup
 
 Use `openwork:permissions` only to help the person set up OpenWork Computer Use on the local Mac. It does **not** give the extension a screenshot, accessibility tree, keyboard or pointer access. To request an actual video or audio track, use the media API instead. Never request Accessibility or Screen Recording just to record audio.

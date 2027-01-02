@@ -30,13 +30,13 @@ export function beginPermissionPrompt() {
 }
 
 function ConsentFrame({ Icon, title, detail, close, children, actions }: {
-  Icon: LucideIcon; title: ReactNode; detail: string; close: () => void; children?: ReactNode; actions: ReactNode;
+  Icon?: LucideIcon; title: ReactNode; detail: string; close: () => void; children?: ReactNode; actions: ReactNode;
 }) {
   return (
     <Dialog open onOpenChange={open => { if (!open) close(); }}>
       <DialogContent showCloseButton={false} className="gap-5 lg:max-w-sm lg:rounded-3xl">
         <div className="grid justify-items-start gap-4">
-          <span aria-hidden className="flex size-10 items-center justify-center rounded-xl bg-muted text-foreground"><Icon className="size-5" strokeWidth={1.5} /></span>
+          {Icon && <span aria-hidden className="flex size-10 items-center justify-center rounded-xl bg-muted text-foreground"><Icon className="size-5" strokeWidth={1.5} /></span>}
           <div className="grid gap-1.5 break-words">
             <DialogTitle className="text-base leading-snug font-semibold tracking-tight text-balance">{title}</DialogTitle>
             <DialogDescription className="text-pretty">{detail}</DialogDescription>
@@ -110,26 +110,55 @@ export function confirmChat(
   return confirmAction(signal, answer => <ChatConsent name={name} purpose={purpose} chat={chat} answer={answer} />);
 }
 
-function ChatConsent({ name, purpose, chat, answer }: {
-  name: string; purpose: string; chat: { title: string; prompt?: string; computerLabel?: string }; answer: (yes: boolean) => void;
-}) {
-  return <ConsentFrame Icon={AppWindow} close={() => answer(false)}
-    title={<>Start a private Cloud chat from <bdi>{name}</bdi>?</>} detail={purpose}
+type ChannelParticipant = { name: string; description?: string; title: string };
+
+export function confirmSessionChannel(
+  name: string,
+  purpose: string,
+  participants: readonly ChannelParticipant[],
+  signal: AbortSignal,
+): Promise<boolean> {
+  return confirmAction(signal, answer => <ChatConsent name={name} purpose={purpose} participants={participants} answer={answer} />);
+}
+
+function ChatConsent({ name, purpose, answer, ...request }: {
+  name: string; purpose: string; answer: (yes: boolean) => void;
+} & ({ chat: { title: string; prompt?: string; computerLabel?: string } } | { participants: readonly ChannelParticipant[] })) {
+  const messaging = "participants" in request;
+  return <ConsentFrame Icon={messaging ? undefined : AppWindow} close={() => answer(false)}
+    title={messaging
+      ? <>Allow chats from <bdi>{name}</bdi> to exchange messages?</>
+      : <>Start a private Cloud chat from <bdi>{name}</bdi>?</>}
+    detail={messaging
+      ? "These chats can share message text with one another without asking each time. Stopping the exchange won’t undo messages already sent."
+      : purpose}
     actions={<>
       <Button type="button" variant="ghost" onClick={() => answer(false)}>Cancel</Button>
-      <Button type="button" onClick={event => { if (event.isTrusted) answer(true); }}>Start chat</Button>
+      <Button type="button" onClick={event => { if (event.isTrusted) answer(true); }}>{messaging ? "Allow messages" : "Start chat"}</Button>
     </>}>
     <div className="max-h-[40vh] overflow-auto break-words border-y border-border py-3 text-sm">
-      <strong dir="auto">{chat.title}</strong>
-      {chat.prompt
-        ? <p dir="auto" className="mt-2 whitespace-pre-wrap">{chat.prompt}</p>
-        : <p className="mt-2 text-muted-foreground">No initial message will be sent.</p>}
-      {chat.computerLabel && <p className="mt-2 text-xs text-muted-foreground">Computer: <bdi>{chat.computerLabel}</bdi></p>}
+      {messaging ? <>
+        <p className="text-muted-foreground">Extension’s reason: <bdi>{purpose}</bdi></p>
+        <ul role="list" aria-label="Participating chats" className="mt-2 divide-y divide-border">
+          {request.participants.map(participant => <li key={participant.name} className="py-2">
+            <strong dir="auto" className="font-medium">{participant.name}</strong>
+            <p className="text-muted-foreground">Chat: <bdi>{participant.title}</bdi></p>
+            {participant.description && <p dir="auto" className="text-muted-foreground">{participant.description}</p>}
+          </li>)}
+        </ul>
+      </> : <>
+        <strong dir="auto">{request.chat.title}</strong>
+        {request.chat.prompt
+          ? <p dir="auto" className="mt-2 whitespace-pre-wrap">{request.chat.prompt}</p>
+          : <p className="mt-2 text-muted-foreground">No initial message will be sent.</p>}
+        {request.chat.computerLabel && <p className="mt-2 text-xs text-muted-foreground">Computer: <bdi>{request.chat.computerLabel}</bdi></p>}
+      </>}
     </div>
   </ConsentFrame>;
 }
 
 function confirmAction(signal: AbortSignal, render: (answer: (yes: boolean) => void) => ReactNode) {
+  if (signal.aborted) return Promise.resolve(false);
   return new Promise<boolean>(resolve => {
     const { root, remove } = mount();
     let finished = false;

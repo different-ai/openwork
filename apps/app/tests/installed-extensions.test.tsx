@@ -1113,6 +1113,159 @@ test("assignment session controls work without transient user activation, suppor
   }
 });
 
+function channelRoster() {
+  return {
+    key: "weekly-brief",
+    participants: [
+      { id: "writer", ref: "a".repeat(64), name: "Writer", description: "Draft the brief" },
+      { id: "reviewer", ref: "b".repeat(64), name: "Reviewer", description: "Check the sources" },
+    ],
+  };
+}
+
+const channelId = "c".repeat(64);
+const channelTitles = ["Draft workspace chat", "Source review chat"];
+
+async function channelBinding(reply: (body: Record<string, unknown>) => Response) {
+  const office = { ...release, sessions: "Prepare a weekly brief." };
+  const target = { ...pin, digest: await extensionDigest(office) };
+  const bodies: Record<string, unknown>[] = [];
+  const connection = connect(async () => Response.json({ ...actor, pin: target, release: office }),
+    { ...actor, installations: [target] }, async request => {
+      expect(request.method).toBe("POST");
+      expect(new URL(request.url).pathname).toBe(`/v1/org/extensions/${target.id}/${target.revision}/${target.digest}/sessions`);
+      const body = await request.json() as Record<string, unknown>;
+      bodies.push(body);
+      return reply(body);
+    });
+  const listed = await connection.discover(() => true, new AbortController().signal);
+  const selected = connection.bind(listed.pins[0], () => true, () => {});
+  await selected.activate();
+  const sessions = selected.sessions?.(() => {});
+  if (!sessions?.channels) throw new Error("Missing session messaging controls");
+  return { selected, sessions, channels: sessions.channels, bodies };
+}
+
+function channelButton(text: string) {
+  const button = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+    .find(item => item.textContent === text);
+  if (!button) throw new Error(`Missing consent button: ${text}`);
+  return button;
+}
+
+function allowChannel() {
+  // Happy DOM cannot produce a hardware click. Simulate trust only for this host-button event.
+  const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+  Object.defineProperty(click, "isTrusted", { value: true });
+  channelButton("Allow messages").dispatchEvent(click);
+}
+
+function openChannelReply(approved = false, id = channelId) {
+  return Response.json({ op: "channelOpen", id, stopped: false, approved, titles: channelTitles });
+}
+
+test("session messaging asks once in the host, confirms the reviewed roster without user activation, and supports read and stop", async () => {
+  const roster = channelRoster();
+  const openRequest = { op: "channelOpen", memberId: actor.memberId, ...roster };
+  const message = { id: `msg_${"d".repeat(32)}`, sequence: 8, from: "writer", to: "reviewer", text: "Check the sources?", at: 1234, state: "delivered" };
+  const receipt = { id: channelId, stopped: false };
+  let approved = false;
+  let stopped = false;
+  const { selected, sessions, channels, bodies } = await channelBinding(body => {
+    switch (body.op) {
+      case "channelOpen":
+        if (body.confirm === true) approved = true;
+        return openChannelReply(approved);
+      case "channelRead": return Response.json({ op: "channelRead", id: channelId, stopped, messages: [message], more: false });
+      case "channelStop": stopped = true; return Response.json({ op: "channelStop", stopped });
+      case "send": return Response.json({ op: "send", ref: roster.participants[0].ref, alreadyPresent: false });
+      default: throw new Error("Unexpected session messaging operation");
+    }
+  });
+  const activation = Object.getOwnPropertyDescriptor(navigator, "userActivation");
+  Object.defineProperty(navigator, "userActivation", { value: { isActive: false, hasBeenActive: false }, configurable: true });
+  try {
+    const input = structuredClone(roster);
+    let opening!: Promise<unknown>;
+    await act(async () => { opening = channels.open(input); void opening.catch(() => {}); });
+    expect(bodies).toEqual([openRequest]);
+    const dialogs = document.querySelectorAll('[role="dialog"]');
+    expect(dialogs).toHaveLength(1);
+    expect(host.contains(dialogs[0])).toBe(false);
+    expect(dialogs[0].textContent).toContain("Demo");
+    expect(dialogs[0].textContent).toContain("Prepare a weekly brief.");
+    const rows = dialogs[0].querySelectorAll("li");
+    expect(rows).toHaveLength(2);
+    for (const [index, participant] of roster.participants.entries()) {
+      expect(rows[index].textContent).toContain(participant.name);
+      expect(rows[index].textContent).toContain(participant.description);
+      expect(rows[index].textContent).toContain(channelTitles[index]);
+    }
+    await act(async () => channelButton("Allow messages").click());
+    expect(bodies).toEqual([openRequest]);
+    input.participants[0].ref = "e".repeat(64);
+    await act(async () => allowChannel());
+    expect(await opening).toEqual(receipt);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => expect(await channels.open(roster)).toEqual(receipt));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    const followUp = { prompt: "Start the brief", requestId: "brief:1", channelId };
+    expect(await sessions.send(roster.participants[0].ref, followUp)).toEqual({ alreadyPresent: false });
+    expect(await channels.read(channelId, { after: 7 })).toEqual({ ...receipt, messages: [message], more: false });
+    expect(await channels.stop(channelId)).toEqual({ stopped: true });
+    expect(await channels.read(channelId, { after: 7 })).toEqual({ ...receipt, stopped: true, messages: [message], more: false });
+    expect(bodies).toEqual([
+      openRequest, { ...openRequest, confirm: true }, openRequest,
+      { op: "send", memberId: actor.memberId, ref: roster.participants[0].ref, ...followUp },
+      { op: "channelRead", memberId: actor.memberId, id: channelId, after: 7 },
+      { op: "channelStop", memberId: actor.memberId, id: channelId },
+      { op: "channelRead", memberId: actor.memberId, id: channelId, after: 7 },
+    ]);
+  } finally {
+    await act(async () => selected.dispose());
+    if (activation) Object.defineProperty(navigator, "userActivation", activation);
+    else Reflect.deleteProperty(navigator, "userActivation");
+  }
+});
+
+test.each(["Cancel", "teardown", "different confirmed ID"])("session messaging refuses to open after %s", async outcome => {
+  const { selected, channels, bodies } = await channelBinding(body => body.confirm === true
+    ? openChannelReply(true, "e".repeat(64))
+    : openChannelReply());
+  try {
+    let rejected!: Promise<boolean>;
+    await act(async () => { rejected = channels.open(channelRoster()).then(() => false, () => true); });
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    await act(async () => {
+      if (outcome === "Cancel") channelButton("Cancel").click();
+      else if (outcome === "teardown") selected.dispose();
+      else allowChannel();
+    });
+    expect(await rejected).toBe(true);
+    expect(bodies.map(body => body.confirm)).toEqual(outcome === "different confirmed ID" ? [undefined, true] : [undefined]);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  } finally { await act(async () => selected.dispose()); }
+});
+
+test("session messaging rejects malformed IDs, unsafe options and forged approval before sending a request", async () => {
+  const { selected, sessions, channels, bodies } = await channelBinding(() => openChannelReply(true));
+  try {
+    const roster = channelRoster();
+    const forged = { ...roster, confirm: true };
+    const nativeRef = channelRoster();
+    nativeRef.participants[0].ref = `ses_${"a".repeat(32)}`;
+    const badHandle = channelRoster();
+    badHandle.participants[0].id = "Writer";
+    for (const input of [forged, nativeRef, badHandle]) await expect(channels.open(input)).rejects.toThrow();
+    await expect(channels.read(channelId.toUpperCase())).rejects.toThrow();
+    await expect(channels.read(channelId, { after: -1 })).rejects.toThrow();
+    await expect(channels.stop("saved channel name")).rejects.toThrow();
+    await expect(sessions.send(roster.participants[0].ref, { prompt: "Do not steer", channelId, delivery: "steer" })).rejects.toThrow();
+    expect(bodies).toEqual([]);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  } finally { selected.dispose(); }
+});
+
 test("assignment session controls list Personal Agents, ask them and explain conflicts", async () => {
   const office = { ...release, sessions: "Ask a Personal Agent for a brief." };
   const target = { ...pin, digest: await extensionDigest(office) };

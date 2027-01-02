@@ -6,7 +6,7 @@ import { persistentPin } from "../persistent.mjs"
 
 const routes = new Set([
   "GET /computers", "POST /execute",
-  "GET /catalog", "GET /context", "GET /agent/manifest", "POST /agent/call", "POST /gateway-token", "POST /skills", "POST /mcp", "POST /changed",
+  "GET /catalog", "GET /context", "GET /agent/manifest", "POST /agent/call", "POST /gateway-token", "POST /skills", "POST /mcp", "POST /changed", "POST /channel-access",
   "POST /chat/completions", "POST /responses", "POST /messages", "POST /generate",
 ])
 const prefix = "/v1/internal/cloud-chats"

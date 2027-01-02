@@ -2,15 +2,18 @@ import { OpenCodeWorkerd } from "@opencode/sdk/workerd"
 import { registerPersistent } from "@openwork/agent-rules/plugins/persistent"
 import { agentToolPermission, assertAgentToolPermission, createAgentTools } from "./agent-tools.mjs"
 import { createBindingStore } from "./bindings.mjs"
+import { channelAccess } from "./channel-access.mjs"
 import { assertCloudConnectorPermission, connectorDescriptors } from "./connectors.mjs"
 import { chatChangePlugin, createLiveReplies } from "./changes.mjs"
 import { createConversationStore } from "./conversations.mjs"
 import { durableContextPlugin } from "./durable-context.mjs"
 import { createDelegation } from "./delegation.mjs"
 import { catalogUnavailable, loadModelCatalog, modelOptions, nativeModel } from "./model.mjs"
+import { peerToolsPlugin } from "./peer-tools.mjs"
 import { scheduleDrain } from "./queue-alarm.mjs"
 import { sharedPlugin, sharedPlugins } from "./plugins/shared.mjs"
 import { createRunStore } from "./runs.mjs"
+import { createSessionChannels } from "./session-channels.mjs"
 import { skillPlugin } from "./skills.mjs"
 import { computerPlugin } from "./tools.mjs"
 
@@ -88,12 +91,13 @@ export class DurableChat {
   #users = 0
   #locks = new Map()
 
-  constructor(ctx, env, { engineStorage = ctx.storage, settled, agentFetcher } = {}) {
+  constructor(ctx, env, { engineStorage = ctx.storage, settled, agentFetcher, deliverChannelTurn } = {}) {
     this.ctx = ctx
     this.env = env
     this.engineStorage = engineStorage
     this.settled = settled
     this.agentFetcher = agentFetcher
+    this.deliverChannelTurn = deliverChannelTurn
   }
 
   #initialize(owner) {
@@ -141,6 +145,14 @@ export class DurableChat {
       }
       const cell = { owner: resolved, bindings, conversations, runs, live, catalog, agentTools, manifest,
         catalogError }
+      const channels = createSessionChannels({
+        storage, owner: resolved,
+        authorize: grant => channelAccess(this.env, resolved, grant),
+        deliver: turn => this.deliverChannelTurn(cell, turn),
+        status: async (sessionId, id) => (await runs.get(sessionId, id))?.status ?? null,
+      })
+      // The plugin verifies the native user marker before consulting this store.
+      cell.channels = channels
       return Object.assign(cell, await this.#startHost(cell, catalog))
     }).then(cell => {
       if (!cell) this.#ready = undefined
@@ -152,7 +164,7 @@ export class DurableChat {
     return this.#ready
   }
 
-  async #startHost({ owner, bindings, runs, live, agentTools, manifest }, catalog) {
+  async #startHost({ owner, bindings, runs, live, agentTools, manifest, channels }, catalog) {
     const storage = this.ctx.storage
     const agentProvider = manifest?.tools.length ? agentTools.descriptors(manifest) : null
     let toolInventory
@@ -174,7 +186,7 @@ export class DurableChat {
         ? assertAgentToolPermission(ctx, request, execution) : assertCloudConnectorPermission(ctx, request, execution)),
       codeMode: { wasm: globalThis[Symbol.for("openwork.cell.wasm.OPENWORK_CHAT_SCRIPT_VM")], storage },
       delegation,
-    }), chatChangePlugin(this.env, owner, live, this.settled, delegation.rootOf)]
+    }), peerToolsPlugin(channels), chatChangePlugin(this.env, owner, live, this.settled, delegation.rootOf)]
     if (catalog || agentProvider) plugins.push(skillPlugin(this.env, owner, {
       approvalMode: async context => (await delegation.inheritedContext(context.sessionID, context)).approval,
     }), durableContextPlugin())

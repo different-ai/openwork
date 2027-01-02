@@ -479,10 +479,18 @@ test("queue admission enforces count and byte limits without evicting earlier re
   const pendingPayload = { text: "Queued", visibleFiles: [] }
   const maxed = { ...input, messageId: "msg_maxed", pendingPayload: { ...pendingPayload, originalBytes: 64 * 1024 * 1024 } }
   await assert.rejects(store.admit(maxed), { status: 409, code: "cloud_run_queue_full" })
-  await Promise.all(Array.from({ length: 20 }, (_, index) => store.admit({ ...input, messageId: `msg_queue_${index}`, pendingPayload })))
+  const requests = Array.from({ length: 20 }, (_, index) => ({ ...input, messageId: `msg_queue_${index}`, pendingPayload }))
+  const admitted = await Promise.all(requests.map(request => store.admit(request)))
   await assert.rejects(store.admit({ ...input, pendingPayload }), { status: 409, code: "cloud_run_queue_full" })
-  assert.equal((await store.admit({ ...input, messageId: "msg_queue_0", pendingPayload })).receipt.position, 1)
-  assert.equal((await store.queue(sessionId)).length, 20)
+  // Concurrent request hashes may finish in any order. Compare the retry to
+  // the position actually committed for each message, including the first.
+  const queue = await store.queue(sessionId)
+  assert.equal(queue.length, 20)
+  for (const [index, request] of requests.entries()) {
+    const { receipt } = await store.admit(request)
+    assert.deepEqual(receipt, admitted[index].receipt)
+    assert.equal(queue[receipt.position - 1].run.messageId, request.messageId)
+  }
 })
 
 

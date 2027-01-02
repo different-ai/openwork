@@ -13,6 +13,12 @@ const cellSession = "/api/session"
 const cellChat = `${cellSession}/${chat.sessionId}`
 const cellBinding = `/binding/${chat.sessionId}`
 const cellToken = "test-chat-cell-token"
+const cellChannels = "/internal/session-channels"
+const channelMessage = {
+  id: `msg_${"e".repeat(32)}`, sequence: 1, from: "writer", to: "reviewer",
+  text: "Please review the outline.", at: 81, state: "delivered",
+}
+const channels = new Map<string, { grant: string; sessionIds: string[]; stopped: boolean }>()
 const serviceToken = "test-chat-den-token"
 const model = { providerID: "openwork", id: "local-test" }
 const selection = { computerId: "laptop", revision: null }
@@ -50,6 +56,40 @@ const cell = await startFakeHttpServer(async (request, raw, response) => {
   const body: unknown = raw ? JSON.parse(raw) : null
   calls.push({ method, url, owner: scope, body })
   if (unavailable) return json({ error: "private provider failure" }, 503)
+  if (url.pathname === cellChannels && method === "POST") {
+    if (request.headers["x-openwork-chat-surface"] !== undefined) return json({ error: "forbidden" }, 403)
+    const id = text(field(body, "id"), "channel ID")
+    const op = field(body, "op")
+    const key = `${scope}:${id}`
+    const grant = JSON.stringify(field(body, "grant"))
+    let channel = channels.get(key)
+    if (channel && channel.grant !== grant) return json({ error: "forbidden" }, 403)
+    if (op === "channelOpen") {
+      if (!channel && field(body, "confirm") === true) {
+        const participants = field(body, "participants")
+        assert.ok(Array.isArray(participants))
+        channel = { grant, sessionIds: participants.map(participant => text(field(participant, "sessionId"), "native session ID")), stopped: false }
+        channels.set(key, channel)
+      }
+      return json({ op, id, approved: !!channel, stopped: channel?.stopped ?? false, titles: [] })
+    }
+    if (!channel) return json({ error: "chat_unavailable" }, 409)
+    if (op === "channelRead") {
+      const after = field(body, "after")
+      assert.equal(typeof after, "number")
+      return json({ op, id, stopped: channel.stopped, messages: after === 0 ? [channelMessage] : [], more: false })
+    }
+    if (op === "channelStop") {
+      channel.stopped = true
+      return json({ op, stopped: true })
+    }
+    if (op === "send") {
+      if (channel.stopped) return json({ error: "chat_unavailable" }, 409)
+      if (!channel.sessionIds.some(id => id === field(body, "sessionId"))) return json({ error: "forbidden" }, 403)
+      return json({ queued: true, position: 1 }, 202)
+    }
+    return json({ error: "unexpected_cell_call" }, 404)
+  }
   if (url.pathname === "/internal/history" && method === "POST") {
     if (field(body, "sessionId") === copiedChatId) {
       assert.equal(field(body, "mode"), "lookup")
@@ -899,6 +939,134 @@ test("installed pages can control their assignment chats and use the member's co
     expectedAudienceRevision: 1, audience: { mode: "members", members: [] } }))
   const beforeRevoked = calls.length
   for (const operation of [follow, stop, get, listComputers]) expectStatus(await post(operation), 403)
+  assert.equal(calls.length, beforeRevoked)
+})
+
+test("extension session channels relay only scoped, approved requests and revoke live grants", async t => {
+  expectStatus(await enabled("openworkModules"))
+  t.after(async () => {
+    expectStatus(await enabled("openworkModules", false))
+  })
+  const { extensionDigest, extensionRelease, sha256 } = await import("@openwork/types/extensions")
+  const root = "/v1/org/extensions"
+  const code = "export default () => ({features:{}})"
+  const release = extensionRelease.parse({ format: 1, id: "peer-review", name: "Peer Review", version: "1.0.0",
+    permissions: [], requiredPermissions: [], sessions: "Coordinate an outline review.", client: { abi: 1, code, sha256: await sha256(code) } })
+  const digest = await extensionDigest(release)
+  const pin = { id: release.id, revision: 1, digest }
+  const grant = { memberId: owner.memberId, pin }
+  const route = `${root}/${pin.id}/${pin.revision}/${pin.digest}/sessions`
+  const post = (body: object) => send("POST", route, { ...body, memberId: owner.memberId })
+  const asMember = (body: object) => other("POST", route, { ...body, memberId: member.memberId })
+  expectStatus(await send("PUT", root, { id: pin.id, expectedRevision: 0, release, approvedDigest: digest,
+    audience: { mode: "everyone" }, organizationId: orgId }))
+
+  async function create(post: (input: object) => Promise<Call>, id: string, title: string) {
+    const result = await post({ op: "create", requestId: id, title })
+    expectStatus(result)
+    const ref = text(field(result.body, "ref"), "participant reference")
+    const opened = await post({ op: "open", ref })
+    expectStatus(opened)
+    return { ref, sessionId: text(field(opened.body, "sessionId"), "native participant session") }
+  }
+  const writerTitle = "Draft outline"
+  const reviewerTitle = "Review outline"
+  const writer = { id: "writer", name: "Writer", ...await create(post, "writer", writerTitle) }
+  const reviewer = { id: "reviewer", name: "Reviewer", ...await create(post, "reviewer", reviewerTitle) }
+  const outsider = await create(asMember, "outsider", "Other member's outline")
+  const third = await create(post, "editor", "Edit outline")
+  const participants = [writer, reviewer].map(({ id, ref, name }) => ({ id, ref, name }))
+  const lookup = { op: "channelOpen", key: "outline", participants }
+  const wireCalls = () => calls.filter(call => call.url.pathname === cellChannels)
+  const beforeLookup = wireCalls().length
+  expectStatus(await post({ ...lookup, participants: [writer, participants[1]] }), 400)
+  expectStatus(await other("POST", route, { ...lookup, memberId: owner.memberId }), 403)
+  expectStatus(await asMember(lookup), 409)
+  expectStatus(await post({ ...lookup, participants: [participants[0], { ...participants[1], ref: outsider.ref }] }), 409)
+  assert.equal(wireCalls().length, beforeLookup)
+
+  const preview = await post(lookup)
+  expectStatus(preview)
+  const id = text(field(preview.body, "id"), "opaque channel ID")
+  assert.match(id, /^[a-f0-9]{64}$/)
+  assert.deepEqual(preview.body, { op: "channelOpen", id, stopped: false, approved: false, titles: [writerTitle, reviewerTitle] })
+  const wire = { op: "channelOpen", id, grant, participants: [reviewer, writer] }
+  assert.deepEqual(wireCalls().slice(beforeLookup).map(call => [call.method, call.owner, call.body]), [["POST", ownerKey, wire]])
+  const read = { op: "channelRead", id, after: 1 }
+  const stop = { op: "channelStop", id }
+  const follow = { op: "send", ref: writer.ref, channelId: id, requestId: "first-turn", prompt: "Start the outline review." }
+  expectStatus(await post(follow), 409)
+  const confirmed = await post({ ...lookup, participants: [...participants].reverse(), confirm: true })
+  expectStatus(confirmed)
+  assert.deepEqual(confirmed.body, { op: "channelOpen", id, stopped: false, approved: true, titles: [reviewerTitle, writerTitle] })
+  assert.deepEqual(wireCalls().at(-1)?.body, { ...wire, confirm: true })
+  const reopened = await post(lookup)
+  expectStatus(reopened)
+  assert.deepEqual(reopened.body, { op: "channelOpen", id, stopped: false, approved: true, titles: [writerTitle, reviewerTitle] })
+
+  const beforeSend = wireCalls().length
+  expectStatus(await post({ ...follow, delivery: "steer" }), 400)
+  expectStatus(await post({ ...follow, messageId: `msg_${"a".repeat(32)}` }), 400)
+  assert.equal(wireCalls().length, beforeSend)
+  expectStatus(await post({ ...follow, ref: third.ref }), 403)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const sent = await post(follow)
+    expectStatus(sent)
+    assert.deepEqual(sent.body, { op: "send", ref: writer.ref, queued: true, position: 1 })
+  }
+  const [firstSend, retriedSend] = wireCalls().slice(-2).map(call => call.body)
+  const messageId = text(field(firstSend, "messageId"), "server-derived message ID")
+  assert.match(messageId, /^msg_[a-f0-9]{32}$/)
+  assert.deepEqual(firstSend, { op: "send", id, grant, sessionId: writer.sessionId, messageId, text: follow.prompt })
+  assert.deepEqual(retriedSend, firstSend)
+  const firstPage = await post({ op: "channelRead", id })
+  expectStatus(firstPage)
+  assert.deepEqual(firstPage.body, { op: "channelRead", id, stopped: false, messages: [channelMessage], more: false })
+  const nextPage = await post(read)
+  expectStatus(nextPage)
+  assert.deepEqual(nextPage.body, { op: "channelRead", id, stopped: false, messages: [], more: false })
+  assert.deepEqual(wireCalls().at(-1)?.body, { ...read, grant })
+  expectStatus(await asMember(read), 409)
+  assert.deepEqual(wireCalls().at(-1)?.body, { ...read, grant: { ...grant, memberId: member.memberId } })
+  assert.equal(wireCalls().at(-1)?.owner, memberKey)
+
+  const checkGrant = (body: object, headers: Record<string, string> = {}, query = "") => den.app.request(`/v1/internal/cloud-chats/channel-access${query}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${serviceToken}`, "content-type": "application/json", "x-openwork-chat-owner": ownerKey, ...headers },
+    body: JSON.stringify(body),
+  })
+  const allowed = await checkGrant(grant)
+  assert.equal(allowed.status, 200)
+  assert.deepEqual(await allowed.json(), { allowed: true })
+  assert.equal(allowed.headers.get("cache-control"), "no-store")
+  assert.equal((await checkGrant(grant, { authorization: `Bearer ${cellToken}` })).status, 401)
+  assert.equal((await checkGrant(grant, { origin: "https://example.test" })).status, 401)
+  assert.equal((await checkGrant(grant, { "x-openwork-chat-owner": "invalid" })).status, 400)
+  assert.equal((await checkGrant({ ...grant, sessionId: writer.sessionId })).status, 400)
+  assert.equal((await checkGrant(grant, {}, "?extra=1")).status, 404)
+  assert.equal((await checkGrant(grant, { "x-openwork-chat-owner": memberKey })).status, 403)
+  assert.equal((await checkGrant({ ...grant, memberId: secondOrg.owner.memberId }, { "x-openwork-chat-owner": secondOrgKey })).status, 403)
+  assert.equal((await checkGrant({ ...grant, pin: { ...pin, revision: pin.revision + 1 } })).status, 403)
+
+  // Stop another channel independently; the original must still be live at revocation.
+  const separate = await post({ ...lookup, key: "second-outline", confirm: true })
+  expectStatus(separate)
+  const separateId = text(field(separate.body, "id"), "separate channel ID")
+  assert.notEqual(separateId, id)
+  const stopped = await post({ ...stop, id: separateId })
+  expectStatus(stopped)
+  assert.deepEqual(stopped.body, { op: "channelStop", stopped: true })
+  assert.deepEqual(wireCalls().at(-1)?.body, { ...stop, id: separateId, grant })
+  expectStatus(await post({ ...follow, channelId: separateId }), 409)
+  expectStatus(await post(follow))
+
+  expectStatus(await send("PUT", `${root}/${pin.id}/audience`, { organizationId: orgId, approvedDigest: digest,
+    expectedRevision: pin.revision, expectedAudienceRevision: 1, audience: { mode: "members", members: [] } }))
+  const beforeRevoked = calls.length
+  const revoked = await checkGrant(grant)
+  assert.equal(revoked.status, 403)
+  assert.deepEqual(await revoked.json(), { error: "forbidden" })
+  for (const action of [lookup, { ...lookup, confirm: true }, read, stop, follow]) expectStatus(await post(action), 403)
   assert.equal(calls.length, beforeRevoked)
 })
 

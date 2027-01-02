@@ -1,4 +1,5 @@
 import { COMPUTER_TOOL_CALL_MAX_BYTES } from "@openwork/types/den/computers"
+import { extensionSessionChannelGrant } from "@openwork/types/extensions"
 import { Hono, type Env, type MiddlewareHandler } from "hono"
 import { bodyLimit } from "hono/body-limit"
 import { attributeAuditRequest, auditServiceAttribution } from "../../audit/request-capture.js"
@@ -6,6 +7,7 @@ import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { ChatComputerFailure, cloudChatComputerCallSchema, dispatchChatComputer, listChatComputers } from "../../computers/cloud-chat-dispatch.js"
 import { ManagedSandboxFailure } from "../../computers/managed-sandbox.js"
+import { extensionChannelAccess } from "../../modules/extension-channel-access.js"
 import { appLogger } from "../../observability/logger.js"
 import { authorizeCloudActor, type CloudActor } from "../../remote-sessions/cloud-actor.js"
 import { cloudAgentToolCallSchema, cloudAgentToolsUnavailable, denCloudAgentTools } from "../../remote-sessions/cloud-agent-tools.js"
@@ -33,6 +35,9 @@ const skillBodyLimit = bodyLimit({
 const agentBodyMaxBytes = 256 * 1024
 const invalidAgentToolRequest = () => json({ error: "invalid_agent_tool_request" }, 400)
 const agentBodyLimit = bodyLimit({ maxSize: agentBodyMaxBytes, onError: invalidAgentToolRequest })
+
+const channelAccessMaxBytes = 1024
+const channelAccessBodyLimit = bodyLimit({ maxSize: channelAccessMaxBytes, onError: () => json({ error: "invalid_request" }, 413) })
 
 const computerFailureSchema = z.object({
   status: z.union([z.literal(400), z.literal(403), z.literal(404), z.literal(409), z.literal(503)]),
@@ -111,6 +116,25 @@ export function registerCloudServices<T extends Env>(app: Hono<T>) {
     if (!input.success) return json({ error: "invalid_request" }, 400)
     signalCloudChatChanged(c.get("cloudActor"), input.data.sessionId)
     return json({ ok: true })
+  })
+  internal.post("/channel-access", describeRoute({ hide: true }), requireCloudActor("POST", "/channel-access"), channelAccessBodyLimit, async c => {
+    let payload: unknown
+    try {
+      const bytes = await c.req.arrayBuffer()
+      if (bytes.byteLength > channelAccessMaxBytes) return json({ error: "invalid_request" }, 413)
+      payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+    } catch {
+      return json({ error: "invalid_request" }, 400)
+    }
+    const grant = extensionSessionChannelGrant.safeParse(payload)
+    if (!grant.success) return json({ error: "invalid_request" }, 400)
+    try {
+      return await extensionChannelAccess(c.get("cloudActor"), grant.data, c.req.raw.signal)
+        ? json({ allowed: true })
+        : json({ error: "forbidden" }, 403)
+    } catch {
+      return unavailable()
+    }
   })
   internal.get("/computers", describeRoute({ hide: true }), requireCloudActor("GET", "/computers", true), async (c) => {
     const actor = c.get("cloudActor")

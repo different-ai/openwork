@@ -42,6 +42,32 @@ export type ExtensionSessionSendResult = {
   position?: number
   steered?: true
 }
+export type ExtensionSessionParticipant = {
+  id: string
+  ref: string
+  name: string
+  description?: string
+}
+export type ExtensionSessionMessage = {
+  id: string
+  sequence: number
+  from: string
+  to: string
+  text: string
+  at: number
+  inReplyTo?: string
+  state: "queued" | "delivered" | "replied" | "failed" | "stopped"
+}
+export type ExtensionSessionChannels = {
+  open(input: { key: string; participants: ExtensionSessionParticipant[] }): Promise<{ id: string; stopped: boolean }>
+  read(id: string, options?: { after?: number; signal?: AbortSignal }): Promise<{
+    id: string
+    stopped: boolean
+    messages: ExtensionSessionMessage[]
+    more: boolean
+  }>
+  stop(id: string): Promise<{ stopped: boolean }>
+}
 export type ExtensionSessionAgent = {
   id: string
   name: string
@@ -69,7 +95,10 @@ export type PageProps = Services & ViewState & {
     create(input: { requestId?: string; title: string; prompt?: string; computerId?: string }): Promise<{ ref: string }>
     find(requestId: string, options?: { signal?: AbortSignal }): Promise<{ ref: string } | null>
     open(ref: string): Promise<void>
-    send(ref: string, input: { requestId?: string; prompt: string; delivery?: "queue" | "steer" }): Promise<ExtensionSessionSendResult>
+    send(ref: string, input: { requestId?: string; prompt: string } & (
+      { delivery?: "queue" | "steer"; channelId?: undefined } | { delivery?: "queue"; channelId: string }
+    )): Promise<ExtensionSessionSendResult>
+    channels?: ExtensionSessionChannels
     stop(ref: string): Promise<{ stopped: boolean }>
     get(ref: string, options?: { signal?: AbortSignal; includeFinalText?: boolean }): Promise<ExtensionSessionState>
     subscribe(

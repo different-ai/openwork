@@ -2,6 +2,7 @@ import { createHeadlessThreadClient } from "@openwork/headless-threads"
 import { parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { z } from "zod"
 import type { WebHistoryRequest } from "@openwork/types/den/web-history"
+import { extensionSessionChannelWire, type ExtensionSessionChannelWire } from "@openwork/types/extensions"
 import { cloudDocumentText } from "./cloud-document-text.js"
 import { allowStructuredAttachments } from "@openwork/types/modules"
 import { cloudImagePreviews } from "./cloud-image-previews.js"
@@ -72,7 +73,7 @@ function ownerKey({ organizationId, userId }: Scope): string | null {
 }
 
 function cellPathKind(path: string): string {
-  if (["/internal/capabilities", "/computers", "/api/event", "/api/model", "/api/session", "/api/session/active"].includes(path)) return path
+  if (["/internal/capabilities", "/internal/session-channels", "/computers", "/api/event", "/api/model", "/api/session", "/api/session/active"].includes(path)) return path
   if (/^\/files\/[^/]+\/[^/]+\/\d+$/.test(path)) return "/files/:id/:messageId/:index"
   if (/^\/live\/[^/]+$/.test(path)) return "/live/:id"
   const binding = /^\/binding\/[^/]+(\/file(?:\/target)?)?$/.exec(path)
@@ -159,6 +160,18 @@ export async function chatCellCapabilities(scope: Scope): Promise<ChatCellCapabi
   } catch {
     return null
   }
+}
+
+export async function chatCellChannelRequest(scope: Scope, payload: ExtensionSessionChannelWire, signal?: AbortSignal): Promise<Response> {
+  const parsed = extensionSessionChannelWire.safeParse(payload)
+  if (!parsed.success) return Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 })
+  const config = cellConfig()
+  const owner = ownerKey(scope)
+  if (!config || !owner) return Response.json(NOT_CONFIGURED, { status: 503 })
+  signal?.throwIfAborted()
+  return requestCell(config, owner, "/internal/session-channels", {
+    method: "POST", body: JSON.stringify(parsed.data), signal,
+  })
 }
 
 export async function chatCellHistoryRequest(scope: Scope, payload: WebHistoryRequest, signal?: AbortSignal): Promise<Response> {

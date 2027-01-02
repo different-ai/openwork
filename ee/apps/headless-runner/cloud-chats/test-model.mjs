@@ -113,7 +113,7 @@ async function serve(request, response, { onRequest, extend }) {
   if (body.stream !== true || !Array.isArray(body.messages)) return error(response, 400, "Expected streaming chat messages")
 
   onRequest?.(body)
-  const { delta, chunks, cadence, finish, pause, refusal } = completion(body, extend)
+  const { delta, chunks, cadence, finish, pause, refusal } = await completion(body, extend)
   if (refusal) {
     await delay(2500)
     return error(response, 400, "Deterministic model refusal")
