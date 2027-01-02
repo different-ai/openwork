@@ -143,7 +143,7 @@ jobs:
           echo "${ACTOR} is a repo admin."
 
       - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Tag resolution compares against every v* tag, and fresh dispatch
           # releases tag origin/dev HEAD — both need full history + tags.
@@ -471,7 +471,7 @@ jobs:
       RELEASE_MODE: ${{ needs.resolve-release.outputs.release_mode }}
     steps:
       - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
@@ -621,7 +621,7 @@ jobs:
 
     steps: &electron-build-steps
       - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Source is always pinned to the tag. Recovery reruns pick up
           # workflow-file fixes from the dispatched ref automatically (the
@@ -1044,7 +1044,7 @@ jobs:
     steps:
       - name: Checkout
         if: needs.resolve-release.outputs.build_electron == 'true'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 1
@@ -1147,7 +1147,7 @@ jobs:
       RELEASE_VERSION: ${{ needs.resolve-release.outputs.release_version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 1
@@ -1261,7 +1261,7 @@ jobs:
       # Keep verification with this workflow revision, including recovery runs.
       # The package under test is still built from the immutable release tag.
       - name: Checkout smoke script
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: apps/server/scripts/npm-web-smoke.mjs
@@ -1311,7 +1311,7 @@ jobs:
       RELEASE_VERSION: ${{ needs.resolve-release.outputs.release_version }}
     steps:
       - name: Checkout registry wait script
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github/scripts/wait-for-npm-version.mjs
@@ -1418,7 +1418,7 @@ jobs:
       RELEASE_TAG: ${{ needs.resolve-release.outputs.release_tag }}
     steps:
       - name: Checkout dev
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: dev
           fetch-depth: 0
