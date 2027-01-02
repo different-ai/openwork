@@ -26,6 +26,8 @@ import { gatewayFixtureEnv, stubPublicModelCatalog } from "./gateway-fixture.js"
 import { bootDen, field, isRecord, list, summary, text, type Call, type Member } from "./harness.js"
 
 const restoreCatalog = stubPublicModelCatalog()
+// MySQL queues overlapping statements; hosted Den's transaction driver does not.
+process.env.DEN_API_TEST_PRODUCTION_LIKE ??= "transactions"
 const den = await bootDen({ env: gatewayFixtureEnv })
 after(async () => {
   restoreCatalog()
@@ -387,6 +389,7 @@ test("global user deletion, self-leave, and platform admin user deletion all cle
     const solo = await createLimit(api, { name: departing.name, costUsd: "8" })
     await ok(api("POST", `${POLICIES}/${shared.id}/assignments`, { memberId: departing.memberId }), `${label}: assign departing shared`)
     await ok(api("POST", `${POLICIES}/${shared.id}/assignments`, { memberId: keeper.memberId }), `${label}: assign keeper shared`)
+    await ok(api("POST", `${POLICIES}/${shared.id}/assignments`, { teamId: await den.createTeam(ada, org.orgId, `${label} team`, []) }), `${label}: assign team shared`)
     await ok(api("POST", `${POLICIES}/${solo.id}/assignments`, { memberId: departing.memberId }), `${label}: assign departing solo`)
 
     const bucketId = await seedExhaustedBucket({
@@ -419,7 +422,7 @@ test("global user deletion, self-leave, and platform admin user deletion all cle
     const afterShared = await getPolicy(api, shared.id)
     assert.equal(afterShared.archivedAt, null, `${label}: shared limit stays active`)
     assert.deepEqual(assignedMemberIds(afterShared), [keeper.memberId], `${label}: only keeper remains`)
-    assert.equal(afterShared.name, keeper.name, `${label}: auto-generated title updated`)
+    assert.equal(afterShared.name, `${label} team, ${keeper.name}`, `${label}: auto-generated title updated`)
     assert.equal(afterShared.revision, shared.revision, `${label}: revision unchanged`)
 
     const afterSolo = await getPolicy(api, solo.id)
@@ -668,9 +671,10 @@ test("one-time backfill cleans pre-existing stale assignments idempotently witho
   const pending = await invite(api, pendingEmail)
 
   const mixedInitialName = `${former.email}, ${active.name}`
-  const expectedRenamedTitles = new Set([`${active.name}, ${pendingEmail}`, `${pendingEmail}, ${active.name}`])
+  const expectedRenamedTitles = new Set([`Backfill team, ${active.name}, ${pendingEmail}`, `Backfill team, ${pendingEmail}, ${active.name}`])
   const mixed = await createLimit(api, { name: mixedInitialName, costUsd: "18" })
   const solo = await createLimit(api, { name: former.email, costUsd: "9" })
+  await ok(api("POST", `${POLICIES}/${mixed.id}/assignments`, { teamId: await den.createTeam(ada, org.orgId, "Backfill team", []) }), "assign team")
   await ok(api("POST", `${POLICIES}/${mixed.id}/assignments`, { memberId: active.memberId }), "assign active")
   await ok(api("POST", `${POLICIES}/${mixed.id}/assignments`, { memberId: pending.memberId }), "assign pending")
 

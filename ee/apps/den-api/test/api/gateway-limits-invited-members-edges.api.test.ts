@@ -20,6 +20,7 @@ import { after, test } from "node:test"
 import { gatewayFixtureEnv } from "./gateway-fixture.js"
 import { bootDen, field, list, summary, text, type Call, type Session } from "./harness.js"
 
+process.env.DEN_API_TEST_PRODUCTION_LIKE ??= "transactions"
 const den = await bootDen({ env: gatewayFixtureEnv })
 after(async () => {
   await den.close()
@@ -107,6 +108,8 @@ test("canceling the invitation leaves nothing behind", async () => {
   const first = await invite(api, cy.email)
   const limit = await createLimit(api, "Canceled spend")
   await ok(assign(api, limit, { memberId: first.memberId }), "assign")
+  const teamId = await den.createTeam(ada, org.orgId, "Cancel invitation team", [])
+  await ok(assign(api, limit, { teamId }), "assign team")
   await ok(api("POST", `/v1/invitations/${first.invitationId}/cancel`, {}), "cancel")
   await ok(api("GET", POLICIES), "limits still load")
 
