@@ -47,7 +47,7 @@ const test = spec.world(async (seed, { place }) => {
   };
 }, { timeout: 360_000, resources: { surfaces: ["appWeb"], services: ["den", "mock"] } });
 
-test("extensions update in place while a member keeps typing, and an open page asks first", async ({ world, user, probe, step }) => {
+test("extensions update in place while a member keeps typing, and an open page asks first", async ({ world, user, probe, step, evidence }) => {
   const button = (label: string) => ({ role: "button" as const, label });
   const field = { role: "textbox", label: "Draft" } as const;
   const draft = "Confirm the workshop date with the design team.";
@@ -66,7 +66,9 @@ test("extensions update in place while a member keeps typing, and an open page a
     await user.see(button("Project checklist"), { timeoutMs: 35_000 });
     await user.notSee(button("Checklist"));
     await user.notSee(update);
-    expect((await probe.dom('textarea[aria-label="Draft"]:focus')).elements).toHaveLength(1);
+    const focused = (await probe.dom('textarea[aria-label="Draft"]:focus')).elements.length;
+    evidence.recordAssertionEvidence("The draft keeps focus while another extension is replaced", `Focused drafts: ${focused}`, focused === 1);
+    expect(focused).toBe(1);
     await user.see(field, { value: draft });
     await user.screenshot();
   });
@@ -78,9 +80,13 @@ test("extensions update in place while a member keeps typing, and an open page a
     await user.screenshot();
   });
   await step("the member chooses Update and Team notes opens in the same place", async () => {
+    const before = await probe.hash();
     await user.click(button("Update Meeting notes"));
     await user.see(button("Team notes"), { timeoutMs: 15_000 });
     await user.notSee(update);
+    const after = await probe.hash();
+    evidence.recordAssertionEvidence("The updated page opens at the same address", `${before} → ${after}`, after === before);
+    expect(after).toBe(before);
     await user.see(field, { value: "" });
     await user.screenshot();
   });
