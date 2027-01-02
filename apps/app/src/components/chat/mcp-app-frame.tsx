@@ -1,6 +1,6 @@
 "use client"
 
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import type { DynamicToolUIPart } from "ai"
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge"
 import type { McpUiStyles, McpUiStyleVariableKey } from "@modelcontextprotocol/ext-apps"
@@ -9,7 +9,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js"
 
 import { PublicPart } from "@openwork/ui/modules"
 import { connectionActionAppResourceUri, legacyConnectionActionAppResourceUri } from "@openwork/types/connection-action-app"
-import { parseMcpAppResourceUri } from "@openwork/types/mcp-app"
+import { mcpAppResourceIdentity, parseMcpAppResourceUri } from "@openwork/types/mcp-app"
 import { appToolResultConnectionToolName, connectionCardFromMcpToolResult, isConnectionDiscoveryTool } from "@/components/tools/error-attribution"
 import { DashboardConnectionCard } from "@/react-app/domains/dashboard/dashboard-connection-card"
 import { memberAccessConfirmed } from "@/react-app/domains/dashboard/mcp-app-member-access"
@@ -33,6 +33,7 @@ import { changedMcpAppTool, McpAppChangedToolPrompt } from "./mcp-app-tool-chang
 import { cn } from "@/lib/utils"
 import { McpAppLoading } from "./mcp-app-loading"
 import { Button } from "@/components/ui/button"
+import { Handoff } from "@/components/ui/handoff"
 import {
   formatMcpAppDiagnostic,
   safeMcpAppDiagnosticMessage,
@@ -86,6 +87,9 @@ const RESOURCE_ACCEPT_TIMEOUT_MS = 1_000
 const MAX_RESOURCE_SEND_ATTEMPTS = 2
 const INITIALIZE_TIMEOUT_MS = 10_000
 const MAX_CONCURRENT_APP_STARTUPS = 4
+const SETTLE_MS = 100
+const MAX_KNOWN_HEIGHTS = 200
+const knownHeights = new Map<string, number>()
 const pendingAppStartups = new Set<() => void>()
 let activeAppStartups = 0
 
@@ -171,6 +175,13 @@ export function sameMcpAppDocument(saved: OpenworkMcpAppResource, live: Openwork
 
 function normalizeMcpAppHeight(height: number, minimum: number): number {
   return Math.min(MAX_HEIGHT, Math.max(minimum, Math.ceil(Number.isFinite(height) ? height : DEFAULT_HEIGHT)))
+}
+
+function rememberMcpAppHeight(subject: string, height: number) {
+  knownHeights.delete(subject)
+  knownHeights.set(subject, height)
+  const [oldest] = knownHeights.keys()
+  if (knownHeights.size > MAX_KNOWN_HEIGHTS && oldest !== undefined) knownHeights.delete(oldest)
 }
 
 function preservedResult(part: DynamicToolUIPart): PreservedMcpAppResult | null {
@@ -332,6 +343,7 @@ function isRetiredFirstPartyConfirmation(toolName: string, result: PreservedMcpA
 }
 
 const CHAT_MCP_APP_UNAVAILABLE_NOTICE = "Interactive view unavailable. The normal tool result is still available."
+const REPLACEMENT_UNAVAILABLE_NOTICE = "The latest version could not open, so the earlier one is still shown."
 
 type Recovery = { onRetry?: () => void; resolveView?: never } | { resolveView: () => void; onRetry?: never }
 export function McpAppDiagnosticNotice({ error, notice, onRetry, resolveView, engine }: {
@@ -409,7 +421,51 @@ export type McpAppSandboxViewProps = {
   openKey?: string
 }
 
-export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInPlace = false, liveReady = false, renewsLease = true, toolName, inputArguments, result, connectionController, updateMode = "replace", onReady, unavailableNotice, onRequestTeardown, initialHeight, onHeightChange, presentation = "inline", onError, onRetry, onRetryLaunch, onAppToolResult, onFixChangedTool, onKeptRead, openKey }: McpAppSandboxViewProps) {
+function sameMcpAppView(left: McpAppSandboxViewProps, right: McpAppSandboxViewProps) {
+  return left.app === right.app && left.origin === right.origin && left.toolName === right.toolName
+    && left.presentation === right.presentation && left.updateMode === right.updateMode && left.openKey === right.openKey
+    && left.connectionController === right.connectionController && left.resolveLiveActions === right.resolveLiveActions
+    && (right.updateMode === "notify" || (left.inputArguments === right.inputArguments && left.result === right.result))
+}
+
+export function McpAppSurface({ view, placeholder }: { view: McpAppSandboxViewProps | null; placeholder?: ReactNode }) {
+  const measured = useRef(new Map<number, number>())
+  const shownHeight = useRef<number | undefined>(undefined)
+  return (
+    <Handoff item={view} same={sameMcpAppView} placeholder={placeholder}>
+      {(shown, layer) => {
+        const reportHeight = () => {
+          const height = measured.current.get(layer.id)
+          if (height === undefined || height === shownHeight.current) return
+          shownHeight.current = height
+          shown.onHeightChange?.(height)
+        }
+        return <McpAppSandboxView
+          {...shown}
+          superseded={!layer.current}
+          initialHeight={shownHeight.current ?? shown.initialHeight}
+          openKey={shown.openKey === undefined ? undefined : JSON.stringify([shown.openKey, layer.attempt])}
+          unavailableNotice={layer.replacing ? REPLACEMENT_UNAVAILABLE_NOTICE : shown.unavailableNotice}
+          onRetry={shown.onRetry ?? layer.retry}
+          onSettled={() => {
+            layer.ready()
+            reportHeight()
+          }}
+          onError={() => {
+            layer.failed()
+            shown.onError?.()
+          }}
+          onHeightChange={(height) => {
+            measured.current.set(layer.id, height)
+            if (layer.visible && layer.current) reportHeight()
+          }}
+        />
+      }}
+    </Handoff>
+  )
+}
+
+function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInPlace = false, liveReady = false, renewsLease = true, toolName, inputArguments, result, connectionController, updateMode = "replace", onReady, unavailableNotice, onRequestTeardown, initialHeight, onHeightChange, presentation = "inline", onError, onRetry, onRetryLaunch, onAppToolResult, onFixChangedTool, onKeptRead, openKey, superseded, onSettled }: McpAppSandboxViewProps & { superseded: boolean; onRetry: () => void; onSettled: () => void }) {
   const policy = useContext(McpAppDeviceContext)
   const storageKey = app.access && app.provider && app.launchId && !origin.readOnly
     ? policy?.storageKey(app.provider.connectionId ?? app.provider.id, Boolean(app.provider.connectionId)) : undefined
@@ -425,7 +481,9 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
   const heightRef = useRef(height)
   const reportedHeightRef = useRef<number | null>(null)
   const [error, setError] = useState<McpAppDiagnostic | null>(null)
-  const [retryAttempt, setRetryAttempt] = useState(0)
+  const supersededRef = useRef(superseded)
+  supersededRef.current = superseded
+  const heldCalls = useRef<Array<() => void>>([])
   const teardownRef = useRef(onRequestTeardown)
   teardownRef.current = onRequestTeardown
   const onHeightChangeRef = useRef(onHeightChange)
@@ -434,6 +492,8 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
   onErrorRef.current = onError
   const onReadyRef = useRef(onReady)
   onReadyRef.current = onReady
+  const onSettledRef = useRef(onSettled)
+  onSettledRef.current = onSettled
   const signIn = useMcpAppSignIn(result)
   const reportToolResultRef = useRef(signIn.reportToolResult)
   reportToolResultRef.current = signIn.reportToolResult
@@ -458,11 +518,13 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
   }
 
   useLayoutEffect(() => {
+    if (superseded) return
+    for (const release of heldCalls.current.splice(0)) release()
     const next = { inputArguments, result }
     if (sameMcpAppValue(toolDeliveryRef.current, next)) return
     toolDeliveryRef.current = next
     void deliverToolDataRef.current?.()
-  }, [inputArguments, result])
+  }, [inputArguments, result, superseded])
 
   useLayoutEffect(() => {
     const iframe = iframeRef.current
@@ -471,7 +533,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
     if (!iframe || !iframe.contentWindow || !hostDocument || !hostWindow || !openworkServerClient || !workspaceId) return
     let disposed = false
     let actions = createMcpAppActions(origin, app)
-    const loads = createMcpAppOpenLoads(openKey === undefined ? undefined : JSON.stringify([openKey, retryAttempt]))
+    const loads = createMcpAppOpenLoads(openKey)
     let liveLaunchId: string | undefined
     const bindLiveActions = async (staleLaunchId?: string, need?: "lease") => {
       if (!resolveLiveActions) return
@@ -502,7 +564,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
       fallback: string,
       sandboxOrigin?: string,
     ) => {
-      if (disposed || failed) return
+      if (disposed || failed || supersededRef.current) return
       failed = true
       actions.dispose()
       stopSandbox?.()
@@ -597,12 +659,22 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
 
     let pendingHeight: number | null = null
     let sizeSettleTimer: number | undefined
+    let settleTimer: number | undefined
+    let ready = false
+    let settled = false
+    const settle = () => {
+      window.clearTimeout(settleTimer)
+      if (settled || disposed || failed) return
+      settled = true
+      onSettledRef.current()
+    }
     const applyHeight = (requestedHeight: number) => {
       if (sizeSettleTimer !== undefined) window.clearTimeout(sizeSettleTimer)
       sizeSettleTimer = undefined
       pendingHeight = null
       lastSizeEventAt = Date.now()
       setHeight(normalizeMcpAppHeight(requestedHeight, MIN_HEIGHT))
+      if (ready) settle()
     }
     bridge.onsizechange = ({ height: requestedHeight }) => {
       if (disposed || failed) return
@@ -620,12 +692,13 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
       }, SIZE_EVENT_INTERVAL_MS)
     }
     bridge.onrequestteardown = () => {
-      if (disposed || failed) return
+      if (disposed || failed || supersededRef.current) return
       disposed = true
       stopSandbox?.()
       teardownRef.current?.()
     }
     if (!readOnly || resolveLiveActions) bridge.oncalltool = async ({ name, arguments: args, _meta }) => {
+      await untilCurrent()
       const cacheRequest = _meta?.[MCP_APP_CACHE_REQUEST_META]
       const call = { serverName: app.serverName, resourceUri: app.resourceUri, name, args: args ?? {} }
       try {
@@ -691,6 +764,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
         }
         return toolResult
       } catch (cause) {
+        await untilCurrent()
         if (cacheRequest === "store") {
           void forgetMcpAppResult(origin, app, name, args ?? {})
           onKeptReadRef.current?.({ name, arguments: args ?? {} }, null)
@@ -702,9 +776,11 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
         throw cause
       }
     }
+    const untilCurrent = async () => {
+      if (supersededRef.current) await new Promise<void>(resolve => { heldCalls.current.push(resolve) })
+    }
     let delivering = false
     let delivered: typeof toolDeliveryRef.current | null = null
-    let ready = false
     const deliverToolData = async () => {
       if (!initialized || delivering || disposed || failed) return
       delivering = true
@@ -729,6 +805,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
             performance.measure("openwork.mcp-app.first-paint", { start: startedAt, duration: performance.now() - startedAt })
             ready = true
             onReadyRef.current?.()
+            settleTimer = window.setTimeout(settle, SETTLE_MS)
           }
           if (next === toolDeliveryRef.current) return
         }
@@ -909,6 +986,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
       if (resourceDeliveryTimer !== undefined) window.clearTimeout(resourceDeliveryTimer)
       if (initializeTimer !== undefined) window.clearTimeout(initializeTimer)
       if (sizeSettleTimer !== undefined) window.clearTimeout(sizeSettleTimer)
+      window.clearTimeout(settleTimer)
       if (connected) {
         let teardownTimer: number | undefined
         void Promise.race([
@@ -961,13 +1039,9 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
       stopHostContextSync?.()
       stopSandbox?.()
     }
-  }, [app, replacementInput, openworkServerClient, replacementResult, toolName, workspaceId, readOnly, origin, origin.sessionId, origin.engine, presentation, updateMode, connectionController, retryAttempt, resolveLiveActions, openKey, devices, storageKey, policy])
+  }, [app, replacementInput, openworkServerClient, replacementResult, toolName, workspaceId, readOnly, origin, origin.sessionId, origin.engine, presentation, updateMode, connectionController, resolveLiveActions, openKey, devices, storageKey, policy])
 
-  const reload = onRetry ?? (() => {
-    setError(null)
-    setRetryAttempt((attempt) => attempt + 1)
-  })
-  if (error) return <McpAppDiagnosticNotice error={error} notice={unavailableNotice} onRetry={error.stage === "resource-resolution" && onRetryLaunch ? onRetryLaunch : reload} engine={origin.engine} />
+  if (error) return <McpAppDiagnosticNotice error={error} notice={unavailableNotice} onRetry={error.stage === "resource-resolution" && onRetryLaunch ? onRetryLaunch : onRetry} engine={origin.engine} />
   return (
     <>
       {policy && storageKey && app.provider && devices?.length ? <policy.Controls name={app.provider.name} state={media} storageKey={storageKey} devices={devices} /> : null}
@@ -976,7 +1050,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
         className={presentation === "dashboard" ? undefined : "mt-3"}
         onSignedIn={(connectionId) => {
           signIn.signedIn(connectionId)
-          reload()
+          onRetry()
         }} />
       {changedTool && onFixChangedTool ? <McpAppChangedToolPrompt tool={changedTool} onFix={onFixChangedTool}
         className={presentation === "dashboard" ? "mb-3" : "mt-3"} /> : null}
@@ -1070,7 +1144,8 @@ function EmbeddedMcpAppFrame({ part, origin: surfaceOrigin, onReady }: { part: D
   const [appConnection, setAppConnection] = useState<{ toolName: string; output: unknown } | null>(null)
   const [resolveToken, setResolveToken] = useState(0)
   const consumedRetryToken = useRef(0)
-  const heightRef = useRef(DEFAULT_HEIGHT)
+  const subject = JSON.stringify([origin?.client.baseUrl, scope, origin?.workspaceId, origin?.sessionId,
+    launch ? mcpAppResourceIdentity(launch.resourceUri, launch.connectionId) : part.toolCallId])
   const nextInputArguments = launch?.arguments ?? (isRecord(part.input) ? part.input : {})
   const nextInputSignature = mcpAppDiscoverySignature(nextInputArguments)
   const inputCache = useRef({ signature: nextInputSignature, value: nextInputArguments })
@@ -1093,7 +1168,6 @@ function EmbeddedMcpAppFrame({ part, origin: surfaceOrigin, onReady }: { part: D
     }
     let stopCredentialRetry: (() => void) | undefined
     let previewed: OpenworkMcpAppResource | null = null
-    setApp(null)
     setPreviewActions(undefined)
     setLiveApp(null)
     setError(null)
@@ -1135,7 +1209,7 @@ function EmbeddedMcpAppFrame({ part, origin: surfaceOrigin, onReady }: { part: D
             }
             console.error(`[OpenWork MCP App] ${diagnostic.code}`, diagnostic)
             setError(diagnostic)
-          }
+          } else setApp(null)
           if (usesCloudCredentials && cause instanceof OpenworkServerError && cause.code === "mcp_auth_required") {
             stopCredentialRetry = onCloudCredentialRefreshed([credentialScope], credentialRevision,
               () => { if (!cancelled) setResolveToken(token => token + 1) },
@@ -1173,41 +1247,48 @@ function EmbeddedMcpAppFrame({ part, origin: surfaceOrigin, onReady }: { part: D
   if (!result) return null
   if (!origin) return <p role="status">This artifact is missing its conversation origin. Reopen the conversation to use it.</p>
   const retryLaunch = () => setResolveToken((token) => token + 1)
-  if (error) return <McpAppDiagnosticNotice error={error} notice={CHAT_MCP_APP_UNAVAILABLE_NOTICE} resolveView={retryLaunch} engine={origin.engine} />
-  if (!app || resolvedFor.current !== resolution) return launch && resolvedFor.current !== resolution
-    ? <McpAppLoading /> : null
-  if (!app.html.trim()) return null
+  const resolved = app && resolvedFor.current === resolution ? app : null
+  const unreachable = error?.causeCode === "server_unavailable" || error?.causeCode === "mcp_unreachable"
+  const notice = error ? <McpAppDiagnosticNotice error={error} notice={CHAT_MCP_APP_UNAVAILABLE_NOTICE} resolveView={retryLaunch} engine={origin.engine} /> : null
+  if (error && !unreachable) return notice
+  if (!error && !app && (!launch || resolvedFor.current === resolution)) return null
+  if (resolved && !resolved.html.trim()) return null
   if (appConnection) return <DashboardConnectionCard toolName={appConnection.toolName} toolCallId={`${part.toolCallId}:app`}
     output={appConnection.output} onConnected={() => { setAppConnection(null); setResolveToken((token) => token + 1) }} />
+  const view: McpAppSandboxViewProps | null = resolved && !error ? {
+    origin: previewActions && previewOrigin ? previewOrigin : origin,
+    resolveLiveActions: previewActions && !origin.readOnly ? previewActions : undefined,
+    goesLiveInPlace: Boolean(previewActions),
+    liveReady: liveApp !== null,
+    renewsLease: false,
+    onRetryLaunch: retryLaunch,
+    app: resolved,
+    toolName: part.toolName,
+    inputArguments,
+    result,
+    connectionController,
+    unavailableNotice: CHAT_MCP_APP_UNAVAILABLE_NOTICE,
+    onReady,
+    openKey: JSON.stringify([scope, part.toolCallId, resolveToken]),
+    onRequestTeardown: () => {
+      const launchId = (liveApp ?? resolved).launchId
+      if (launchId) void origin.client.releaseMcpApp(origin.workspaceId, launchId).catch(() => undefined)
+      setApp(null)
+    },
+    initialHeight: knownHeights.get(subject) ?? DEFAULT_HEIGHT,
+    onHeightChange: (next) => rememberMcpAppHeight(subject, next),
+    onAppToolResult: (appResult) => {
+      if (!isRecord(appResult) || appResult.isError !== true) return
+      const toolName = appToolResultConnectionToolName(resolved, part.toolName)
+      const match = connectionCardFromMcpToolResult(toolName, appResult)
+      if (match) setAppConnection({ toolName, output: match.output })
+    },
+  } : null
   return (
-    <McpAppSandboxView
-      origin={previewActions && previewOrigin ? previewOrigin : origin}
-      resolveLiveActions={previewActions && !origin.readOnly ? previewActions : undefined}
-      goesLiveInPlace={Boolean(previewActions)}
-      liveReady={liveApp !== null}
-      renewsLease={false}
-      onRetryLaunch={retryLaunch}
-      app={app}
-      toolName={part.toolName}
-      inputArguments={inputArguments}
-      result={result}
-      connectionController={connectionController}
-      unavailableNotice={CHAT_MCP_APP_UNAVAILABLE_NOTICE}
-      onReady={onReady}
-      openKey={JSON.stringify([scope, part.toolCallId, resolveToken])}
-      onRequestTeardown={() => {
-        const launchId = (liveApp ?? app).launchId
-        if (launchId) void origin.client.releaseMcpApp(origin.workspaceId, launchId).catch(() => undefined)
-        setApp(null)
-      }}
-      initialHeight={heightRef.current}
-      onHeightChange={(next) => { heightRef.current = next }}
-      onAppToolResult={(appResult) => {
-        if (!isRecord(appResult) || appResult.isError !== true) return
-        const toolName = appToolResultConnectionToolName(app, part.toolName)
-        const match = connectionCardFromMcpToolResult(toolName, appResult)
-        if (match) setAppConnection({ toolName, output: match.output })
-      }}
-    />
+    <>
+      <McpAppSurface key={subject} view={view}
+        placeholder={error ? undefined : <McpAppLoading height={knownHeights.get(subject) ?? DEFAULT_HEIGHT} />} />
+      {notice}
+    </>
   )
 }

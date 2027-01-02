@@ -13,7 +13,7 @@ import {
   type OpenworkMcpAppToolResult,
 } from "@/app/lib/openwork-server";
 import { keptMcpAppResultIdentity } from "@/app/lib/mcp-app-result-cache";
-import { McpAppSandboxView, sameMcpAppDocument, type PreservedMcpAppResult } from "@/components/chat/mcp-app-frame";
+import { McpAppSurface, sameMcpAppDocument, type McpAppSandboxViewProps, type PreservedMcpAppResult } from "@/components/chat/mcp-app-frame";
 import { snapshotMcpAppArguments, type McpAppOrigin } from "@/components/chat/mcp-app-origin";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -73,7 +73,7 @@ function liveTargetOf(state: ReadyTileState): LiveTarget | null {
 
 type TileState =
   | { phase: "idle"; revokeAutoLaunch?: boolean }
-  | { phase: "loading" }
+  | { phase: "loading"; replacing?: string }
   | ReadyTileState
   | { phase: "connection"; connection: ConnectionActionPayload; output: unknown; toolName: string }
   | { phase: "closed" }
@@ -248,7 +248,7 @@ function McpAppTileContent({
     : null;
   const [started, setStarted] = useState(!manualLaunch);
   const documentSequence = useRef(0);
-  const [readyDocument, setReadyDocument] = useState<TileDocument | null>(null);
+  const [shownSurface, setShownSurface] = useState<string | null>(null);
   const lastHeight = useRef<number | undefined>(undefined);
   const [state, setState] = useState<TileState>(() => cached && cachedEndpoint
     ? {
@@ -263,7 +263,8 @@ function McpAppTileContent({
   const stateRef = useRef(state);
   stateRef.current = state;
   const initialWorkspaceId = useRef(cachedEndpoint?.workspaceId ?? launchEndpoints[0]?.workspaceId ?? workspaceId ?? "");
-  const geometryWorkspaceId = state.phase === "ready" ? state.endpoint.workspaceId : initialWorkspaceId.current || launchEndpoints[0]?.workspaceId || workspaceId || "";
+  const replacedWorkspaceId = state.phase === "loading" ? state.replacing : undefined;
+  const geometryWorkspaceId = state.phase === "ready" ? state.endpoint.workspaceId : replacedWorkspaceId || initialWorkspaceId.current || launchEndpoints[0]?.workspaceId || workspaceId || "";
   const geometryEntryId = dashboardEntryIdentity(entry, argumentsSignature);
   const geometry = useDashboardTileGeometry(cacheScopeKey, geometryEntryId, geometryWorkspaceId);
   const geometryIdentity = JSON.stringify([cacheScopeKey, geometryEntryId, geometryWorkspaceId]);
@@ -303,6 +304,7 @@ function McpAppTileContent({
       current.lifetime.active = false;
       releaseLaunch(liveTargetOf(current)?.app.launchId);
     }
+    if (next.phase !== "loading" || next.replacing === undefined) setShownSurface(null);
     removeDashboardTileCache(cacheScopeKey, entry.id);
     updateState(next);
     wakeLaunchWaiters();
@@ -417,9 +419,11 @@ function McpAppTileContent({
       && endpointsRef.current.some(current => sameLaunchEndpoint(current, endpoint));
     const discardInvalidDocument = () => {
       const current = stateRef.current;
-      if (current.phase === "ready" && (!current.lifetime.active || current.lifetime.failed || current.argumentsSignature !== argumentsSignature || !appMatchesEntry(current.app, entry)
-        || (current.app.refresh && (!Number.isFinite(current.app.refresh.expiresAt) || current.app.refresh.expiresAt <= Date.now())))) {
+      if (current.phase !== "ready") return;
+      if (!current.lifetime.active || current.lifetime.failed || current.argumentsSignature !== argumentsSignature || !appMatchesEntry(current.app, entry)) {
         clearDocument({ phase: "loading" });
+      } else if (current.app.refresh && (!Number.isFinite(current.app.refresh.expiresAt) || current.app.refresh.expiresAt <= Date.now())) {
+        clearDocument({ phase: "loading", replacing: current.endpoint.workspaceId });
       }
     };
     discardInvalidDocument();
@@ -470,7 +474,7 @@ function McpAppTileContent({
             if (!(cause instanceof OpenworkServerError) || cause.status !== 422) throw cause;
             if (["mcp_app_resource_changed", "mcp_app_refresh_denied"].includes(cause.code)) {
               fallbackEndpoint = current.endpoint;
-              clearDocument({ phase: "loading" });
+              clearDocument({ phase: "loading", replacing: cause.code === "mcp_app_resource_changed" ? current.endpoint.workspaceId : undefined });
               attempt.document = undefined;
             } else if (!["stale_launch_context", "missing_launch_context"].includes(cause.code)) throw cause;
           }
@@ -666,8 +670,10 @@ function McpAppTileContent({
     ? state.endpoint
     : null;
   const origin = state.phase === "ready" && interactiveEndpoint ? state.origin : null;
-  const awaitingReady = state.phase === "ready" && !state.lifetime.failed && readyDocument !== state.lifetime;
-  const loadingDocument = state.phase === "loading" || awaitingReady || (state.phase === "ready" && state.argumentsSignature !== argumentsSignature);
+  const showsDocument = shownSurface === geometryIdentity;
+  const replacing = showsDocument && replacedWorkspaceId !== undefined;
+  const awaitingReady = !showsDocument && state.phase === "ready" && !state.lifetime.failed;
+  const loadingDocument = (state.phase === "loading" && !replacing) || awaitingReady || (state.phase === "ready" && state.argumentsSignature !== argumentsSignature);
   const startingSavedView = state.phase === "ready" && awaitingReady && state.origin.readOnly ? state.lifetime : null;
   const [slowSavedView, setSlowSavedView] = useState<TileDocument | null>(null);
   useEffect(() => {
@@ -676,6 +682,7 @@ function McpAppTileContent({
     return () => window.clearTimeout(timer);
   }, [startingSavedView]);
   const holdsPlaceholder = startingSavedView !== null && slowSavedView !== startingSavedView;
+  const updating = refreshState !== "idle" && !loadingDocument && (replacing || (state.phase === "ready" && !state.lifetime.failed));
   const reservedHeight = geometry.reservedHeight ?? lastHeight.current ?? geometry.initialHeight ?? 320;
   const currentDocument = (document: TileDocument) => lifetime.current.active && document.active
     && stateRef.current.phase === "ready" && stateRef.current.lifetime === document
@@ -697,6 +704,65 @@ function McpAppTileContent({
     if (manualLaunch) return "Run once to enable";
     return null;
   })();
+
+  const view: McpAppSandboxViewProps | null = state.phase === "ready" && origin ? {
+    origin,
+    resolveLiveActions: origin.readOnly ? resolveLiveActions : undefined,
+    goesLiveInPlace: origin.readOnly,
+    liveReady: Boolean(state.live),
+    app: state.app,
+    toolName: entry.projectedToolName,
+    inputArguments: launchArguments,
+    result: state.result,
+    updateMode: "notify",
+    unavailableNotice: "This artifact view is unavailable.",
+    presentation: "dashboard",
+    onRetry: run,
+    onFixChangedTool,
+    onAppToolResult: (result) => {
+      if (!currentDocument(state.lifetime) || !isRecord(result) || result.isError !== true) return;
+      const connection = tileConnectionState(entry, result, launchArguments,
+        appToolResultConnectionToolName(state.app, entry.projectedToolName));
+      if (!connection) return;
+      clearDocument(connection);
+      releaseLaunches();
+      updateRefresh("idle");
+    },
+    onKeptRead: (read, result) => {
+      if (!currentDocument(state.lifetime)) return;
+      const providerIdentity = result ? keptMcpAppResultIdentity(result) : null;
+      rememberDashboardTileRead(cacheScopeKey, entry.id, read, result && providerIdentity
+        ? { providerIdentity, result: { ...result, content: result.content.map(item => ({ ...item })) } } : null);
+    },
+    initialHeight: geometry.initialHeight ?? lastHeight.current,
+    onReady: () => {
+      if (currentDocument(state.lifetime) && !state.lifetime.failed) setShownSurface(geometryIdentity);
+    },
+    onHeightChange: (height) => {
+      if (!currentDocument(state.lifetime) || state.lifetime.failed) return;
+      lastHeight.current = height;
+      geometry.recordHeight(height);
+    },
+    onError: () => {
+      if (!currentDocument(state.lifetime)) return;
+      state.lifetime.failed = true;
+      state.lifetime.active = false;
+      releaseLaunch(liveTargetOf(state)?.app.launchId);
+      removeDashboardTileCache(cacheScopeKey, entry.id);
+      if (launchRef.current?.document === state.lifetime) launchRef.current.controller.abort();
+      if (!launchRef.current?.promise || launchRef.current.controller.signal.aborted) updateRefresh("failed");
+      updateState({ ...stateRef.current });
+    },
+    onRequestTeardown: () => {
+      if (!currentDocument(state.lifetime)) return;
+      retiredNonceRef.current = nonceRef.current;
+      launchRef.current?.controller.abort();
+      clearDocument({ phase: "closed" });
+      releaseLaunches();
+      setStarted(false);
+      updateRefresh("idle");
+    },
+  } : null;
 
   return (
     <div ref={geometry.ref} className="relative min-w-0" data-dashboard-tile={entry.id}
@@ -725,7 +791,7 @@ function McpAppTileContent({
         ) : undefined}
         onRefresh={run}
         refreshing={refreshState === "refreshing" || loadingDocument}
-        compact={state.phase === "ready" && Boolean(interactiveEndpoint) && !state.lifetime.failed}
+        compact={replacing || (state.phase === "ready" && Boolean(interactiveEndpoint) && !state.lifetime.failed)}
       >
         {state.phase === "idle" ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 py-6 text-center">
@@ -755,66 +821,10 @@ function McpAppTileContent({
             {({ label }) => <p className="pt-3 text-xs text-muted-foreground" role="status">{label}</p>}
           </PublicPart>
         ) : null}
-        {state.phase === "ready" && measuredGeometryIdentity === geometryIdentity ? (
-          origin ?
+        {(state.phase === "ready" || replacing) && measuredGeometryIdentity === geometryIdentity ? (
+          view || replacing ?
             <div inert={awaitingReady || undefined} aria-hidden={awaitingReady || undefined}>
-              <McpAppSandboxView
-                origin={origin}
-                resolveLiveActions={origin.readOnly ? resolveLiveActions : undefined}
-                goesLiveInPlace={origin.readOnly}
-                liveReady={Boolean(state.live)}
-                key={state.lifetime.id}
-                app={state.app}
-                toolName={entry.projectedToolName}
-                inputArguments={launchArguments}
-                result={state.result}
-                updateMode="notify"
-                unavailableNotice="This artifact view is unavailable."
-                presentation="dashboard"
-                onRetry={run}
-                onFixChangedTool={onFixChangedTool}
-                onAppToolResult={(result) => {
-                  if (!currentDocument(state.lifetime) || !isRecord(result) || result.isError !== true) return;
-                  const connection = tileConnectionState(entry, result, launchArguments,
-                    appToolResultConnectionToolName(state.app, entry.projectedToolName));
-                  if (!connection) return;
-                  clearDocument(connection);
-                  releaseLaunches();
-                  updateRefresh("idle");
-                }}
-                onKeptRead={(read, result) => {
-                  if (!currentDocument(state.lifetime)) return;
-                  const providerIdentity = result ? keptMcpAppResultIdentity(result) : null;
-                  rememberDashboardTileRead(cacheScopeKey, entry.id, read, result && providerIdentity
-                    ? { providerIdentity, result: result as PreservedMcpAppResult } : null);
-                }}
-                initialHeight={geometry.initialHeight ?? lastHeight.current}
-                onReady={() => { if (currentDocument(state.lifetime) && !state.lifetime.failed) setReadyDocument(state.lifetime); }}
-                onHeightChange={(height) => {
-                  if (!currentDocument(state.lifetime) || state.lifetime.failed) return;
-                  lastHeight.current = height;
-                  geometry.recordHeight(height);
-                }}
-                onError={() => {
-                  if (!currentDocument(state.lifetime)) return;
-                  state.lifetime.failed = true;
-                  state.lifetime.active = false;
-                  releaseLaunch(liveTargetOf(state)?.app.launchId);
-                  removeDashboardTileCache(cacheScopeKey, entry.id);
-                  if (launchRef.current?.document === state.lifetime) launchRef.current.controller.abort();
-                  if (!launchRef.current?.promise || launchRef.current.controller.signal.aborted) updateRefresh("failed");
-                  updateState({ ...stateRef.current });
-                }}
-                onRequestTeardown={() => {
-                  if (!currentDocument(state.lifetime)) return;
-                  retiredNonceRef.current = nonceRef.current;
-                  launchRef.current?.controller.abort();
-                  clearDocument({ phase: "closed" });
-                  releaseLaunches();
-                  setStarted(false);
-                  updateRefresh("idle");
-                }}
-              />
+              <McpAppSurface view={view} />
             </div>
           : (
             <PublicPart path="catalog.tile.disconnected" active={surfaceActive} value={{ label: "This saved artifact view is unavailable until its workspace reconnects." }}>
@@ -833,7 +843,7 @@ function McpAppTileContent({
           </div>
         </PublicPart>
       ) : null}
-      {chromeTarget === undefined && state.phase === "ready" && !loadingDocument && !state.lifetime.failed && refreshState !== "idle" ? (
+      {chromeTarget === undefined && updating ? (
         <PublicPart path="catalog.tile.refreshStatus" active={surfaceActive} value={{ failed: refreshState === "failed", inToolbar: false }}>
           <div className="pointer-events-none absolute right-10 top-1 z-10 rounded bg-background/90 px-2 py-1 text-[11px] text-muted-foreground"
             role="status" aria-live="polite" data-dashboard-cache-state={refreshState}>
@@ -842,7 +852,7 @@ function McpAppTileContent({
         </PublicPart>
       ) : null}
       {chromeTarget ? createPortal(<>
-        {state.phase === "ready" && !loadingDocument && !state.lifetime.failed && refreshState !== "idle" ? (
+        {updating ? (
           <PublicPart path="catalog.tile.refreshStatus" active={surfaceActive} value={{ failed: refreshState === "failed", inToolbar: true }}>
             <span className="whitespace-nowrap px-1 text-xs text-muted-foreground" role="status" aria-live="polite" data-dashboard-cache-state={refreshState}>
               {refreshState === "refreshing" ? "Updating…" : "Refresh failed · showing last good data"}

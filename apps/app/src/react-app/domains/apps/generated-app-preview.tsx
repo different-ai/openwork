@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useState } from "react";
 import type { GeneratedArtifactViewRevision, WorkflowArtifactPayload } from "@openwork/types/workflows";
-import { McpAppSandboxView, type McpAppSandboxViewProps } from "@/components/chat/mcp-app-frame";
+import { McpAppSurface, type McpAppSandboxViewProps } from "@/components/chat/mcp-app-frame";
+import { McpAppLoading } from "@/components/chat/mcp-app-loading";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { useWorkspace } from "@/react-app/shell/workspace-provider";
@@ -9,6 +10,7 @@ import { useCloudArtifactHost } from "@/react-app/kernel/cloud-artifact-host";
 import { useAppsIdentity } from "./use-apps";
 
 const PREVIEW_ARGUMENTS = {};
+const PREVIEW_HEIGHT = 360;
 
 export type GeneratedAppPreviewGeometry = { scopeKey: string; entryId: string };
 
@@ -52,10 +54,11 @@ export function GeneratedAppPreview({ html, payload, title, revision, presentati
     presentation,
   };
   if (presentation === "dashboard" && geometry) {
-    return <DashboardGeneratedAppPreview key={JSON.stringify([geometry.scopeKey, geometry.entryId, workspaceId, revision.resourceUri])}
+    return <DashboardGeneratedAppPreview key={JSON.stringify([geometry.scopeKey, geometry.entryId, workspaceId, revision.artifactViewId])}
       frameProps={frameProps} geometry={geometry} workspaceId={workspaceId} generatedAt={payload.artifact.generatedAt} artifactViewId={revision.artifactViewId} />;
   }
-  return <McpAppSandboxView {...frameProps} initialHeight={360} />;
+  return <McpAppSurface key={revision.artifactViewId} view={{ ...frameProps, initialHeight: PREVIEW_HEIGHT }}
+    placeholder={<McpAppLoading height={PREVIEW_HEIGHT} />} />;
 }
 
 function DashboardGeneratedAppPreview({ frameProps, geometry, workspaceId, generatedAt, artifactViewId }: {
@@ -71,9 +74,9 @@ function DashboardGeneratedAppPreview({ frameProps, geometry, workspaceId, gener
   const [hasHeight, setHasHeight] = useState(false);
   useLayoutEffect(() => { setLayoutReady(true); }, []);
   return <div ref={ref} className="relative min-w-0" style={{ minHeight: !ready && !hasHeight ? reservedHeight : undefined }} aria-busy={!ready}>
-    {layoutReady ? <McpAppSandboxView {...frameProps} initialHeight={initialHeight ?? 360}
-      onHeightChange={(height) => { setHasHeight(true); recordHeight(height); }}
-      onReady={() => setReady(true)} onError={() => setReady(true)} /> : null}
+    {layoutReady ? <McpAppSurface view={{ ...frameProps, initialHeight: initialHeight ?? PREVIEW_HEIGHT,
+      onHeightChange: (height) => { setHasHeight(true); recordHeight(height); },
+      onReady: () => setReady(true), onError: () => setReady(true) }} /> : null}
     <PublicPart path="catalog.preview.updated" value={{ label: "Updated" }}>
       {({ label }) => <p className="mt-3 text-xs text-muted-foreground" data-testid={`dashboard-artifact-status-${artifactViewId}`}>{label} {new Date(generatedAt).toLocaleString()}</p>}
     </PublicPart>
