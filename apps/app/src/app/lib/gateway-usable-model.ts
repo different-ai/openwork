@@ -22,6 +22,8 @@ export function parseGatewayUsableModel(value: unknown, credentialSetId?: unknow
     || value.id.split("_")[1] !== value.modelGroupId.slice(4)
     || !("credentialSetName" in value) || typeof value.credentialSetName !== "string") return null;
   return {
+    ...("problem" in value && (value.problem === "key_rejected" || value.problem === "out_of_credit" || value.problem === "sign_in_required")
+      ? { problem: value.problem, credentialOwner: "credentialOwner" in value && value.credentialOwner === "member" ? "member" : "org" } : {}),
     id: value.id, name: value.name, config: { ...value.config, id: value.id },
     upstreamModelId: value.upstreamModelId, modelGroupId: value.modelGroupId, modelGroupName: value.modelGroupName,
     credentialSetId: value.credentialSetId, credentialSetName: value.credentialSetName,

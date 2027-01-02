@@ -107,9 +107,12 @@ export function ProviderRow({ provider, orgSlug, orgContext }: {
     : litellm ? litellm.hasSyncKey && (litellm.mode === "member" || provider.credentialStatus === "ready")
       : truefoundry ? truefoundry.hasAdminKey
         : provider.credentialStatus === "ready" || memberSignInConfigured || sets.some((set) => set.credentialMode === "org" && set.credentialStatus === "ready");
-  const ready = provider.status === "active" && keyReady && !syncError && !nobody;
+  const problem = sets.find(set => set.credentialMode === "org" && set.status === "active" && set.problem)?.problem;
+  const ready = provider.status === "active" && keyReady && !syncError && !nobody && !problem;
   const status: RowStatus = provider.status === "disabled"
     ? { label: "Off", tone: "neutral" }
+    : problem
+      ? { label: problem === "key_rejected" ? "Key rejected" : problem === "out_of_credit" ? "Out of credit" : "Sign in again", tone: "warning" }
     : syncError
       ? { label: "Sync failed", tone: "warning" }
       : !keyReady

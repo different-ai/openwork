@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Client, ModelOption } from "@/app/types";
+import type { DenOrgUsableGatewayProvider } from "@/app/lib/den";
 import type { CloudImportedProvider } from "@/app/cloud/import-state";
 import { pendingGatewayModelOptions, type GatewayConnectProvider } from "@/react-app/domains/connections/provider-auth/cloud-provider-config";
 import { useModelCatalog } from "@/react-app/domains/models/use-model-catalog";
@@ -10,6 +11,8 @@ export type UseModelPickerInput = {
   client: Client | null;
   baseUrl: string;
   workspaceRoot: string;
+  loadForSettings?: boolean;
+  keepFreeChoice?: boolean;
   onOpen?: () => void;
   onLoadError?: (error: unknown) => void;
   fallbackOptions?: readonly ModelOption[];
@@ -18,6 +21,7 @@ export type UseModelPickerInput = {
   pendingProviders?: readonly GatewayConnectProvider[];
   disabledProviders?: readonly string[];
   gatewayProviderIds?: ReadonlySet<string>;
+  gatewayInventory?: readonly DenOrgUsableGatewayProvider[] | null;
   liveGatewayProviders?: readonly GatewayMediaProvider[] | null;
   mediaUnderstandingEnabled?: boolean;
 };
@@ -58,9 +62,10 @@ export function useModelPicker(input: UseModelPickerInput) {
   }, [recentProviderIds]);
   const pendingOptions = useMemo(() => pendingGatewayModelOptions(input.pendingProviders ?? []), [input.pendingProviders]);
   const catalog = useModelCatalog({
-    client: input.client, baseUrl: input.baseUrl, directory: input.workspaceRoot, enabled: open,
+    client: input.client, baseUrl: input.baseUrl, directory: input.workspaceRoot, enabled: open || Boolean(input.loadForSettings),
+    keepFreeChoice: input.keepFreeChoice,
     fallbackOptions: input.fallbackOptions, cloudProvidersEnabled: input.cloudProvidersEnabled, importedProviders: input.importedProviders, pendingOptions,
-    disabledProviders: input.disabledProviders, gatewayProviderIds: input.gatewayProviderIds, isNewProvider,
+    disabledProviders: input.disabledProviders, gatewayProviderIds: input.gatewayProviderIds, gatewayInventory: input.gatewayInventory, isNewProvider,
   });
   const mediaCapabilities = useMemo(
     () => resolvePickerMediaCapabilities(input.mediaUnderstandingEnabled, input.liveGatewayProviders),

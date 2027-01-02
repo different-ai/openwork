@@ -4,6 +4,7 @@ import { and, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
 import { ExternalMcpConnectionTable, MemberTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { isAutomationCloudDefaultModel, type AutomationUsage } from "@openwork/types/automations"
+import { GATEWAY_MODEL_ERRORS, gatewayModelError } from "@openwork/types/den/gateway"
 import { db } from "../db.js"
 import {
   ACTIVE_TURN_STATUSES,
@@ -207,6 +208,9 @@ function failure(input: {
 function turnFailure(turn: RunnerTurn, transcript: CloudAgentEvent[], usage: AutomationUsage): CloudAgentExecution {
   const events = [...transcript, { type: "terminal" as const, payload: { status: "failed", code: turn.error } }]
   const code = turn.error ?? "headless_run_failed"
+  if (gatewayModelError(code)) {
+    return failure({ code: "provider_unavailable", message: GATEWAY_MODEL_ERRORS[code], needsAttention: true, events, usage })
+  }
   if (code === "turn_timeout") {
     return failure({ code: "execution_timed_out", message: "The Automation run exceeded its maximum runtime.", events, usage })
   }

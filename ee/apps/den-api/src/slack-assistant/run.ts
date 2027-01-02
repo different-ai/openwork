@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { GATEWAY_MODEL_ERRORS, gatewayModelError } from "@openwork/types/den/gateway"
 import { composeSlackMessages, markdownToSlackParts, postSlackMessage, type SlackComposeOptions, type SlackOutgoingMessage } from "./rich-message.js"
 import { excerpt, markdownToPlainText, slackSafeText, splitSlackText, withoutSlackBroadcasts } from "./slack-text.js"
 import type { RunnerFailure, SlackRunner, SlackRunSnapshot, SlackRunStep, SlackSessionSettings } from "./headless.js"
@@ -78,6 +79,7 @@ export function formatElapsed(ms: number) {
 }
 
 function failureText(terminalError: { code: string }) {
+  if (gatewayModelError(terminalError.code)) return GATEWAY_MODEL_ERRORS[terminalError.code]
   return terminalError.code === "stuck_repeating"
     ? "I got stuck repeating the same step, so I stopped. Try again, or ask in a different way."
     : "This task couldn't finish. Try again, or ask in a different way."

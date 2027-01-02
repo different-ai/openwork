@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { t } from "@/i18n";
 import { GatewayConnectRow } from "./ai-view";
+import { credentialIssues } from "./gateway-credential-issues";
+import { providerProblemLabel } from "@/react-app/kernel/model-display";
 import { ProviderIcon } from "../../../design-system/provider-icon";
 import { cleanProviderSlug, formatGatewayModelPreview, ProviderHeading, ProviderSection } from "./provider-rows";
 import { useCloudSession } from "@/react-app/domains/settings/cloud/cloud-session-provider";
@@ -93,6 +95,7 @@ export type CloudProvidersViewProps = {
   renderProviderQuota?: (connectionId: string) => React.ReactNode;
   liveGatewaySyncedAt?: number | null;
   gatewayConnectProviders?: GatewayConnectProvider[];
+  credentialHealthEnabled?: boolean;
   connectingGatewayProviderId?: string | null;
   onConnectGatewayProvider?: (provider: GatewayConnectProvider) => void | Promise<void>;
   onCancelGatewayConnect?: () => void;
@@ -123,6 +126,7 @@ export function CloudProvidersView({
   renderProviderQuota,
   liveGatewaySyncedAt,
   gatewayConnectProviders = [],
+  credentialHealthEnabled = false,
   connectingGatewayProviderId,
   onConnectGatewayProvider,
   onCancelGatewayConnect,
@@ -203,7 +207,8 @@ export function CloudProvidersView({
         const health = providerHealth(provider.providerId);
         const status = resolveCloudProviderRowStatus({
           imported: true,
-          credentialHealth: isGateway && health !== "rejected" && provider.modelIds.length > 0 ? "verified" : health,
+          credentialHealth: isGateway && provider.modelIds.length > 0 && (health !== "rejected"
+            || (live && (credentialHealthEnabled || live.models.some(model => model.problem)))) ? "verified" : health,
           outOfSync: false,
           allowed: isProviderAllowedByDesktopPolicy({ providerId: provider.providerId, restrictToCloud, checkRestriction: checkDesktopAppRestriction }),
           importsUnavailable: !deliveredLive && importsUnavailable,
@@ -226,6 +231,10 @@ export function CloudProvidersView({
           sourceProviderId,
           name: provider.name,
           status,
+          issues: live && status === "connected" ? credentialIssues(live.models.map(model => ({
+            modelID: model.id, title: model.name, credentialSetName: model.credentialSetName,
+            problem: providerProblemLabel(model.problem), credentialOwner: model.credentialOwner,
+          }))) : undefined,
           detail: status === "blocked" ? t("den.cloud_provider_blocked") : isGateway
             ? `AI Gateway · ${formatGatewayModelPreview(modelNames) ?? "Organization credential"}`
             : "Managed in Den",
@@ -273,6 +282,7 @@ export function CloudProvidersView({
   }, [
     runtimeWorkspaceId,
     healthEntries,
+    credentialHealthEnabled,
     checkDesktopAppRestriction,
     cloudOrgProviders,
     gatewayConnectProviders,
@@ -362,6 +372,7 @@ export function CloudProvidersView({
       actionId={actionId}
       busy={busy}
       rows={rows}
+      repairs={{ connectingGatewayProviderId, onConnectGatewayProvider, onCancelGatewayConnect }}
       waitingRows={waitingRows}
       onRefresh={syncNow}
       onRetry={retryProvider}

@@ -142,6 +142,31 @@ const failedTurn = (error) => ({
   "$/session/ses_schedule/message": () => json([{ info: { id: "msg_failed", sessionID: "ses_schedule", role: "assistant", error }, parts: [] }]),
 })
 
+for (const engine of ["v1", "v2"]) test(`${engine} scheduled turns report a rejected Gateway key without the provider body`, async t => {
+  const completions = []
+  const responseBody = JSON.stringify({ error: { source: "openwork_gateway", code: "openwork_gateway_member_key_rejected", message: "private detail" } })
+  const failure = { statusCode: 401, message: "private provider text", responseBody }
+  const finished = await finishSchedule(t, {
+    replies: engine === "v1" ? failedTurn({ name: "APIError", data: failure }) : {
+      "/experimental/engine-v2-preview/status": () => json({ enabled: true, chatRouting: true }),
+      "$2/api/model": () => json({ data: [{ providerID: scheduleModel.providerId, id: scheduleModel.modelId }] }),
+      "$2/api/session": () => json({ data: { id: "ses_schedule" } }),
+      "$2/api/session/ses_schedule/model": () => json({}),
+      "$2/api/session/ses_schedule/prompt": () => json({}),
+      "$2/api/session/ses_schedule": () => json({ data: { id: "ses_schedule" } }),
+      "$2/api/session/ses_schedule/message": () => json({ data: [{ id: "msg_failed", type: "assistant", error: { type: "api", ...failure } }] }),
+      "$2/api/session/active": () => json({ data: {} }),
+    },
+    complete: body => { completions.push(body); return json({}) },
+  })
+  assert.equal(finished.failureCategory, "auth")
+  assert.equal(finished.failureDetail, "provider_credentials")
+  assert.deepEqual(completions.map(result => result.error), [{
+    code: "model_access_lost", message: "Key rejected. Replace your key in AI Providers, or change model.", retryable: false,
+  }])
+  assert.doesNotMatch(JSON.stringify(completions), /private/)
+})
+
 for (const [status, failureCategory, failureDetail] of [
   [400, "engine_model", "provider_request_rejected"],
   [401, "auth", "provider_credentials"],

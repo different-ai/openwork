@@ -4,19 +4,22 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
 
+// The composer's import graph reaches Lexical through a cycle; load it first.
+const lexical = await import("lexical");
+await import("@lexical/react/LexicalComposer.js");
+const modelSelect = { ...await import("../src/components/model-select") };
+const connections = { ...await import("../src/react-app/domains/connections/use-org-mcp-connections") };
 type ModelControls = Parameters<typeof import("../src/components/model-select")["ModelSelect"]>[0];
 let capturedModelControls: ModelControls | null = null;
-mock.module("../src/components/model-select", () => ({ ModelSelect: (props: ModelControls) => {
+mock.module("../src/components/model-select", () => ({ ...modelSelect, ModelSelect: (props: ModelControls) => {
   capturedModelControls = props;
   return null;
 } }));
 mock.module("../src/react-app/domains/connections/use-org-mcp-connections", () => ({
+  ...connections,
   useOrgMcpConnections: () => ({ connections: [], loading: false, refresh: () => {} }),
 }));
 
-// The composer's import graph reaches Lexical through a cycle; load it first.
-const lexical = await import("lexical");
-await import("@lexical/react/LexicalComposer.js");
 const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
@@ -29,8 +32,14 @@ type EngineCatalog = import("../src/react-app/kernel/cloud-catalog-state").Cloud
 type Inventory = import("../src/components/chat/session-reference").SessionReferenceInventory;
 type ComposerProps = Parameters<typeof ReactSessionComposer>[0];
 type SessionExtensions = Parameters<typeof SessionExtensionsProvider>[0]["value"];
+const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
-afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
+afterAll(async () => {
+  mock.module("../src/components/model-select", () => modelSelect);
+  mock.module("../src/react-app/domains/connections/use-org-mcp-connections", () => connections);
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previousAct);
+  if (ownsDom) await GlobalRegistrator.unregister();
+});
 
 const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
 const settle = async () => { await act(async () => { await frame(); await frame(); await frame(); }); };
@@ -460,6 +469,26 @@ test.each([false, true])("passes the Cloud engine's model failure to the picker 
     expect(capturedModelControls).toMatchObject({ cloudCatalog: existing, ...catalog });
     expect(view.host.querySelector("[data-fixture-computer]")).not.toBeNull();
     expect(view.editor.textContent).toContain("Retained draft");
+  } finally {
+    await act(async () => { view.root.unmount(); });
+    view.host.remove();
+  }
+});
+
+test.each([
+  { sessionId: "ses_current", cloudCatalogOutage: true, allowed: true },
+  { sessionId: undefined, cloudCatalogOutage: true, allowed: false },
+  { sessionId: "ses_current", cloudCatalogOutage: false, allowed: false },
+])("a catalog failure permits only an existing chat during a temporary outage: %j", async ({ sessionId, cloudCatalogOutage, allowed }) => {
+  const catalog = { cloudCatalogState: "error", cloudCatalogOutage, onRetryCloudCatalog: noop } satisfies EngineCatalog;
+  const view = await mountComposer("", {
+    sessionId, selectedModel: { providerID: "openwork", modelID: "gwm_current" },
+  }, undefined, catalog);
+  try {
+    await view.typeText(view.editor, "Keep going");
+    await press(view.editor, "Enter");
+    expect(view.sent).toEqual(allowed ? ["Keep going"] : []);
+    expect(capturedModelControls).toMatchObject({ cloudCatalogState: "error", onRetryCloudCatalog: noop });
   } finally {
     await act(async () => { view.root.unmount(); });
     view.host.remove();

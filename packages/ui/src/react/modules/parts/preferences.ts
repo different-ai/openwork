@@ -6,6 +6,12 @@ type Theme = "system" | "light" | "dark"
 type UpdateState = "idle" | "checking" | "available" | "blocked" | "unsupported" | "downloading" | "ready" | "error"
 
 export type Parts = {
+  /** @preserve */
+  "onboarding.resources.continue": { label: string; disabled: boolean }
+  /** @preserve */
+  "onboarding.resources.model.choose": { label: string; selected: boolean }
+  /** @preserve */
+  "onboarding.resources.model.status": { locked: boolean }
   "settings.general": { slots: { workspace: ReactNode; global: ReactNode; help: ReactNode } }
   "settings.general.workspace": { label: string }
   "settings.general.global": { label: string }
@@ -17,6 +23,8 @@ export type Parts = {
   "settings.general.help.reportIssue": { label: string }
 
   "settings.general.preferences.model.heading": { label: string }
+  /** @preserve */
+  "settings.general.preferences.model.default": { label: string; disabled: boolean; locked: boolean }
   /** @preserve */
   "settings.general.preferences.model.reasoning": { label: string; disabled: boolean }
   /** @preserve */

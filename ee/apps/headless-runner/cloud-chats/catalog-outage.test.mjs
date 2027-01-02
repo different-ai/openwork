@@ -177,6 +177,25 @@ test("cold catalog 409 keeps reads available and reports no models on creation",
   await assertDegraded(t, [409, { error: "no_models_available" }], 409, "no_models_available")
 })
 
+test("revoked access blocks the stored model even if the next catalog read times out", options, async t => {
+  let reply = [200, { modelId: model.id, start: { source: "personal" }, models: [model] }]
+  const { boot } = await fixture(t, () => reply)
+  const request = await boot()
+  assert.equal(ok(await request("/api/session", session)).data.model.id, model.id)
+  const path = `/api/session/${session.id}`
+  reply = [403, { error: "web_access_required" }]
+  assert.equal((await request("/api/model")).status, 409)
+  const refused = await request(`${path}/prompt`, { id: "msg_denied", text: "Keep working" })
+  assert.equal(refused.body.error, "no_models_available")
+  assert.equal(refused.body.retryable, false)
+  reply = [503, { error: "cloud_catalog_unavailable", retryable: true }]
+  const restarted = await boot()
+  assert.equal(ok(await restarted(path)).data.id, session.id)
+  const unavailable = await restarted(`${path}/prompt`, { id: "msg_offline", text: "Keep working" })
+  assert.equal(unavailable.body.error, "cloud_catalog_unavailable")
+  assert.equal(unavailable.status, 503)
+})
+
 test("the member picker can retry a cold catalog outage immediately without starting a chat", options, async t => {
   let reply = [503, { error: "fixture_unavailable" }]
   const { boot, requests } = await fixture(t, () => reply)
@@ -199,10 +218,20 @@ test("a member with no models can recheck after access is granted", options, asy
   let reply = [409, { error: "no_models_available" }]
   const { boot } = await fixture(t, () => reply)
   const request = await boot()
-  const list = async () => ok(await request("/api/model", undefined, true)).data.map(row => row.id)
-  assert.deepEqual(await list(), [])
+  const list = async () => ok(await request("/api/model", undefined, true))
+  const empty = await list()
+  assert.deepEqual(empty.data, [])
+  const missing = await request("/api/model/default", undefined, true)
+  assert.equal(missing.status, 409)
+  assert.equal(missing.body.error, "no_models_available")
   reply = [200, { modelId: model.id, models: [model] }]
-  assert.deepEqual(await list(), [model.id])
+  const granted = await list()
+  assert.deepEqual(granted.data.map(row => row.id), [model.id])
+  const start = ok(await request("/api/model/default", undefined, true))
+  assert.equal(start.data.id, model.id)
+  assert.ok(granted.location?.directory)
+  assert.deepEqual(empty.location, granted.location)
+  assert.deepEqual(start.location, granted.location)
 })
 
 test("catalog lists the valid model and drops the entry with an empty name", options, async t => {
@@ -210,11 +239,8 @@ test("catalog lists the valid model and drops the entry with an empty name", opt
   assert.deepEqual(await modelIds(await boot()), [model.id])
 })
 
-test("catalog with an unknown default uses its first model", options, async t => {
-  const { boot } = await fixture(t, () => [200, { modelId: "gwm_fixture_missing", models: [secondModel, model] }])
-  const request = await boot()
-  assert.equal(ok(await request("/api/model/default")).data.id, secondModel.id)
-  assert.deepEqual(await modelIds(request), [model.id, secondModel.id])
+test("catalog with an unknown default waits for a verified choice", options, async t => {
+  await assertDegraded(t, [200, { modelId: "gwm_fixture_missing", models: [secondModel, model] }], 503, "cloud_catalog_unavailable")
 })
 
 test("member projects and instructions survive a restart without a model or Computer", options, async t => {
@@ -262,6 +288,48 @@ test("healthy catalog lists both models and uses its configured default for crea
   assert.deepEqual(await modelIds(request), [model.id, secondModel.id])
   assert.equal(ok(await request("/api/model/default")).data.id, secondModel.id)
   assert.equal(ok(await request("/api/session", session)).data.model.id, secondModel.id)
+})
+
+test("an outage at Den cannot change the selected model even when the worker still has both choices", options, async t => {
+  const { boot } = await fixture(t, () => [200, { modelId: model.id, models: [model, secondModel] }])
+  const request = await boot()
+  assert.equal(ok(await request("/api/session", session)).data.model.id, model.id)
+  const path = `/api/session/${session.id}`
+  const turn = { id: "msg_newModel", text: "Keep working", requireStoredModel: true }
+  const changed = await request(`${path}/prompt`, { ...turn, modelId: secondModel.id })
+  assert.equal(changed.status, 503)
+  assert.equal(changed.body.error, "cloud_catalog_unavailable")
+  assert.equal((await request(`${path}/prompt`, turn)).status, 400)
+  assert.equal(ok(await request(path)).data.model.id, model.id)
+  assert.deepEqual(ok(await request(`/runs/${session.id}`)).runs, [])
+})
+
+test("a warm Cloud chat shows the current default and provider warnings while keeping existing chats on their model", options, async t => {
+  const primary = { ...model, provider: "openai", providerName: "First provider", gatewayProviderId: `ipr_${"0".repeat(26)}` }
+  const alternate = { ...secondModel, provider: "openai", providerName: "Second provider", gatewayProviderId: `ipr_${"1".repeat(26)}` }
+  let catalog = { modelId: primary.id, start: { source: "personal" }, models: [primary, alternate] }
+  const { boot } = await fixture(t, () => [200, catalog])
+  const request = await boot()
+  const current = async () => ok(await request("/api/model")).data.find(item => item.openworkStart)
+  assert.equal((await current()).id, primary.id)
+  assert.equal(ok(await request("/api/session", session)).data.model.id, primary.id)
+  catalog = { modelId: alternate.id, start: { source: "organization", locked: true },
+    models: [primary, { ...alternate, problem: "key_rejected", credentialOwner: "org" }] }
+  const next = await current()
+  assert.equal(next.providerID, "openwork")
+  assert.equal(next.id, alternate.id)
+  assert.deepEqual(next.openworkStart, catalog.start)
+  assert.deepEqual(next.openworkDisplay, { provider: "openai", providerName: alternate.providerName,
+    gatewayProviderId: alternate.gatewayProviderId, problem: "key_rejected", credentialOwner: "org" })
+  assert.equal(ok(await request("/api/model/default")).data.id, alternate.id)
+  assert.equal(ok(await request(`/api/session/${session.id}`)).data.model.id, primary.id)
+  catalog = { ...catalog, start: { ...catalog.start, unavailable: true }, models: [primary, alternate] }
+  assert.equal((await current()).openworkDisplay.problem, undefined)
+  const draft = { ...session, id: "ses_anotherFixture" }
+  const blocked = await request("/api/session", draft)
+  assert.equal(blocked.status, 400)
+  assert.equal(blocked.body.error, "model_not_available")
+  assert.equal(ok(await request("/api/session", { ...draft, model: { providerID: "openwork", id: primary.id } })).data.model.id, primary.id)
 })
 
 test("a running chat picks up a purchase and a withdrawal without changing its saved model", options, async t => {

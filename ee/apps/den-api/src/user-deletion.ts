@@ -27,7 +27,7 @@ import {
 import { cache } from "./cache.js"
 import { db } from "./db.js"
 import { unlessResumeTableMissing } from "./headless-runner/resume-grant-revocation.js"
-import { revokeUpstreamCredentials, revokeInferenceCredentialsForMembers } from "./llm/inference-provider-lifecycle.js"
+import { revokeUpstreamCredentials, removeMemberInferenceData } from "./llm/inference-provider-lifecycle.js"
 
 type UserId = typeof AuthUserTable.$inferSelect.id
 
@@ -75,7 +75,7 @@ export async function deleteGlobalAuthUser(userId: UserId) {
         .set({ extensionMicroUsd: 0 })
         .where(and(inArray(GatewayUsageBucketTable.memberId, memberIds), gt(GatewayUsageBucketTable.resetAt, now)))
     }
-    const credentials = await revokeInferenceCredentialsForMembers(tx, memberIds)
+    const credentials = await removeMemberInferenceData(tx, memberIds)
     const githubTokens: string[] = []
     for (const { organizationId, id } of members) githubTokens.push(...await deleteCloudCodingMemberData({ organizationId, memberId: id }, tx))
     const consentRows = await tx

@@ -1,5 +1,5 @@
 import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
-import { CLOUD_CHAT_MAX_FILES, CLOUD_CHAT_MAX_PATH_LENGTH, cloudChatSessionIdSchema, cloudChatStoredFileInfoSchema, cloudChatStoredFileName, cloudRunSchema } from "@openwork/types/den/remote-sessions";
+import { CLOUD_CHAT_MAX_FILES, CLOUD_CHAT_MAX_PATH_LENGTH, chatModelStartSchema, cloudModelDisplaySchema, cloudChatSessionIdSchema, cloudChatStoredFileInfoSchema, cloudChatStoredFileName, cloudRunSchema } from "@openwork/types/den/remote-sessions";
 import { z } from "zod";
 import { personalProviderFailure, type PersonalProviderTestInput, type PersonalProviderTestResult } from "@openwork/types/personal-provider-test";
 import { providerFailureEvidence, providerKeyErrorCode } from "./inference-access";
@@ -3745,6 +3745,12 @@ export function createClientV2(
     }
     const models = responseItems(modelsResult.payload).flatMap((item) => {
       const mapped = mapV2Model(item, !cloudEngine && !externalOperations);
+      if (mapped && cloudEngine && isRecord(item)) {
+        const display = cloudModelDisplaySchema.safeParse(item.openworkDisplay);
+        const start = chatModelStartSchema.safeParse(item.openworkStart);
+        if (display.success) mapped.options.openworkDisplay = display.data;
+        if (start.success) mapped.options.openworkStart = start.data;
+      }
       return mapped ? [mapped] : [];
     });
     const providersByID = new Map<string, Provider>();

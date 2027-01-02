@@ -5,6 +5,7 @@ import { act, useEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
   gatewayConnectProviderKey,
+  isLiveGatewaySetConnected,
   resolveLiveGatewayConnectProviders,
   resolveLiveGatewayImportedProviders,
   type LiveGatewayProvider,
@@ -138,6 +139,48 @@ test("team providers with unknown grants do not promise everyone access", async 
   expect(row.textContent).not.toMatch(/Everyone|Not checked yet|ipr_/);
   expect(row.querySelector('[aria-label="Manage OW OpenAI"]')).toBeNull();
   expect(host.querySelector('[aria-label="Manage organization providers"]')).not.toBeNull();
+});
+
+test("credential warnings identify only the affected models and only the member's key has a repair action", async () => {
+  const connect = mock(async () => {});
+  const shared = { ...model("Shared model", "1".repeat(26)), problem: "key_rejected", credentialOwner: "org" } as const;
+  const mine = { ...model("My model", "2".repeat(26), personalSet), problem: "key_rejected", credentialOwner: "member" } as const;
+  const provider: LiveGatewayProvider = {
+    ...openAI, providerId: "litellm", models: [shared, mine, { ...mine, name: "Second model" }],
+  };
+  await renderProviders([provider], { onConnectGatewayProvider: connect });
+  expect(host.textContent?.match(/Key rejected/g)).toHaveLength(2);
+  expect(host.textContent).toContain("Personal · My model, Second model");
+  expect(host.textContent).toContain("Shared · Shared model");
+  expect(host.textContent).toContain("Ask an organization admin to replace this key.");
+  expect(host.textContent).not.toMatch(/gcs_|gwm_|ipr_/);
+  expect(host.textContent?.match(/Replace key/g)).toHaveLength(1);
+  await act(async () => button("Replace key").click());
+  expect(connect).toHaveBeenCalledWith(expect.objectContaining({
+    providerId, cloudProviderId: providerId, credentialSetId: personalSet, repair: true,
+  }));
+  const target = { cloudProviderId: providerId, credentialSetId: personalSet };
+  const healthyShared = model("Shared model", "1".repeat(26));
+  const healthyMine = model("My model", "2".repeat(26), personalSet);
+  expect(isLiveGatewaySetConnected(target, [{ ...provider, models: [healthyShared, mine] }])).toBe(false);
+  expect(isLiveGatewaySetConnected(target, [{ ...provider, models: [healthyShared] }])).toBe(false);
+  expect(isLiveGatewaySetConnected(target, [{ ...provider, models: [shared, healthyMine] }])).toBe(true);
+  await renderProviders([{ ...provider, models: [shared, healthyMine] }], { onConnectGatewayProvider: connect });
+  expect(host.textContent).not.toContain("Replace key");
+  expect(host.textContent?.match(/Key rejected/g)).toHaveLength(1);
+  await renderProviders([{ ...provider, models: [healthyShared, healthyMine] }], { onConnectGatewayProvider: connect });
+  expect(host.textContent).not.toContain("Key rejected");
+});
+
+test("credit problems explain who can add credit without suggesting a key change", async () => {
+  const provider: LiveGatewayProvider = { ...openAI, models: [
+    { ...model("Shared model", "1".repeat(26)), problem: "out_of_credit", credentialOwner: "org" },
+    { ...model("My model", "2".repeat(26), personalSet), problem: "out_of_credit", credentialOwner: "member" },
+  ] };
+  await renderProviders([provider], { onConnectGatewayProvider: mock(async () => {}) });
+  expect(host.textContent).toContain("Ask an organization admin to add credit.");
+  expect(host.textContent).toContain("Add credit to your provider account.");
+  expect(host.textContent).not.toMatch(/Replace key|Sign in again/);
 });
 
 test("live OpenAI shows brand and models even when legacy imports fail", async () => {

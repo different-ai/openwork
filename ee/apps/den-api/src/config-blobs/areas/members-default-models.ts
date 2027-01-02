@@ -5,6 +5,7 @@ import { configRefSchema, type ConfigApplyStep, type ConfigRef } from "@openwork
 import { DEFAULT_MODEL_EVERYONE_SCOPE, type DefaultModelChoice } from "@openwork/types/den/default-model"
 import { z } from "zod"
 import { checkDefaultModelChoice, listDefaultModelOptions, OPENWORK_MODELS_PROVIDER_ID, saveDefaultModel } from "../../default-model.js"
+import { organizationFeatureEnabled } from "../../features.js"
 import { DEFAULT_MODEL_SOURCE_UNAVAILABLE_MESSAGE, UNKNOWN_DEFAULT_MODEL_MESSAGE } from "../../routes/org/default-model.js"
 import { isDuplicateEntry } from "../../routes/org/declarative.js"
 import { defineConfigArea, type ConfigAreaContext, type ConfigItem } from "../area.js"
@@ -31,6 +32,7 @@ const specSchema = z.object({
   team: configRefSchema.nullable().default(null),
   provider: z.union([z.literal(OPENWORK_MODELS_PROVIDER_ID), configRefSchema]),
   modelId: z.string().trim().min(1).max(255),
+  locked: z.boolean().optional(),
 }).strict()
 
 function providerRef(providerId: string, names: Map<string, string>): ConfigRef | typeof OPENWORK_MODELS_PROVIDER_ID | null {
@@ -75,6 +77,7 @@ async function readChoices(ctx: ConfigAreaContext, ids?: string[]): Promise<Conf
       scopeKey: OrgDefaultModelTable.scopeKey,
       providerId: OrgDefaultModelTable.providerId,
       modelId: OrgDefaultModelTable.modelId,
+      locked: OrgDefaultModelTable.locked,
       teamName: TeamTable.name,
     })
     .from(OrgDefaultModelTable)
@@ -86,7 +89,7 @@ async function readChoices(ctx: ConfigAreaContext, ids?: string[]): Promise<Conf
     const provider = providerRef(row.providerId, names)
     if (provider === null) return []
     if (row.scopeKey === DEFAULT_MODEL_EVERYONE_SCOPE) {
-      return [{ id: row.id, key: DEFAULT_MODEL_EVERYONE_SCOPE, name: "Everyone", spec: { team: null, provider, modelId: row.modelId } }]
+      return [{ id: row.id, key: DEFAULT_MODEL_EVERYONE_SCOPE, name: "Everyone", spec: { team: null, provider, modelId: row.modelId, ...(row.locked ? { locked: true } : {}) } }]
     }
     if (!row.teamId || row.teamName === null) return []
     return [{ id: row.id, key: null, name: row.teamName, spec: { team: teamRef(row.teamId, row.teamName), provider, modelId: row.modelId } }]
@@ -110,7 +113,7 @@ function choiceOf(spec: { [key: string]: unknown }): DefaultModelChoice {
 
 async function currentRow(ctx: ConfigAreaContext, scope: TeamScope) {
   const [row] = await ctx.db
-    .select({ id: OrgDefaultModelTable.id, providerId: OrgDefaultModelTable.providerId, modelId: OrgDefaultModelTable.modelId })
+    .select({ id: OrgDefaultModelTable.id, providerId: OrgDefaultModelTable.providerId, modelId: OrgDefaultModelTable.modelId, locked: OrgDefaultModelTable.locked })
     .from(OrgDefaultModelTable)
     .where(and(
       eq(OrgDefaultModelTable.organizationId, normalizeDenTypeId("organization", ctx.organizationId)),
@@ -130,11 +133,12 @@ async function checkChoice(ctx: ConfigAreaContext, choice: DefaultModelChoice) {
   }
 }
 
-async function save(ctx: ConfigAreaContext, scope: TeamScope, model: DefaultModelChoice | null, id?: string) {
+async function save(ctx: ConfigAreaContext, scope: TeamScope, model: DefaultModelChoice | null, id?: string, locked = false) {
   const write = () => saveDefaultModel({
     organizationId: normalizeDenTypeId("organization", ctx.organizationId),
     teamId: scope.kind === "team" ? normalizeDenTypeId("team", scope.teamId) : null,
     model,
+    locked,
     updatedByOrgMemberId: normalizeDenTypeId("member", ctx.actor.memberId),
     ...(id ? { id: normalizeDenTypeId("orgDefaultModel", id) } : {}),
   })
@@ -199,6 +203,10 @@ export const membersDefaultModelsArea = defineConfigArea({
 
       const spec = specObject(op.item.spec)
       const scope = await resolveItemScope(ctx, spec)
+      const locked = spec.locked === true
+      if (locked && (scope.kind !== "everyone" || !await organizationFeatureEnabled(normalizeDenTypeId("organization", ctx.organizationId), "chatModelDefaults"))) {
+        applyFailure({ code: "invalid_spec", message: "Locking a default requires chat model defaults for Everyone.", field: "locked" })
+      }
       const choice = choiceOf(spec)
       const current = await currentRow(ctx, scope)
 
@@ -209,7 +217,7 @@ export const membersDefaultModelsArea = defineConfigArea({
         await checkChoice(ctx, choice)
         const id = preferredRowId(op.preferredId)
         const step: ConfigApplyStep = { action: "create", target: scopeLabel(scope), detail: describeChoice(choice) }
-        await save(ctx, scope, choice, id).catch((error: unknown) => applyFailure({ code: "write_failed", message: errorMessage(error), step }))
+        await save(ctx, scope, choice, id, locked).catch((error: unknown) => applyFailure({ code: "write_failed", message: errorMessage(error), step }))
         steps.push(step)
         const created = await currentRow(ctx, scope)
         if (!created) applyFailure({ code: "unexpected_state", message: `${scopeLabel(scope)}'s default model was not saved.` }, steps)
@@ -222,10 +230,10 @@ export const membersDefaultModelsArea = defineConfigArea({
       if (!current || current.id !== op.targetId) {
         applyFailure({ code: "default_model_not_found", message: `${scopeLabel(scope)}'s default model changed since the plan; analyze again.`, status: 409 })
       }
-      if (current.providerId === choice.providerId && current.modelId === choice.modelId) return { localId: current.id, steps }
+      if (current.providerId === choice.providerId && current.modelId === choice.modelId && current.locked === locked) return { localId: current.id, steps }
       await checkChoice(ctx, choice)
       const step: ConfigApplyStep = { action: "update", target: scopeLabel(scope), detail: describeChoice(choice) }
-      await save(ctx, scope, choice).catch((error: unknown) => applyFailure({ code: "write_failed", message: errorMessage(error), step }))
+      await save(ctx, scope, choice, undefined, locked).catch((error: unknown) => applyFailure({ code: "write_failed", message: errorMessage(error), step }))
       steps.push(step)
       return { localId: current.id, steps }
     } catch (error) {

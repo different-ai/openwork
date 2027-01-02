@@ -243,6 +243,27 @@ test("managed explicit turns fail closed when the catalog cannot be loaded", asy
   assert.equal(downstream.mock.callCount(), 0)
 })
 
+test("a temporary catalog outage delegates only an unchanged model to the chat cell", async t => {
+  configure(t, { OPENWORK_CHAT_MODEL_ID: managedId })
+  const downstream = mockPrompt(t, { ...turnWire, modelId: selectedId, requireStoredModel: true })
+  const failure = { code: "cloud_catalog_unavailable", status: 503, retryable: true }
+  const deps = chatCellDeps(legacy, async () => { throw Object.assign(new Error("catalog offline"), failure) })
+  const model = { providerId: "openwork", modelId: selectedId }
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, model })).status, 200)
+  const variant = "ow_persist_" + "a".repeat(24)
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, model: { ...model, variant } })).status, 503)
+  failure.status = 403
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, model })).status, 503)
+  failure.status = 503
+  failure.retryable = false
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, model })).status, 503)
+  failure.code = "no_models_available"
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, model })).status, 409)
+  failure.code = "cloud_model_not_configured"
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, model })).status, 503)
+  assert.equal(downstream.mock.callCount(), 1)
+})
+
 test("persistent turns require fresh member and engine approval, use the existing prompt and never imply live steering", async t => {
   const id = createGatewayModelAlias({
     modelGroupId: createDenTypeId("gatewayModelGroup"),

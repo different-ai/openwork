@@ -4,6 +4,12 @@ type Directory = "members" | "teams" | "roles"
 
 export type Parts = {
   /** @preserve */
+  "dashboard.members.teams.models.default": { disabled: boolean; team: boolean }
+  /** @preserve */
+  "dashboard.members.teams.models.inherit": { disabled: boolean }
+  /** @preserve */
+  "dashboard.members.teams.models.lock": { disabled: boolean; checked: boolean }
+  /** @preserve */
   "dashboard.members.loading": { collection: Directory }
   /** @preserve */
   "dashboard.members.unavailable": { collection: Directory }

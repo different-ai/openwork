@@ -4,6 +4,7 @@ import {
   connectionBlockerMessage,
   createHeadlessThreadClient,
   isHeadlessModelAccessError,
+  toTranscript,
   type ConnectionBlocker,
   type HeadlessThreadTranscript,
 } from "@openwork/headless-threads"
@@ -552,12 +553,12 @@ function transcriptEvents(
   return events
 }
 
-function terminalFailure(input: {
-  error: { name: string; message: string; retryable: boolean | null }
+export function cloudAgentTurnFailure(input: {
+  error: NonNullable<HeadlessThreadTranscript["terminalError"]>
   transcript: HeadlessThreadTranscript
-  usage: AutomationUsage
 }): CloudAgentExecution {
-  const { error, transcript, usage } = input
+  const { error, transcript } = input
+  const usage = usageFromTranscript(transcript.usage)
   const modelAccess = isHeadlessModelAccessError(error)
   return {
     ok: false,
@@ -763,9 +764,7 @@ export async function executeCloudAgent(input: CloudAgentExecutorInput): Promise
       signal,
     })
     if (waited.outcome === "failed" && waited.terminalError) {
-      const transcript = await client.exportTranscript(nativeThreadId, { signal })
-      const usage = usageFromTranscript(transcript.usage)
-      return terminalFailure({ error: waited.terminalError, transcript, usage })
+      return cloudAgentTurnFailure({ error: waited.terminalError, transcript: toTranscript(waited.snapshot) })
     }
     if (waited.outcome !== "settled") {
       const stopped = await abortAndObserve(client, nativeThreadId)
@@ -792,8 +791,8 @@ export async function executeCloudAgent(input: CloudAgentExecutorInput): Promise
     }
 
     const transcript = await client.exportTranscript(nativeThreadId, { signal })
+    if (transcript.terminalError) return cloudAgentTurnFailure({ error: transcript.terminalError, transcript })
     const usage = usageFromTranscript(transcript.usage)
-    if (transcript.terminalError) return terminalFailure({ error: transcript.terminalError, transcript, usage })
     const resultSummary = transcript.finalAssistantText.trim() || "OpenWork Cloud completed the Automation run."
     const blocker = connectionBlockerFromToolCalls(transcript.messages.flatMap((message) => message.parts.flatMap((part) => part.type === "tool" ? [part] : [])))
     if (blocker) {

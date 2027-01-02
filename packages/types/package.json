@@ -446,6 +446,14 @@
       "development": "./src/den/gateway.ts",
       "default": "./dist/den/gateway.js"
     },
+    "./den/gateway-model-errors": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/gateway-model-errors.d.ts",
+        "default": "./src/den/gateway-model-errors.ts"
+      },
+      "development": "./src/den/gateway-model-errors.ts",
+      "default": "./src/den/gateway-model-errors.ts"
+    },
     "./den/gateway-litellm-sign-in": {
       "types": {
         "openwork-build": "./dist/types/src/den/gateway-litellm-sign-in.d.ts",

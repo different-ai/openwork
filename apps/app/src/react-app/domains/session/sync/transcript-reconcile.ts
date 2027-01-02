@@ -63,6 +63,15 @@ function isSyntheticMessageId(id: string) {
   return id.startsWith(SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX);
 }
 
+function isLiveError(message: UIMessage) {
+  return message.id.startsWith(`${SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX}ses_`);
+}
+
+function belongsToTurn(error: UIMessage, user?: UIMessage) {
+  const owner = parentId(error);
+  return !owner || !user || owner === user.id;
+}
+
 function parentId(message?: UIMessage) {
   const metadata = message?.metadata;
   if (!metadata || typeof metadata !== "object" || !("opencode" in metadata)) return;
@@ -109,17 +118,32 @@ export function resolveForkBoundaryId(messages: readonly Pick<UIMessage, "id">[]
   return null;
 }
 
+export function latestSessionErrorMessage(messages: readonly UIMessage[]): UIMessage | undefined {
+  const lastUser = messages.findLastIndex(message => message.role === "user");
+  let live: UIMessage | undefined;
+  for (let index = messages.length - 1; index > lastUser; index--) {
+    const message = messages[index];
+    if (message?.role !== "assistant" || !isSyntheticMessageId(message.id) || !belongsToTurn(message, messages[lastUser])) continue;
+    if (!isLiveError(message)) return message;
+    live ??= message;
+  }
+  return live;
+}
+
 export function dedupeRenderedTurnErrors(messages: UIMessage[]): UIMessage[] {
-  const lastUser = messages.map((message) => message.role).lastIndexOf("user");
-  const latestHasKeyedError = messages.slice(lastUser + 1)
-    .some((message) => isSyntheticMessageId(message.id) && !message.id.startsWith(`${SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX}ses_`));
   const result: UIMessage[] = [];
+  let user: UIMessage | undefined;
   let turnError = -1;
   for (const message of messages) {
-    if (message.role === "user") turnError = -1;
+    if (message.role === "user") {
+      turnError = -1;
+      user = message;
+    }
     if (isSyntheticMessageId(message.id)) {
-      if (latestHasKeyedError && message.id.startsWith(`${SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX}ses_`)) continue;
-      if (turnError >= 0) {
+      if (!belongsToTurn(message, user)) continue;
+      const previous = result[turnError];
+      if (previous) {
+        if (isLiveError(message) && !isLiveError(previous)) continue;
         result[turnError] = message;
         continue;
       }

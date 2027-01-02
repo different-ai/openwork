@@ -327,6 +327,24 @@ async function desktopWorld(seed: Seed, place: Place, { configured }: { configur
       /** The briefing page Contractors may open, and a report they may not. */
       briefingUrl: `${pages.origin}/briefing`,
       reportUrl: `${pages.origin}/private-report`,
+      fetchPage(url: string): MockAgentToolStep {
+        return engine === "v2"
+          ? { tool: "execute", arguments: { code: `return (await fetch(${JSON.stringify(url)})).text()` } }
+          : { tool: "webfetch", arguments: { url, format: "text" } };
+      },
+      async pageRequest(url: string) {
+        if (engine === "v1") return (await toolCalls("webfetch", (input) => input.url === url))[0] ?? null;
+        for (const part of await toolCalls("execute", () => true)) {
+          // One fetch per script keeps the returned text tied to that request.
+          if (part.nestedCalls?.length !== 1) continue;
+          const call = part.nestedCalls[0];
+          if (call?.tool !== "fetch" || call.input.method !== "GET" || call.input.url !== url) continue;
+          if (call.status === "completed" || call.status === "error") {
+            return { status: call.status, output: part.output, error: part.error };
+          }
+        }
+        return null;
+      },
       /** The witness model runs these tool calls when it sees the prompt's marker, then replies. */
       async prepareTurn(promptMarker: string, finalReply: string, steps: MockAgentToolStep[], finalReplyFrom?: "last-tool-text") {
         const response = await fetch(`${mock.url}/admin/agent-workloads`, {

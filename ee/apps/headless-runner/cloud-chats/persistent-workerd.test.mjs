@@ -133,10 +133,10 @@ test("workerd drives one Persistent turn through a native tool, enforces grants 
       OPENWORK_CHAT_CATALOG: "1", OPENWORK_CHAT_CELL_TOKEN: cellToken, OPENWORK_CHAT_DEN_TOKEN: denToken,
       OPENWORK_CHAT_DEN_URL: "http://127.0.0.1:" + server.address().port, OPENWORK_CHAT_MODEL_ID: modelId,
     } })
-    const request = async (route, body, status, method = body ? "POST" : "GET") => {
+    const request = async (route, body, status, method = body ? "POST" : "GET", member = method === "PATCH") => {
       const response = await fetch(host.url + route, {
         method, headers: { authorization: "Bearer " + cellToken, "x-openwork-chat-owner": owner,
-          ...(method === "PATCH" ? { "x-openwork-chat-surface": "member" } : {}),
+          ...(member ? { "x-openwork-chat-surface": "member" } : {}),
           "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(12_000),
       })
       const text = await response.text()
@@ -289,5 +289,13 @@ test("workerd drives one Persistent turn through a native tool, enforces grants 
     await host.restart()
     assert.equal(await granted(), undefined)
     assert.equal((await variants()).find(entry => entry.id === choice.variant), undefined)
+    const catalog = await request("/api/model", undefined, 503, "GET", true)
+    assert.equal(catalog.error, "cloud_catalog_unavailable")
+    assert.equal(catalog.data, undefined)
+    for (const [id, modelVariant] of [["msg_offlinePersistent", variant], ["msg_offlineBrief", choice.variant]]) {
+      const denied = await request(path + "/prompt", { ...turn, id, modelVariant }, 503)
+      assert.equal(denied.error, "cloud_catalog_unavailable")
+      assert.equal((await request("/runs/" + sessionID)).runs.some(run => run.messageId === id), false)
+    }
     assert.equal(calls.length, 11)
   })

@@ -84,10 +84,13 @@ export function createCloudEngineOperations(input: {
       "If a skill is missing, ambiguous or unavailable, explain this and ask the user to choose a Library skill. Do not read local paths or substitute a different skill.",
       JSON.stringify(names),
     ].join("\n"),
-    async create({ title, signal }) {
+    async create({ title, model, signal }) {
       assertActive()
       const sessionId = `ses_${crypto.randomUUID().replaceAll("-", "")}`
-      const chat = await client.createCloudChat(orgId, { sessionId, title: cloudChatTitle(title ?? "") || DEFAULT_CHAT_TITLE }, signal)
+      const picked = cloudTurnModel(model)
+      const chat = await client.createCloudChat(orgId, {
+        sessionId, title: cloudChatTitle(title ?? "") || DEFAULT_CHAT_TITLE, ...(picked ? { modelId: picked.modelId } : {}),
+      }, signal)
       assertActive()
       if (chat.sessionId !== sessionId) throw new Error("Couldn’t confirm the Cloud chat. Try again.")
       const created = Date.now()

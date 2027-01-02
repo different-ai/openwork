@@ -26,6 +26,7 @@
   },
   "dependencies": {
     "@opencode-ai/sdk": "^1.18.15",
+    "@openwork/types": "workspace:*",
     "zod": "^4.6.6"
   },
   "devDependencies": {

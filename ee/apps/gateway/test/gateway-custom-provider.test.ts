@@ -12,6 +12,7 @@ import { TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION } from "@openwork-ee/gateway-cat
 import type { GatewayAccessRow } from "../src/provider-access.js"
 import type { GatewayCredential, GatewayProvider } from "../src/provider-credentials.js"
 import type { GatewayRequestLogRow } from "../src/request-log.js"
+import type { Observation } from "../src/credential-health.js"
 import type { InferenceAuthVariables } from "../src/middleware/inference-auth.js"
 import type { OrganizationVariables } from "../src/middleware/org-context.js"
 
@@ -58,6 +59,9 @@ const credential: GatewayCredential = { id: createDenTypeId("inferenceProviderCr
 type Harness = { sent: Request[]; logs: GatewayRequestLogRow[]; priced: (boolean | undefined)[] }
 
 type UsageFixture = {
+  observed?: Observation[]
+  problem?: GatewayCredential["health_problem"]
+  featureOff?: boolean
   providerId?: string
   selectedModel?: string
   responseModel?: string | null
@@ -109,7 +113,13 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
     },
     loadGatewayProvider: async () => ({ ...provider(settings), provider_id: usage.providerId ?? "openwork-custom" }),
     loadGatewayAccess: async () => [row],
-    loadProviderCredential: async () => credential,
+    loadProviderCredential: async () => usage.observed
+      ? { ...credential, secretRevision: "fixture-version", health_problem: usage.problem ?? null }
+      : credential,
+    observeCredential: async observation => {
+      usage.observed?.push(observation)
+      return !usage.featureOff
+    },
     // A models.dev entry under the reserved id must not give custom rows an address.
     catalog: createProviderCatalog({ "openwork-custom": { npm: "@ai-sdk/openai-compatible", api: "https://models-dev.example/v1", env: [] } }),
     now: () => now,
@@ -138,6 +148,67 @@ test("a custom provider forwards to its saved address with its own key", async (
   assert.equal(harness.sent[0]?.headers.get("authorization"), "Bearer sk-custom-fixture-0000000")
   const body: unknown = await harness.sent[0]?.json()
   assert.ok(typeof body === "object" && body !== null && Reflect.get(body, "model") === "acme-large")
+})
+
+test("one upstream call learns a rejection for the exact credential, emitting only a safe error", async () => {
+  for (const featureOff of [true, false]) {
+    const observed: Observation[] = []
+    const { harness, send } = app({ upstreamBaseUrl: "https://api.acme.example/v1" }, null, {
+      observed, featureOff, upstream: () => Response.json({ error: {
+        code: "invalid_api_key", message: "Incorrect API key provided: private-fixture-value",
+      } }, { status: 401 }),
+    })
+    const response = await send()
+    assert.equal(harness.sent.length, 1)
+    assert.equal(response.status, 401)
+    assert.equal(response.headers.get("x-openwork-error-code"), featureOff ? null : "openwork_gateway_key_rejected")
+    const text = await response.text()
+    assert.doesNotMatch(text, /private-fixture-value/)
+    assert.equal(observed.length, 1)
+    assert.equal(observed[0].credentialId, credential.id)
+    assert.equal(observed[0].providerId, providerId)
+    assert.equal(observed[0].mode, "org")
+    assert.equal(observed[0].problem, "key_rejected")
+    assert.equal(observed[0].revision, "fixture-version")
+    assert.doesNotMatch(JSON.stringify(observed), /private-fixture-value|sk-custom/)
+    if (!featureOff) assert.equal(JSON.parse(text).error.source, "openwork_gateway")
+  }
+})
+
+test("credit and model access rejections are distinct from a retryable rate limit", async () => {
+  for (const [status, code, retryAfter, expected] of [
+    [429, "insufficient_quota", false, "out_of_credit"],
+    [429, "insufficient_quota", true, null],
+    [403, "model_not_allowed", false, "model_denied"],
+    [401, "authentication_error", false, null],
+    [429, "rate_limit_exceeded", false, null],
+    [503, "invalid_api_key", false, null],
+  ] as const) {
+    const observed: Observation[] = []
+    const { send } = app({ upstreamBaseUrl: "https://api.acme.example/v1" }, null, {
+      observed, upstream: () => Response.json({ error: { code } }, { status, headers: retryAfter ? { "retry-after": "10" } : {} }),
+    })
+    const response = await send()
+    assert.equal(response.status, status)
+    assert.equal(response.headers.get("x-openwork-error-code"), expected ? `openwork_gateway_${expected}` : null)
+    assert.deepEqual(observed.map(o => o.problem), expected ? [expected] : [])
+    await response.text()
+  }
+})
+
+test("only a verified, complete response clears a warning, for both JSON and streaming", async () => {
+  for (const stream of [false, true]) {
+    for (const missingTokens of [false, true]) {
+      const observed: Observation[] = []
+      const { send } = app({ upstreamBaseUrl: "https://api.acme.example/v1" }, null,
+        { observed, problem: "key_rejected", stream, missingTokens })
+      const response = await send()
+      assert.equal(response.status, 200)
+      assert.deepEqual(observed, [])
+      await response.text()
+      assert.deepEqual(observed.map(o => [o.revision, o.problem]), missingTokens ? [] : [["fixture-version", null]])
+    }
+  }
 })
 
 test("a custom provider without a saved address never falls back to a catalog or config address", async () => {

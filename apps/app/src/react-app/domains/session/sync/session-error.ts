@@ -1,7 +1,9 @@
 import { isManagedGatewayTransport } from "./inference-error-transport";
 import { GATEWAY_QUOTA_ADAPTER, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
+import { gatewayModelError, gatewayModelFailure, type GatewayModelError } from "@openwork/types/den/gateway";
 import { gatewayModelCredentialSetId } from "@/app/lib/gateway-usable-model";
-import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX, type GatewayModelAuthorization } from "@/app/types";
+import type { GatewayModelAuthorization } from "@/app/types";
+export { latestSessionErrorMessage } from "./transcript-reconcile";
 import type { DispatchAction } from "@/components/chat/message-list-provider";
 import type { UIMessage } from "ai";
 import { autoAccessWallFromError, autoAccessWallSchema, autoWallCopy, canRetryAutoAccessWall, providerFailureEvidence, providerKeyErrorCode, type AutoAccessWall } from "@/app/lib/inference-access";
@@ -69,6 +71,12 @@ function hasProviderTypeReason(value: string): value is keyof typeof providerTyp
 const normalizedCodes = {
   ...upstreamCodes,
   ...providerTypeReasons,
+  openwork_gateway_key_rejected: "gateway_provider_authentication_failed",
+  openwork_gateway_member_key_rejected: "gateway_provider_authentication_failed",
+  openwork_gateway_out_of_credit: "provider_payment_required",
+  openwork_gateway_member_out_of_credit: "provider_payment_required",
+  openwork_gateway_sign_in_required: "gateway_auth_required",
+  openwork_gateway_model_denied: "gateway_provider_permission_denied",
   [PROVIDER_BUDGET_ERROR_CODE]: "provider_budget_exceeded",
   [GATEWAY_USAGE_LIMIT_ERROR_CODE]: "gateway_usage_limit",
   openwork_gateway_accounting_unavailable: "gateway_failure", provider_misconfigured: "gateway_failure",
@@ -265,6 +273,8 @@ export type OpencodeSessionErrorPresentation = {
   recoveryPrompt: string | null;
   connectUrl?: string | null;
   gatewayAuthorization?: GatewayModelAuthorization;
+  gatewayFailure?: GatewayModelError;
+  failedModelId?: string;
   gatewayUsage?: GatewayUsageErrorEvidence;
   openworkModelsLimit?: OpenWorkModelsLimit;
   autoAccessWall?: AutoAccessWall;
@@ -566,11 +576,6 @@ function allowsRecoveryPrompt(kind: OpencodeSessionErrorKind, wall?: AutoAccessW
     && kind !== "session-group-assignment" && kind !== "provider-budget-exceeded" && (!wall || canRetryAutoAccessWall(wall));
 }
 
-export function latestSessionErrorMessage(messages: readonly UIMessage[]): UIMessage | undefined {
-  const latest = messages.findLast((message) => message.role === "user" || message.id.startsWith(SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX));
-  return latest?.role === "assistant" ? latest : undefined;
-}
-
 export function legacyGatewaySelectionError(text: string) {
   return text.includes("gateway_selection_required") ? presentOpencodeSessionError(text) : null;
 }
@@ -579,7 +584,15 @@ type SessionErrorAction = { label: string; testId?: string } & (
   { target: "model" } | { target: "connection"; request: DispatchAction }
 );
 
-export function sessionErrorAction({ kind, gatewayAuthorization }: OpencodeSessionErrorPresentation): SessionErrorAction | null {
+export function sessionErrorAction({ kind, gatewayAuthorization, gatewayFailure }: OpencodeSessionErrorPresentation): SessionErrorAction | null {
+  if (gatewayFailure === "openwork_gateway_member_key_rejected" || gatewayFailure === "openwork_gateway_sign_in_required") {
+    return {
+      label: gatewayFailure === "openwork_gateway_member_key_rejected" ? "Replace key" : "Sign in again",
+      testId: "session-error-gateway-connect", target: "connection",
+      request: gatewayAuthorization ? { target: "gateway", action: "connect", authorization: gatewayAuthorization }
+        : { target: "settings", action: "open", section: "providers" },
+    };
+  }
   switch (kind) {
     case "gateway-selection-required":
       return { label: "Choose group and credential set", testId: "session-error-gateway-selection", target: "model" };
@@ -766,6 +779,15 @@ function technicalErrorDetails(error: unknown, fallback: string, fields: ReturnT
   return normalizeErrorText(serialized && serialized !== "{}" ? serialized : fallback, { cap: 1_500 }).display;
 }
 
+const gatewayFailureCopy = {
+  openwork_gateway_key_rejected: ["gateway-provider-authentication-failed", "Key rejected", "An organization admin needs to replace this key."],
+  openwork_gateway_member_key_rejected: ["gateway-provider-authentication-failed", "Key rejected", "Replace your key in AI Providers or change model."],
+  openwork_gateway_out_of_credit: ["provider-payment-required", "Out of credit", "An organization admin needs to add credit to this provider account."],
+  openwork_gateway_member_out_of_credit: ["provider-payment-required", "Out of credit", "Add credit to your provider account or change model."],
+  openwork_gateway_sign_in_required: ["gateway-auth-required", "Your provider sign-in expired", "Sign in again or change model. Only your sign-in is affected."],
+  openwork_gateway_model_denied: ["gateway-provider-permission-denied", "Model not available", "Change model or ask an organization admin for access."],
+} as const satisfies Record<GatewayModelError, readonly [OpencodeSessionErrorKind, string, string]>;
+
 export function presentOpencodeSessionError(
   error: unknown, fallback = "Session failed", failedModel?: { providerID?: string | null; modelID?: string | null },
 ): OpencodeSessionErrorPresentation {
@@ -775,6 +797,19 @@ export function presentOpencodeSessionError(
     return { kind: "generic", title: copy.title, description: copy.detail, technicalDetails: "", recoveryPrompt: allowsRecoveryPrompt("generic", wall) ? interruptedTaskRecoveryPrompt : null, autoAccessWall: wall };
   }
   const fields = sessionErrorFields(error, fallback);
+  const failure = gatewayModelFailure(error);
+  if (failure) {
+    const [kind, title, description] = gatewayFailureCopy[failure];
+    const setId = gatewayModelCredentialSetId(failedModel?.modelID);
+    const authorization = failure === "openwork_gateway_member_key_rejected" || failure === "openwork_gateway_sign_in_required"
+      ? readGatewayAuthorization(failedModel?.providerID, setId) : undefined;
+    return {
+      kind, title, description, technicalDetails: `Error code: ${failure}`,
+      recoveryPrompt: interruptedTaskRecoveryPrompt, gatewayFailure: failure,
+      ...(setId && failedModel?.modelID ? { failedModelId: failedModel.modelID } : {}),
+      ...(authorization ? { gatewayAuthorization: authorization } : {}),
+    };
+  }
   const gatewayAuth = detectGatewayAuthRequired(error, fields);
   const gatewayProviderAuth = detectGatewayProviderAuthFailure(fields);
   const gatewaySelection = safeStringify(error)?.includes("gateway_selection_required") === true;
@@ -854,6 +889,8 @@ export function sessionErrorPresentationFromUIMessage(message: UIMessage): Openc
   }
   if (candidate.autoAccessWall !== undefined && !autoAccessWallSchema.safeParse(candidate.autoAccessWall).success) return null;
   if (candidate.gatewayUsage !== undefined && !gatewayUsageErrorEvidenceSchema.safeParse(candidate.gatewayUsage).success) return null;
+  if (candidate.gatewayFailure !== undefined && !gatewayModelError(candidate.gatewayFailure)) return null;
+  if (candidate.failedModelId !== undefined && !gatewayModelCredentialSetId(candidate.failedModelId)) return null;
   if (candidate.openworkModelsLimit !== undefined && !openWorkModelsLimitSchema.safeParse(candidate.openworkModelsLimit).success) return null;
   if (candidate.providerId !== undefined && candidate.providerId !== null && typeof candidate.providerId !== "string") return null;
   if (candidate.gatewayAuthorization !== undefined) {

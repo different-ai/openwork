@@ -30,6 +30,8 @@ import { ForcedSigninPage } from "../domains/cloud/forced-signin-page"
 import { WebChatWelcome } from "../domains/session/onboarding/web-chat-welcome"
 import { denWebBillingUrl, OpenWorkWebAccessGateScreen } from "../domains/cloud/openwork-web-access-gate"
 import { useOrgFeatureState } from "../domains/cloud/use-org-feature"
+import { ChatModelContext } from "../kernel/chat-model-context"
+import { useChatModelSettingsValue } from "../domains/cloud/use-chat-model-settings"
 import { useAutomationDeploymentEnabled } from "../domains/automations/automation-availability"
 import { CloudRunComputerPicker, type CloudRunComputerChoice } from "../domains/session/chat/cloud-run-control"
 import { CloudTaskComposer } from "../domains/session/chat/cloud-task-composer"
@@ -186,6 +188,7 @@ function CloudChatWebAccess({ org, scope, client, signOut }: { org: string; scop
   const settings = readDenSettings()
   const flag = useOrgFeatureState("cloudChats", { memberScope: scope })
   const projects = useOrgFeatureState("chatAndProjects", { memberScope: scope })
+  const chatModels = useChatModelSettingsValue({})
   const [params] = useSearchParams()
   const access = useQuery({
     queryKey: ["den", "cloud-chat-web-access", scope],
@@ -219,7 +222,9 @@ function CloudChatWebAccess({ org, scope, client, signOut }: { org: string; scop
   const sessionId = chat === null ? null : cloudChatSchema.shape.sessionId.safeParse(chat).data
   const layout = (
     <SidebarProvider className="h-dvh min-h-0 overflow-hidden max-lg:fixed max-lg:inset-x-0 max-lg:top-[var(--chat-viewport-top,0px)] max-lg:h-[var(--chat-viewport-height,100dvh)]">
-      <CloudChatLayout org={org} scope={scope} client={client} signOut={signOut} />
+      <ChatModelContext.Provider value={chatModels}>
+        <CloudChatLayout org={org} scope={scope} client={client} signOut={signOut} />
+      </ChatModelContext.Provider>
     </SidebarProvider>
   )
   if (params.has("task") || sessionId === undefined || !projects.resolved || !projects.enabled) return layout

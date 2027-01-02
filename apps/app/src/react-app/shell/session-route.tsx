@@ -192,6 +192,10 @@ import { isCloudEngineBaseUrl } from "@/react-app/kernel/cloud-engine";
 import { isDesktopProviderBlocked } from "@/app/cloud/desktop-app-restrictions";
 import { useCheckDesktopRestriction, useOrgRestrictions } from "@/react-app/domains/cloud/desktop-config-provider";
 import { newChatDefaultModel, orgDefaultModelForEngine } from "@/react-app/domains/models/org-default-model";
+import { chatStartMessage, markChatStart, resolveChatStart, sameChatModel } from "@/react-app/kernel/chat-defaults";
+import { ChatModelContext } from "@/react-app/kernel/chat-model-context";
+import { useChatModelSettingsValue } from "@/react-app/domains/cloud/use-chat-model-settings";
+import { useDeviceDefaultModel } from "@/react-app/kernel/model-config";
 import { useRestrictionNotice } from "@/react-app/domains/cloud/restriction-notice-provider";
 import { ReactSessionRuntime } from "@/react-app/domains/session/sync/runtime-sync";
 import { carryDraftBrowser } from "@/react-app/domains/session/panel/use-browser-presentation";
@@ -260,7 +264,7 @@ import {
 } from "@/react-app/domains/connections/provider-auth/cloud-provider-config";
 import { assignedModelOptions, mergeModelOptions } from "@/react-app/domains/connections/provider-auth/assigned-model-options";
 import { resolveNewChatModel, runtimeModelOptions } from "@/react-app/domains/models/catalog";
-import { CloudEngineCatalogContext, cloudEngineCatalogStatus } from "@/react-app/kernel/cloud-catalog-state";
+import { CloudEngineCatalogContext, cloudEngineCatalogStatus, isCloudCatalogOutage } from "@/react-app/kernel/cloud-catalog-state";
 import { pickerFallbackModels } from "@/react-app/domains/connections/provider-auth/live-provider-sync";
 import { withImportedModelMetadata, isAutoModel, isRetiredStarterModel, shouldSelectInitialAuto, starterModel, openWorkModelsLunaReplacement, EXPLICIT_MODEL_CHOICE_KEY } from "@/react-app/domains/models/model-catalog";
 import {
@@ -729,6 +733,9 @@ export function SessionRoute() {
     return createClient(engineRootEndpoint.opencodeBaseUrl, undefined, { token: engineRootEndpoint.token, mode: "openwork" });
   }, [engineRootEndpoint, opencodeClient]);
   const modelProfileId = useWorkspaceModelProfile();
+  const deviceDefault = useDeviceDefaultModel(modelProfileId);
+  const chatDefaultsFeature = useDesktopFeature("chatModelDefaults");
+  const chatDefaultsEnabled = Boolean(orgRestrictions.chatModelDefaults) || (denAuth.status === "signed_out" && chatDefaultsFeature);
   const workspaceDefaultScope = workspaceModelScope({ profileId: modelProfileId,
     workspaceId: selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId, opencodeBaseUrl, localRuntime: isDesktopRuntime() });
   const savedWorkspaceDefault = useWorkspaceDefaultModel(workspaceDefaultScope);
@@ -749,15 +756,12 @@ export function SessionRoute() {
   const appNewChatDefault = { orgDefault: orgNewTaskModel,
     appDefault: { model: local.prefs.defaultModel, variant: local.prefs.modelVariant ?? null } };
   const newChatDefault = newChatDefaultModel({ workspaceDefault, ...appNewChatDefault });
-  const sharedNewChatDefault = newChatDefaultModel({ workspaceDefault: savedWorkspaceDefault, ...appNewChatDefault });
   const configuredNewTaskModel = newChatDefault.model;
   const autoAccessWorkspace = { openworkServerClient: selectedWorkspaceEndpoint?.client ?? (engineRootEndpoint ? client : null),
     workspaceId: selectedWorkspaceEndpoint?.workspaceId ?? "" };
   const observedAutoSnapshot = useObservedAutoAccessSnapshot(autoAccessWorkspace);
   const observedAutoStatus = observedAutoSnapshot?.status === "success" ? observedAutoSnapshot.data : undefined;
   const autoChecking = isDesktopRuntime() && observedAutoSnapshot?.status !== "error" && !observedAutoStatus;
-  useWorkspaceDefaultModelSync({ endpoint: selectedWorkspaceEndpoint, connected: !selectedWorkspaceError,
-    model: modelForNewTask(sharedNewChatDefault.model, observedAutoStatus, autoChecking), variant: sharedNewChatDefault.variant, pending: autoChecking });
   const saveNewTaskModel = useCallback((model: ModelRef, variant: string | null, projectId: string | undefined) => {
     const scope = workspaceModelScope({ profileId: modelProfileId,
       workspaceId: selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId, opencodeBaseUrl, localRuntime: isDesktopRuntime() });
@@ -867,6 +871,7 @@ export function SessionRoute() {
     return {
       cloudCatalogState: catalog.state,
       cloudCatalogMessage: catalog.message,
+      cloudCatalogOutage: isCloudCatalogOutage(providerListQuery.error),
       onRetryCloudCatalog: catalog.retryable && opencodeClient ? retryEngineCatalog : undefined,
     };
   }, [opencodeBaseUrl, opencodeClient, providerListQuery.data, providerListQuery.error, providerListQuery.isPlaceholderData, retryEngineCatalog]);
@@ -1573,12 +1578,13 @@ export function SessionRoute() {
     providerListQuery.data,
     restrictToCloudProviders,
   ]);
-  const newTaskLunaReplacement = openWorkModelsLunaReplacement(configuredNewTaskModel, entitledModelOptions);
+  const newTaskLunaReplacement = chatDefaultsEnabled ? undefined : openWorkModelsLunaReplacement(configuredNewTaskModel, entitledModelOptions);
   useEffect(() => {
     if (newTaskLunaReplacement) replaceNewTaskModel(newTaskLunaReplacement);
   }, [newTaskLunaReplacement?.providerID, newTaskLunaReplacement?.modelID, replaceNewTaskModel]);
   const { query: initialAutoAccess } = useAutoAccess(entitledModelOptions.some(isAutoModel) || Boolean(configuredNewTaskModel && isAutoModel(configuredNewTaskModel)), autoAccessWorkspace);
   useEffect(() => {
+    if (chatDefaultsEnabled) return;
     if ((initialAutoAccess.isPending && initialAutoAccess.fetchStatus !== "idle") || freeAutoSwitchedOff(initialAutoAccess.data)) return;
     if (!isDesktopRuntime() || loading || selectedSessionId || workspaceDefault || workspaceSessionGroups.some((group) => group.status !== "ready")) return;
     const available = providerListModelEntitlementOptions(cloudProviderList ?? providerListQuery.data);
@@ -1590,7 +1596,7 @@ export function SessionRoute() {
       const starter = starterModel(available);
       if (starter) local.setPrefs((previous) => ({ ...previous, defaultModel: starter, modelVariant: null }));
     } catch {}
-  }, [initialAutoAccess.isPending, initialAutoAccess.fetchStatus, initialAutoAccess.data, cloudProviderList, providerListQuery.data, loading, selectedSessionId, sessionsByWorkspaceId, workspaceSessionGroups, local, workspaceDefault]);
+  }, [chatDefaultsEnabled, initialAutoAccess.isPending, initialAutoAccess.fetchStatus, initialAutoAccess.data, cloudProviderList, providerListQuery.data, loading, selectedSessionId, sessionsByWorkspaceId, workspaceSessionGroups, local, workspaceDefault]);
   const opencodeZenBlocked = checkDesktopRestriction({ restriction: "allowZenModel" });
   useEffect(() => {
     if (!opencodeZenBlocked || !providerAuthClient || !selectedWorkspaceId) return;
@@ -1599,18 +1605,18 @@ export function SessionRoute() {
     });
   }, [opencodeZenBlocked, providerAuthClient, selectedWorkspaceId, selectedWorkspaceRoot, sessionProviderAuthStore]);
   useEffect(() => {
-    if (!opencodeZenBlocked) return;
+    if (!opencodeZenBlocked || chatDefaultsEnabled) return;
     const current = local.prefs.defaultModel;
     if (current && current.providerID !== "opencode") return;
     const usable = entitledModelOptions.filter((option) => option.providerID !== "opencode");
     const replacement = starterModel(usable) ?? usable[0];
     if (replacement) local.setPrefs((previous) => ({ ...previous, defaultModel: { providerID: replacement.providerID, modelID: replacement.modelID }, modelVariant: null }));
-  }, [opencodeZenBlocked, entitledModelOptions, local]);
+  }, [opencodeZenBlocked, entitledModelOptions, local, chatDefaultsEnabled]);
   const openWorkModelsAvailable = hasOpenWorkModelsAvailable({
     providerConnectedIds,
     providers,
   });
-  const openWorkModelsSyncing = shouldShowOpenWorkModelsSyncing({
+  const openWorkModelsSyncing = !chatDefaultsEnabled && shouldShowOpenWorkModelsSyncing({
     entitled: openWorkModelsEntitled,
     available: openWorkModelsAvailable,
     workspaceReady: Boolean(selectedWorkspaceId && opencodeClient),
@@ -1636,13 +1642,16 @@ export function SessionRoute() {
     staleTime: 30_000,
     retry: false,
   });
+  const gatewayInventory = denAuth.isSignedIn && !cloudEngine ? sessionProviderAuthSnapshot.liveGatewayProviders : null;
   const modelPicker = useModelPicker({
     client: providerAuthClient,
     baseUrl: providerBaseUrl,
     workspaceRoot: selectedWorkspaceRoot,
     onOpen: handleModelPickerOpen,
+    keepFreeChoice: chatDefaultsEnabled,
     fallbackOptions: pickerFallbackOptions,
     importedProviders: sessionProviderAuthSnapshot.importedCloudProviders,
+    gatewayInventory,
     pendingProviders: gatewayConnectProviders,
     disabledProviders: disabledProviderIds,
     gatewayProviderIds,
@@ -1656,8 +1665,33 @@ export function SessionRoute() {
   const autoReady = !isDesktopRuntime() || initialAutoAccess.data?.state === "ready";
   const recent = currentDraftModel || workspaceDefault ? null : lastUsedModel;
   const preferred = currentDraftModel ?? newChatDefault;
-  const useHostedDefault = phoneAccount && !currentDraftModel && !workspaceDefault && !orgNewTaskModel && !recent;
+  const policyActive = chatDefaultsEnabled || modelPicker.actionOptions.some(option => option.start || option.problem);
+  const startOptions = useMemo(() => {
+    if (!policyActive) return null;
+    const deploymentId = cloudEngine ? liveProviders?.default?.openwork : undefined;
+    return {
+      device: chatDefaultsEnabled && !cloudEngine ? deviceDefault : null,
+      settings: orgRestrictions.chatModelDefaults,
+      configured: orgConfiguredDefaultModel,
+      deployment: deploymentId ? { model: { providerID: "openwork", modelID: deploymentId }, variant: null }
+        : { model: cloudEngine ? null : modelForNewTask(local.prefs.defaultModel, observedAutoStatus, autoChecking), variant: local.prefs.modelVariant ?? null },
+      options: modelPicker.actionOptions,
+      cloud: cloudEngine,
+      ready: Boolean(liveProviders) && !loading && !autoChecking && (cloudEngine || signedOut || cloudProviderSyncReady),
+    };
+  }, [policyActive, chatDefaultsEnabled, cloudEngine, liveProviders, deviceDefault, orgRestrictions.chatModelDefaults, orgConfiguredDefaultModel,
+    local.prefs.defaultModel, local.prefs.modelVariant, observedAutoStatus, autoChecking, modelPicker.actionOptions, loading, signedOut, cloudProviderSyncReady]);
+  const start = useMemo(() => startOptions ? resolveChatStart({ ...startOptions, project: projectDefault, workspace: savedWorkspaceDefault }) : undefined,
+    [startOptions, projectDefault, savedWorkspaceDefault]);
+  const chatOptions = useMemo(() => markChatStart(modelPicker.options, start), [modelPicker.options, start]);
+  const sharedNewChatDefault = startOptions ? resolveChatStart({ ...startOptions, workspace: savedWorkspaceDefault })
+    : newChatDefaultModel({ workspaceDefault: savedWorkspaceDefault, ...appNewChatDefault });
+  useWorkspaceDefaultModelSync({ endpoint: selectedWorkspaceEndpoint, connected: !selectedWorkspaceError,
+    model: modelForNewTask(sharedNewChatDefault.model, observedAutoStatus, autoChecking), variant: sharedNewChatDefault.variant,
+    pending: autoChecking || (startOptions !== null && !startOptions.ready) });
+  const useHostedDefault = Boolean(phoneAccount && !currentDraftModel && !workspaceDefault && !orgNewTaskModel && !recent);
   const { model: newTaskModel, variant: newTaskVariant } = useMemo(() => {
+    if (start) return currentDraftModel ?? start;
     const configured = { model: modelForNewTask(preferred.model, observedAutoStatus, autoChecking), variant: preferred.variant };
     if (useHostedDefault) {
       if (!liveProviders) return { model: null, variant: null };
@@ -1673,7 +1707,11 @@ export function SessionRoute() {
       configured, recent, signedOut, options: modelPicker.actionOptions, autoReady,
       connected: model => Boolean(connected.get(model.providerID)?.[model.modelID]),
     });
-  }, [signedOut, preferred.model, preferred.variant, recent, modelPicker.actionOptions, autoReady, liveProviders, observedAutoStatus, autoChecking, useHostedDefault]);
+  }, [start, currentDraftModel, signedOut, preferred.model, preferred.variant, recent, modelPicker.actionOptions, autoReady, liveProviders, observedAutoStatus, autoChecking, useHostedDefault]);
+  const startBlocked = Boolean(!currentDraftModel && start?.unavailable);
+  const chatModelSettings = useChatModelSettingsValue({ providers: gatewayInventory, start, allowLocal: chatDefaultsFeature });
+  const startMessage = chatStartMessage(currentDraftModel ? undefined : start,
+    newTaskModel ? modelPicker.actionOptions.find(option => sameChatModel(option, newTaskModel)) : undefined);
   const noConnectedModel = signedOut && !newTaskModel && Boolean(liveProviders)
     && !(initialAutoAccess.isPending && initialAutoAccess.fetchStatus !== "idle");
   const newTaskBehavior = useMemo(() => getModelBehaviorSummary(newTaskModel?.providerID ?? "",
@@ -1720,8 +1758,8 @@ export function SessionRoute() {
     selectedWorkspaceId,
   ]);
   useEffect(() => {
-    if (entitledOrgDefaultModel && !hasPendingGatewayModelSelection()) writeStoredDefaultModel(entitledOrgDefaultModel);
-  }, [entitledOrgDefaultModel]);
+    if (!policyActive && entitledOrgDefaultModel && !hasPendingGatewayModelSelection()) writeStoredDefaultModel(entitledOrgDefaultModel);
+  }, [entitledOrgDefaultModel, policyActive]);
   const modelRecoveryScope = JSON.stringify([sessionDraftScope, opencodeBaseUrl, selectedWorkspaceId]);
   const selectedSessionModelSelection = useSessionModelStore((state) =>
     (selectedSessionId ? state.bySessionId[selectedSessionId] ?? null : null),
@@ -1806,8 +1844,8 @@ export function SessionRoute() {
   }, [resolveCatalogModelAvailability, organizationRemovalConfirmed, activeComposerModel]);
   const organizationModelsEmpty = catalogOrganizationModelsEmpty
     && (!activeComposerModel || !isCloudManagedProviderKey(activeComposerModel.providerID) || organizationRemovalConfirmed);
-  const selectedModelUnavailable =
-    resolveModelAvailability(newTaskModel).status === "unavailable";
+  const selectedModelUnavailable = (!selectedSessionId && startBlocked) ||
+    resolveModelAvailability(selectedSessionId ? activeComposerModel : newTaskModel).status === "unavailable";
   const orgNewTaskModelUnavailable = Boolean(orgNewTaskModel && !workspaceDefault
     && resolveModelAvailability(orgNewTaskModel).status === "unavailable");
   useEffect(() => {
@@ -1822,7 +1860,7 @@ export function SessionRoute() {
 
   useEffect(() => {
     if (hasPendingGatewayModelSelection() || (isHostedPhone() && cloudEngine)) return;
-    if (!selectedModelUnavailableKey || activityRouteActive) {
+    if (!selectedModelUnavailableKey || activityRouteActive || (policyActive && !selectedSessionId)) {
       autoOpenedUnavailableModelRef.current = null;
       return;
     }
@@ -1856,7 +1894,7 @@ export function SessionRoute() {
     const connected = new Set(runtimeModelOptions(cloudProviderList ?? providerListQuery.data)
       .map((option) => `${option.providerID}/${option.modelID}`));
     const assigned = new Set(modelRemovalConfirmation.assignedModels.map((model) => `${model.providerID}/${model.modelID}`));
-    const candidates = modelPicker.actionOptions.filter((option) => !option.disabled && !option.gatewayAuthorization
+    const candidates = modelPicker.actionOptions.filter((option) => !option.disabled && !option.problem && !option.gatewayAuthorization
       && entitled.has(`${option.providerID}/${option.modelID}`) && connected.has(`${option.providerID}/${option.modelID}`)
       && (!isCloudManagedProviderKey(option.providerID) || assigned.has(`${option.providerID}/${option.modelID}`)));
     const previous = activeComposerModel
@@ -1870,7 +1908,7 @@ export function SessionRoute() {
     if (targetSessionId) useSessionModelStore.getState().setModel(targetSessionId, replacement, null);
     else replaceNewTaskModel(replacement);
     if (previous) useModelRecoveryStore.getState().record(recoveryChatKey, { previous, replacement });
-  }, [activityRouteActive, activeComposerModel, activeComposerTargetsSession, replaceNewTaskModel, cloudProviderList, cloudProviderSyncReady, denAuth.isSignedIn, entitledModelOptions, entitledOrgDefaultModel, providerListQuery.data, organizationModelsEmpty, resolveModelAvailability, selectedModelUnavailableKey, selectedSessionId, workspaceDefault, organizationRemovalConfirmed, recoveryChatKey, modelPicker.actionOptions, rememberedModelTitles, modelRemovalConfirmation.assignedModels]);
+  }, [policyActive, activityRouteActive, activeComposerModel, activeComposerTargetsSession, replaceNewTaskModel, cloudProviderList, cloudProviderSyncReady, denAuth.isSignedIn, entitledModelOptions, entitledOrgDefaultModel, providerListQuery.data, organizationModelsEmpty, resolveModelAvailability, selectedModelUnavailableKey, selectedSessionId, workspaceDefault, organizationRemovalConfirmed, recoveryChatKey, modelPicker.actionOptions, rememberedModelTitles, modelRemovalConfirmation.assignedModels]);
 
   const hasUsableModel = Boolean(activeComposerModel && !selectedModelUnavailable);
   const canCreateTask = Boolean(
@@ -2148,7 +2186,7 @@ export function SessionRoute() {
       gatewayCloudProviderIds,
       gatewayUsageProviderScope: sessionProviderAuthSnapshot.gatewayUsageProviderScope ?? null,
       modelPickerOpen: modelPicker.compactOpen,
-      modelOptions: modelPicker.options,
+      modelOptions: chatOptions,
       mediaAnalysisModelFor,
       modelUnavailable: selectedModelUnavailable,
       modelUnavailableMessage,
@@ -2498,7 +2536,7 @@ export function SessionRoute() {
     cloudOrganizationId,
     cloudBindingRevision,
     selectedWorkspaceEndpoint?.workspaceId,
-    modelPicker.options,
+    chatOptions,
     modelPicker.compactOpen,
     mediaAnalysisModelFor,
     handleOpenExtensions,
@@ -2983,8 +3021,9 @@ export function SessionRoute() {
       draftScope: sessionDraftScope,
       selectedModel: newTaskModel ?? { providerID: "", modelID: "" },
       modelOptions: pickerFallbackOptions,
-      modelUnavailable: noConnectedModel || resolveModelAvailability(newTaskModel).status === "unavailable",
-      modelUnavailableMessage: noConnectedModel ? t("models.no_models_available") : modelUnavailableMessage,
+      modelUnavailable: startBlocked || noConnectedModel || resolveModelAvailability(newTaskModel).status === "unavailable",
+      modelUnavailableMessage: startBlocked ? startMessage : noConnectedModel ? t("models.no_models_available") : modelUnavailableMessage,
+      modelNotice: startBlocked ? null : startMessage,
       modelRecoveryScope,
       organizationModelsEmpty,
       onRefreshOrganizationModels: refreshOrganizationModelAccess,
@@ -3052,6 +3091,8 @@ export function SessionRoute() {
     modelUnavailableMessage,
     modelRecoveryScope,
     noConnectedModel,
+    startMessage,
+    startBlocked,
     newTaskModel,
     newTaskVariant,
     newTaskBehavior.label,
@@ -3183,12 +3224,15 @@ export function SessionRoute() {
     }
     const scope = workspaceModelScope({ profileId: modelProfileId, workspaceId: endpoint.workspaceId,
       opencodeBaseUrl: endpoint.opencodeBaseUrl, localRuntime: isDesktopRuntime() });
-    const { model, variant } = newChatDefaultModel({ workspaceDefault: readWorkspaceDefaultModel(projectModelScope(scope, projectId)) ?? readWorkspaceDefaultModel(scope),
+    const { model, variant } = startOptions ? resolveChatStart({ ...startOptions,
+      project: readWorkspaceDefaultModel(projectModelScope(scope, projectId)), workspace: readWorkspaceDefaultModel(scope),
+      cloud: isCloudEngineBaseUrl(endpoint.opencodeBaseUrl), ready: startOptions.ready && endpoint.workspaceId === selectedWorkspaceEndpoint?.workspaceId,
+    }) : newChatDefaultModel({ workspaceDefault: readWorkspaceDefaultModel(projectModelScope(scope, projectId)) ?? readWorkspaceDefaultModel(scope),
       orgDefault: orgDefaultModelForEngine(orgConfiguredDefaultModel, endpoint.opencodeBaseUrl),
       appDefault: { model: local.prefs.defaultModel, variant: local.prefs.modelVariant ?? null } });
     const availableModel = modelForNewTask(model, observedAutoStatus, autoChecking);
     if (availableModel?.providerID && availableModel.modelID && !isRetiredStarterModel(availableModel)) useSessionModelStore.getState().setModel(sessionId, availableModel, variant);
-  }, [newTaskModel, newTaskVariant, newChatProjectId, selectedWorkspaceEndpoint?.workspaceId, engineRootEndpoint, local.prefs.defaultModel, local.prefs.modelVariant, modelProfileId, observedAutoStatus, autoChecking, orgConfiguredDefaultModel]);
+  }, [startOptions, newTaskModel, newTaskVariant, newChatProjectId, selectedWorkspaceEndpoint?.workspaceId, engineRootEndpoint, local.prefs.defaultModel, local.prefs.modelVariant, modelProfileId, observedAutoStatus, autoChecking, orgConfiguredDefaultModel]);
 
   const handleCreateTaskInWorkspaceWithOpenMode = useCallback(async (
     workspaceId: string,
@@ -3223,6 +3267,7 @@ export function SessionRoute() {
       const created = await withTransientEngineRetry({
         load: () => createRouteSessionOnEngine(endpoint, workspace.path?.trim() || undefined, sideChatLinkFor(sideChatOwner, workspaceId, parentSideChatsEnabled), {
           requireSideChatLink: parentSideChatsEnabled && Boolean(sideChatOwner),
+          cloudModel: source === "agent_chat" ? null : newTaskModel,
         }),
         retryDelaysMs: TASK_CREATE_RETRY_DELAYS_MS,
         onRetry: (attempt) => {
@@ -3323,7 +3368,7 @@ export function SessionRoute() {
       }
       return null;
     }
-  }, [applyWorkspaceDefaultToSession, chatProjectId, developerMode, endpointForWorkspace, loading, navigateToWorkspaceSession, newTaskAgent, parentSideChatsEnabled, refreshCloudProviderSync, refreshRouteState, reloadWorkspaceSessions, rememberPendingCreatedSession, retryingWorkspaceIds, selectedWorkspaceId, sideChatLinkFor, workspaces]);
+  }, [applyWorkspaceDefaultToSession, chatProjectId, developerMode, endpointForWorkspace, loading, navigateToWorkspaceSession, newTaskAgent, newTaskModel, parentSideChatsEnabled, refreshCloudProviderSync, refreshRouteState, reloadWorkspaceSessions, rememberPendingCreatedSession, retryingWorkspaceIds, selectedWorkspaceId, sideChatLinkFor, workspaces]);
 
   const handleCreateTaskInWorkspace = useCallback((workspaceId: string) => {
     openNewSessionDraft({ workspaceId }, navigate);
@@ -4571,6 +4616,7 @@ export function SessionRoute() {
       selectedWorkspaceRoot={selectedWorkspaceRoot}
     >
     <ModelPickerMediaContext.Provider value={modelPicker.mediaCapabilities}>
+    <ChatModelContext.Provider value={chatModelSettings}>
     <GatewayModelAccessProvider
       providers={gatewayConnectProviders}
       disabledProviders={disabledProviderIds}
@@ -4947,6 +4993,7 @@ export function SessionRoute() {
             if (parentSideChatsEnabled && destination.parent && !link) throw new Error(t("session_management.side_chat_parent_unavailable"));
             return createRouteSessionOnEngine(workspaceEndpoint, currentWorkspace.path?.trim() || undefined, link, {
               requireSideChatLink: parentSideChatsEnabled && Boolean(destination.parent),
+              cloudModel: newTaskModel,
             });
           }, (created) => {
             const current = usePendingConversationStore.getState().conversations[pending.id];
@@ -5127,7 +5174,7 @@ export function SessionRoute() {
       onOpenDashboard={() => navigate(dashboardRoute())}
       dashboardLabel={artifactsLabel}
       onCreateWorkspace={handleOpenCreateWorkspace}
-      modelOptions={commandPaletteModelOptions(paletteModelCatalog, modelPicker.actionOptions)}
+      modelOptions={commandPaletteModelOptions(paletteModelCatalog, markChatStart(modelPicker.actionOptions, start))}
       selectedModel={paletteSelectedModel}
       selectedModelBehavior={paletteSelectedModelBehavior}
       onSelectModel={(next, behavior) => {
@@ -5167,7 +5214,7 @@ export function SessionRoute() {
     />
     <ModelPickerModal
       open={modelPicker.open}
-      options={modelPicker.options}
+      options={chatOptions}
       knownOptions={modelPicker.knownOptions}
       organizationModelsEmpty={organizationModelsEmpty}
       organizationModelsSettingsUrl={organizationModelsSettingsUrl}
@@ -5249,6 +5296,7 @@ export function SessionRoute() {
       restrictToCloud={restrictToCloudProviders}
     />
     </GatewayModelAccessProvider>
+    </ChatModelContext.Provider>
     </ModelPickerMediaContext.Provider>
     </WorkspaceProvider>
   );

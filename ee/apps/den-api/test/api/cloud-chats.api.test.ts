@@ -298,6 +298,9 @@ test("an admin can independently disable a member's Web access", async () => {
 })
 
 test("invalid Cloud requests cannot choose another runtime, mix desktop refs into status or smuggle picker scope", async () => {
+  const missing = await send("POST", path, { ...chat, modelId: "other" })
+  expectStatus(missing, 409)
+  assert.equal(field(missing.body, "error"), "model_not_available")
   for (const body of [{ ...chat, workerId: "other" }, { ...chat, prompt: "Run" }, { ...chat, title: "   " }, { ...chat, sessionId: "../x" }]) {
     expectStatus(await send("POST", path, body), 400)
   }

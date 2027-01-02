@@ -12,7 +12,12 @@ import type { ConfigProvidersResponse, ProviderListResponse } from "@opencode-ai
 export const PROVIDER_LIST_CACHE_MS = 5 * 60 * 1000;
 const PROVIDER_LIST_QUERY_ROOT = ["opencode-provider-list"] as const;
 const PROVIDER_CATALOG_QUERY_ROOT = ["opencode-provider-catalog"] as const;
+const GATEWAY_ASSIGNMENTS_QUERY_ROOT = ["pre-workspace-gateway-models"] as const;
 const SAVED_PROVIDER_LIST_PREFIX = "openwork.providerList.v1:";
+
+export function gatewayAssignmentsQueryKey(organizationId: string) {
+  return [...GATEWAY_ASSIGNMENTS_QUERY_ROOT, organizationId] as const;
+}
 
 export type ConnectedProviderSnapshot = Array<{
   id: string;
@@ -62,6 +67,7 @@ export async function refreshProviderListQueries(queryClient: QueryClient) {
 export function clearProviderListQueries(queryClient: QueryClient) {
   queryClient.removeQueries({ queryKey: PROVIDER_LIST_QUERY_ROOT });
   queryClient.removeQueries({ queryKey: PROVIDER_CATALOG_QUERY_ROOT });
+  queryClient.removeQueries({ queryKey: GATEWAY_ASSIGNMENTS_QUERY_ROOT });
   connectedProviderSnapshots.clear();
   connectedProviderSnapshotChanges.clear();
   clearSavedProviderLists();

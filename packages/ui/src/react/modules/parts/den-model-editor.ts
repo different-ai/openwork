@@ -1,6 +1,22 @@
 import type { Glyph } from "../contract"
 
 export type Parts = {
+  /** @preserve */
+  "dashboard.gateway.editor.save": { disabled: boolean; saving: boolean }
+  /** @preserve */
+  "dashboard.gateway.custom.url": { disabled: boolean }
+  /** @preserve */
+  "dashboard.gateway.custom.save": { disabled: boolean; saving: boolean }
+  /** @preserve */
+  "dashboard.gateway.editor.credentials.shared": { named: boolean }
+  /** @preserve */
+  "dashboard.gateway.editor.credentials.key": { disabled: boolean; editing: boolean }
+  /** @preserve */
+  "dashboard.gateway.editor.credentials.warning": { problem: string }
+  /** @preserve */
+  "dashboard.gateway.editor.credentials.replace": { disabled: boolean }
+  /** @preserve */
+  "dashboard.gateway.editor.credentials.result": { saved: boolean }
   "dashboard.gateway.editor.credentials.persistent": {}
   /** @preserve */
   "dashboard.gateway.editor.credentials.heading": { label: string }

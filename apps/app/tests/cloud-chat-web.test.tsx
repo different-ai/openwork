@@ -192,6 +192,7 @@ test("task deep links verify the command, open a remote thread, and survive back
 
 test("starting on a registered computer explains its limits and opens a task instead of a Cloud chat", async () => {
   const view = fixture()
+  view.cloudComposer.mockRejectedValue(new Error("Cloud catalog offline"))
   const draftKey = JSON.stringify(["new-cloud-chat", scope])
   const createChat = spyOn(view.client, "createCloudChat")
   const start = spyOn(view.client, "startRegisteredSession").mockResolvedValue({
@@ -207,11 +208,13 @@ test("starting on a registered computer explains its limits and opens a task ins
   try {
     await view.mount("/cloud-chats")
     await settle(() => Boolean(view.main()?.querySelector("header")?.textContent?.includes("Choose Studio tower")))
+    await settle(() => Boolean(view.main()?.querySelector('button[aria-label="Models unavailable"]')))
     await view.click("Choose Studio tower")
     expect(view.main()?.querySelector("[data-cloud-start-composer]")?.textContent).toContain(
       "Runs a new session on Studio tower with its default model. Text only.",
     )
     expect(view.main()?.querySelector('button[aria-label="Change model"]')).toBeNull()
+    expect(view.main()?.querySelector('button[aria-label="Models unavailable"]')).toBeNull()
     const sendLabel = t("composer.run_task")
     await settle(() => Boolean(view.main()?.querySelector(`button[aria-label="${sendLabel}"]:not([disabled])`)))
     await view.click(sendLabel)
@@ -225,6 +228,47 @@ test("starting on a registered computer explains its limits and opens a task ins
   } finally {
     await view.cleanup()
     useComposerStateStore.getState().clearSession(draftKey)
+  }
+})
+
+test.each([true, false])("a new chat stays blocked and only a temporary outage allows a follow-up on the saved model (retryable: %s)", async retryable => {
+  const view = fixture()
+  const followUp = JSON.stringify(["cloud-thread", scope, `cloud:${sessionId}`])
+  const fresh = JSON.stringify(["new-cloud-chat", scope])
+  const draft = "Keep working on the plan"
+  useComposerStateStore.getState().setDraft(followUp, draft)
+  useComposerStateStore.getState().setDraft(fresh, draft)
+  view.status.mockResolvedValue({ retryAfterMs: null, threads: [{
+    ref: sessionId, changed: true, version: "v1", state: "idle", target: "cloud",
+    sessionId, title, workspaceId: null, waitingFor: null, computerId: null, computerLabel: null,
+    pending: null, observedAt: 1, messageCount: null, preview: null, error: null,
+  }] })
+  view.cloudComposer.mockRejectedValue(Object.assign(new den.DenApiError(503, "cloud_catalog_unavailable", "Catalog offline"), { retryable }))
+  view.action.mockImplementation(async (_org, action, input) => action === "send"
+    ? { state: "accepted", sessionId, messageId: input.messageId }
+    : { target: "cloud", sessionId, title, messages: [] })
+  const sendLabel = t("composer.run_task")
+  const send = () => view.main()?.querySelector<HTMLButtonElement>(`button[aria-label="${sendLabel}"]`)
+  const pickerOffline = () => Boolean(view.main()?.querySelector('button[aria-label="Models unavailable"]'))
+  try {
+    await view.mount("/cloud-chats")
+    await settle(pickerOffline)
+    expect(send()?.disabled).toBe(true)
+    await view.click(title)
+    await settle(() => pickerOffline() && send()?.disabled === !retryable)
+    const sends = () => view.action.mock.calls.filter(([, action]) => action === "send")
+    await view.click(sendLabel)
+    if (!retryable) {
+      expect(sends()).toHaveLength(0)
+      return
+    }
+    await settle(() => sends().length === 1)
+    expect(sends()[0]?.[2]).toMatchObject({ cloudChat: true, sessionId, prompt: draft })
+    expect(sends()[0]?.[2]).not.toHaveProperty("model")
+  } finally {
+    await view.cleanup()
+    useComposerStateStore.getState().clearSession(followUp)
+    useComposerStateStore.getState().clearSession(fresh)
   }
 })
 

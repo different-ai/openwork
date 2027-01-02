@@ -2,13 +2,14 @@ import { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
 import type { CloudChatTurn } from "@openwork/types/den/remote-sessions";
+import { chatStartMessage } from "@/react-app/kernel/chat-defaults";
 
 import { readDenSettings, type DenExternalMcpConnection } from "@/app/lib/den";
 import type { ModelRef, SlashCommandOption } from "@/app/types";
 import { encodeConnectorToken, skillSlashCommandName } from "@/react-app/kernel/capability-draft";
 import { cloudTurnContext } from "@/react-app/kernel/cloud-chat-send";
 import { getVerifiedDenIdentity, subscribeVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
-import { canRetryCloudCatalog, cloudCatalogStatus } from "@/react-app/kernel/cloud-catalog-state";
+import { canRetryCloudCatalog, cloudCatalogStatus, isCloudCatalogOutage } from "@/react-app/kernel/cloud-catalog-state";
 import { cloudRunsQuery } from "../remote-threads/cloud-runs-query";
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope";
 import { useCloudChatAccess } from "../status/use-desktop-feature";
@@ -153,14 +154,17 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
   const historyFailed = checkHistory && (!runQuery.available || history.isError || history.data === false);
   const sessionModelId = !checkHistory ? null : history.isError || history.data === false ? undefined : history.data;
   const choice = cloudModelChoice(modelOptions, catalog?.modelId, explicitModelId, sessionModelId);
-  const ready = Boolean(choice.option && advertisedAgents);
+  const useStoredModel = Boolean(accountActive && sessionId && isCloudCatalogOutage(options.error));
+  const ready = useStoredModel || Boolean(choice.option && advertisedAgents);
   const modelCatalog = catalog && choice.empty ? cloudCatalogStatus({ hasModels: false }) : cloudCatalogStatus({
     hasModels: catalog ? true : undefined,
     error: accountActive ? options.error : null,
   });
   const catalogMessage = accountUnavailable ? "Cloud chats aren’t available for this account." : modelCatalog.message;
-  const error = catalogMessage ?? (historyFailed ? "Couldn’t verify this chat’s model. Retry or choose another model."
-    : choice.unavailable ? "This chat’s model is no longer available. Choose another model." : null);
+  const error = useStoredModel ? null : catalogMessage ?? (historyFailed ? "Couldn’t verify this chat’s model. Retry or choose another model."
+    : choice.unavailable ? catalog?.start?.locked && !sessionId && !explicitModelId
+      ? "The locked default is unavailable. Change model for this chat."
+      : "This chat’s model is unavailable. Change model for this chat." : null);
   const retryCatalog = accountActive && modelCatalog.retryable ? async () => {
     await options.refetch({ cancelRefetch: false });
   } : undefined;
@@ -204,13 +208,15 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
     };
   }, [accountActive, baseUrl, authToken, client, organizationId, scope]);
 
-  const turn: Pick<CloudChatTurn, "agent" | "model"> = ready && choice.option
-    ? { agent, model: { providerId: CLOUD_MODEL_PROVIDER, modelId: choice.option.modelID } } : {};
+  const turnModelId = useStoredModel ? explicitModelId : choice.option?.modelID;
+  const turn: Pick<CloudChatTurn, "agent" | "model"> = ready
+    ? { agent, ...(turnModelId ? { model: { providerId: CLOUD_MODEL_PROVIDER, modelId: turnModelId } } : {}) } : {};
   return {
     settings: {
       cloudModelCatalog: true,
       cloudCatalogState: accountUnavailable ? "error" as const : modelCatalog.state,
       cloudCatalogMessage: catalogMessage,
+      cloudCatalogOutage: useStoredModel,
       onRetryCloudCatalog: retryCatalog,
       cloudConnectorFilter: cloudComposerConnectorAvailable,
       selectedModel: choice.option ?? CLOUD_MODEL_PENDING,
@@ -226,6 +232,8 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
       },
       modelUnavailable: active && !ready && Boolean(error),
       modelUnavailableMessage: error,
+      modelNotice: chatStartMessage(!explicitModelId && !sessionId && catalog?.start
+        ? { ...catalog.start, model: choice.option ?? null, variant: null } : undefined, choice.option),
       onRefreshOrganizationModels: retryCatalog ?? (accountActive && historyFailed
         ? async () => { await history.refetch({ cancelRefetch: false }); }
         : undefined),
@@ -255,7 +263,7 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
       let changed = false;
       const unsubscribe = subscribeVerifiedDenIdentity(() => { changed = true; });
       try {
-        const prompt = await resolveCloudComposerPrompt(submitted, resolved, { ...inventory, legacySkillContext: !catalog?.models });
+        const prompt = await resolveCloudComposerPrompt(submitted, resolved, { ...inventory, legacySkillContext: !useStoredModel && !catalog?.models });
         if (changed) throw new Error("Your OpenWork account changed. Return to the original account to retry.");
         inventory.assertCurrent();
         if (checkHistory && !runQuery.isCurrent()) throw new Error("Couldn’t verify this chat’s model. Try again.");

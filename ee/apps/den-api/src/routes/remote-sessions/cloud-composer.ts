@@ -70,6 +70,7 @@ export function registerCloudComposerRoutes<T extends { Variables: Partial<Organ
         }
         const options = cloudChatComposerSchema.parse({
           modelId: catalog.modelId,
+          start: catalog.start,
           agents: ["build", "plan"],
           ...(catalog.modelId.startsWith("gwm_") || models.some(model => model.provider) ? { models: models.map(publicCatalogModel) } : {}),
         })

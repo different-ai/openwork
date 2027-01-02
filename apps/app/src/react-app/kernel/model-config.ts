@@ -100,6 +100,25 @@ export function useWorkspaceDefaultModel(scope: WorkspaceModelScope | null) {
   return useSavedModelChoice(workspaceDefaultModelKey(scope));
 }
 
+function deviceDefaultKey(profileId: string | null) {
+  return profileId ? `openwork.deviceDefaultModel.v1.${JSON.stringify(profileId)}` : null;
+}
+
+export function useDeviceDefaultModel(profileId: string | null) {
+  return useSavedModelChoice(deviceDefaultKey(profileId));
+}
+
+export function saveDeviceDefaultModel(profileId: string | null, model: ModelRef | null) {
+  const key = deviceDefaultKey(profileId);
+  if (!key) return false;
+  if (model) return saveModelChoice(key, model, null);
+  try {
+    window.localStorage.removeItem(key);
+    window.dispatchEvent(new Event(workspaceDefaultModelChangedEvent));
+    return true;
+  } catch { return false; }
+}
+
 export function useLastUsedModel(scope: WorkspaceModelScope | null) {
   return useSavedModelChoice(lastUsedModelKey(scope));
 }

@@ -127,7 +127,7 @@ async function requestCell(
       const bytes = await readBoundedBody(response.body, CELL_ERROR_BODY_LIMIT, signal)
       const body: unknown = bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null
       if (body && typeof body === "object" && "error" in body && body.error === CATALOG_UNAVAILABLE.error) {
-        return Response.json(CATALOG_UNAVAILABLE, { status: 503 })
+        return Response.json({ ...CATALOG_UNAVAILABLE, retryable: "retryable" in body && body.retryable === true }, { status: 503 })
       }
     } catch {
       init?.signal?.throwIfAborted()
@@ -355,14 +355,25 @@ function threadClient(config: CellConfig, owner: string, scope: Scope, loadCatal
       return requestCell(config, owner, `${url.pathname.slice(ENGINE_PREFIX.length)}${url.search}`, init)
     },
   })
-  if (!managed) return client
   return {
     ...client,
     async createThread(input) {
-      if (input.model) return client.createThread(input)
       input.signal?.throwIfAborted()
-      const { modelId } = await loadCatalog(scope)
+      if (!managed) {
+        if (input.model && (input.model.providerId !== "openwork" || input.model.modelId !== config.modelId)) {
+          throw Object.assign(new Error(MODEL_NOT_AVAILABLE.message), { code: MODEL_NOT_AVAILABLE.error })
+        }
+        return client.createThread(input)
+      }
+      const { modelId, models, start } = await loadCatalog(scope)
       input.signal?.throwIfAborted()
+      if (input.model) {
+        if (input.model.providerId !== "openwork" || !models.some(model => model.id === input.model?.modelId)) {
+          throw Object.assign(new Error(MODEL_NOT_AVAILABLE.message), { code: MODEL_NOT_AVAILABLE.error })
+        }
+        return client.createThread(input)
+      }
+      if (start?.unavailable) throw Object.assign(new Error("Change model to start this chat."), { code: "model_not_available" })
       return client.createThread({ ...input, model: { providerId: "openwork", modelId } })
     },
   }
@@ -382,6 +393,7 @@ export function chatCellDeps(
         return Response.json({ error: "attachments_denied", message: "Your organization does not allow attachments here." }, { status: 403 })
       }
       let modelId: string | undefined
+      let requireStoredModel: true | undefined
       if (model) {
         const config = cellConfig()
         if (model.providerId !== "openwork" || (model.variant !== undefined && !persistentVariantSchema.safeParse(model.variant).success)) {
@@ -418,7 +430,12 @@ export function chatCellDeps(
                 retryable: false,
               }, { status: 503 })
             }
-            return Response.json(CATALOG_UNAVAILABLE, { status: 503 })
+            if (code !== "cloud_catalog_unavailable" || model.variant !== undefined || !(error instanceof Error)
+              || !("status" in error && error.status === 503 && "retryable" in error && error.retryable === true)) {
+              return Response.json(CATALOG_UNAVAILABLE, { status: 503 })
+            }
+            modelId = model.modelId
+            requireStoredModel = true
           }
         } else if (model.variant !== undefined || model.modelId !== config?.modelId) {
           return Response.json(MODEL_NOT_AVAILABLE, { status: 409 })
@@ -435,7 +452,7 @@ export function chatCellDeps(
       return chatCellRequest(scope, `/api/session/${sessionId}/prompt`, {
         method: "POST",
         body: JSON.stringify({
-          id: messageId, text: prompt, expectedBindingRevision, continueAfterMessageId, files, imagePreviews, agent, documentText, promptContext, modelId,
+          id: messageId, text: prompt, expectedBindingRevision, continueAfterMessageId, files, imagePreviews, agent, documentText, promptContext, modelId, requireStoredModel,
           modelVariant: model?.variant, delivery: model?.variant && delivery === "steer" ? "queue" : delivery,
         }),
         signal: scope.signal,

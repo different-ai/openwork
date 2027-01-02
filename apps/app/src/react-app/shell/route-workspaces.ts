@@ -2,13 +2,13 @@ import type { Session } from "@opencode-ai/sdk/v2/client";
 
 import { describeOpencodeConfigError } from "@openwork/types/opencode-config-error";
 import { createClient, unwrap } from "@/app/lib/opencode";
-import { createClientV2, isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapter";
+import { createClientV2, isCloudEngineBaseUrl, isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapter";
 import { sessionWorkHeld } from "@/app/lib/opencode-interruption";
 import { deleteNativeSession } from "@/app/lib/opencode-session-native";
 import { OpenworkServerError, type OpenworkWorkspaceInfo } from "@/app/lib/openwork-server";
 import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
 import type { WorkspaceInfo } from "@/app/lib/desktop-types";
-import type { WorkspaceSessionGroup } from "@/app/types";
+import type { ModelRef, WorkspaceSessionGroup } from "@/app/types";
 import type { SessionLink } from "@openwork/types/session-link";
 import {
   normalizeDirectoryPath,
@@ -68,7 +68,7 @@ export async function createRouteSessionOnEngine(
   endpoint: ResolvedWorkspaceEndpoint,
   directory?: string,
   link?: SessionLink,
-  options?: { requireSideChatLink?: boolean },
+  options?: { requireSideChatLink?: boolean; cloudModel?: ModelRef | null },
 ): Promise<{ session: Session; endpoint: ResolvedWorkspaceEndpoint }> {
   const native = await routeSessionEndpoint(endpoint);
   if (options?.requireSideChatLink) {
@@ -79,7 +79,9 @@ export async function createRouteSessionOnEngine(
   }
   if (isOpencodeV2BaseUrl(native.opencodeBaseUrl)) {
     const client = createClientV2(native.opencodeBaseUrl, directory, { token: native.token });
-    return { session: unwrap(await client.session.create({ directory, ...(link ? { link } : {}) })), endpoint: native };
+    const model = !link && isCloudEngineBaseUrl(native.opencodeBaseUrl) ? options?.cloudModel : null;
+    return { session: unwrap(await client.session.create({ directory, ...(link ? { link } : {}),
+      ...(model ? { model: { providerID: model.providerID, id: model.modelID } } : {}) })), endpoint: native };
   }
   const client = createClient(native.opencodeBaseUrl, directory, { token: native.token, mode: "openwork" });
   return { session: unwrap(await client.session.create({ directory })), endpoint: native };

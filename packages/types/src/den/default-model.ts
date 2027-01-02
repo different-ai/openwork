@@ -1,8 +1,8 @@
 import { z } from "zod"
 
 /**
- * The model new desktop chats start with, chosen by organization admins for
- * everyone and optionally per team (OpenCode v2 engine only).
+ * The model new chats start with, chosen by organization admins for
+ * everyone and optionally per team.
  * Members can still change the model in each chat.
  *
  * A choice names a provider the way the desktop does: `openwork` for OpenWork
@@ -79,6 +79,7 @@ export type DefaultModelTeam = z.infer<typeof defaultModelTeamSchema>
 export const defaultModelSettingsSchema = z
   .object({
     everyone: defaultModelChoiceSchema.nullable(),
+    locked: z.boolean().optional(),
     teams: z.array(defaultModelTeamSchema),
     canEdit: z.boolean(),
   })
@@ -88,10 +89,57 @@ export type DefaultModelSettings = z.infer<typeof defaultModelSettingsSchema>
 export const defaultModelWriteSchema = z
   .object({
     model: defaultModelChoiceSchema.nullable(),
+    locked: z.boolean().optional(),
   })
   .strict()
   .meta({ ref: "DefaultModelWrite" })
 export type DefaultModelWrite = z.infer<typeof defaultModelWriteSchema>
+
+export const personalChatModelSchema = z.strictObject({
+  model: defaultModelChoiceSchema.nullable(),
+}).meta({ ref: "PersonalChatModel" })
+export type PersonalChatModel = z.infer<typeof personalChatModelSchema>
+
+export type ChatModelCandidate = {
+  model: DefaultModelChoice
+  source: "personal" | "team" | "organization"
+  teamName?: string
+  ordered?: boolean
+}
+
+export type ChatModelPolicy = {
+  locked: boolean
+  candidates: ChatModelCandidate[]
+}
+
+/** An ordered list replaces the single setting only at the scope that owns it. */
+export function chatModelPolicy(input: {
+  personal: DefaultModelChoice | null
+  everyone: DefaultModelChoice | null
+  locked: boolean
+  teams: readonly { id: string; name: string; model: DefaultModelChoice | null }[]
+  rules: readonly { experience: string; teamId: string | null; models: readonly DefaultModelChoice[] }[]
+}): ChatModelPolicy {
+  if (input.locked && input.everyone) return { locked: true, candidates: [{ model: input.everyone, source: "organization" }] }
+  const candidates: ChatModelCandidate[] = []
+  if (input.personal) candidates.push({ model: input.personal, source: "personal" })
+  const choices = (teamId: string | null, model: DefaultModelChoice | null): Pick<ChatModelCandidate, "model" | "ordered">[] => {
+    const rule = input.rules.find(rule => rule.experience === "desktop" && rule.teamId === teamId)
+    return rule ? rule.models.map(model => ({ model, ordered: true })) : model ? [{ model }] : []
+  }
+  const teams = input.teams.map(team => ({ ...team, list: choices(team.id, team.model) }))
+    .filter(team => team.list.length).sort((a, b) => a.name.localeCompare(b.name))
+  const first = teams[0]
+  if (first && teams.every(team => team.list.length === first.list.length
+    && team.list.every((item, i) => sameDefaultModel(item.model, first.list[i]?.model)))) {
+    for (const [index, item] of first.list.entries()) {
+      const ordered = teams.some(team => team.list[index]?.ordered)
+      candidates.push({ model: item.model, source: "team", teamName: first.name, ...(ordered && { ordered }) })
+    }
+  }
+  for (const item of choices(null, input.everyone)) candidates.push({ ...item, source: "organization" })
+  return { locked: false, candidates }
+}
 
 export type ResolvedDefaultModel = {
   model: DefaultModelChoice

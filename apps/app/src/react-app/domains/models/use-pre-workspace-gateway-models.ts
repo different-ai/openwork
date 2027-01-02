@@ -1,25 +1,31 @@
-import { useCallback } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { createDenClient, readDenSettings } from "@/app/lib/den";
+import { createDenClient, type DenOrgUsableGatewayProvider } from "@/app/lib/den";
+import { readGatewayUsageScope, subscribeGatewayUsageScope } from "@/app/lib/gateway-usage-scope";
+import type { ModelOption } from "@/app/types";
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider";
+import { gatewayAssignmentsQueryKey } from "@/react-app/infra/provider-list-query";
 import { assignedGatewayModelOptions } from "../connections/provider-auth/assigned-model-options";
+import { personalDefaultOptions } from "./catalog";
 
 const NO_MODELS: ReturnType<typeof assignedGatewayModelOptions> = [];
 
-export function usePreWorkspaceGatewayModels(input: { enabled: boolean; sessionVersion: number }) {
+export function usePreWorkspaceGatewayModels(input: { enabled: boolean; sessionVersion?: number }) {
   const auth = useDenAuth();
-  const settings = readDenSettings();
+  const scope = useSyncExternalStore(subscribeGatewayUsageScope, readGatewayUsageScope, readGatewayUsageScope);
   const identity = auth.verifiedIdentity;
-  const enabled = input.enabled && auth.isSignedIn && Boolean(settings.authToken?.trim())
-    && Boolean(identity?.principalId) && identity?.organizationId === settings.activeOrgId;
+  const authorized = auth.isSignedIn && Boolean(scope.token?.trim())
+    && Boolean(identity?.principalId) && identity?.organizationId === scope.organizationId;
+  const enabled = input.enabled && authorized;
   const query = useQuery({
-    queryKey: ["pre-workspace-gateway-models", settings.baseUrl, identity?.principalId ?? "",
-      identity?.organizationId ?? "", input.sessionVersion],
-    queryFn: async () => {
-      if (!identity || !settings.authToken) return [];
-      const providers = await createDenClient({ baseUrl: settings.baseUrl, token: settings.authToken })
+    queryKey: [...gatewayAssignmentsQueryKey(identity?.organizationId ?? ""), scope.generation,
+      identity?.principalId ?? "", input.sessionVersion ?? 0],
+    queryFn: async ({ signal }) => {
+      if (!identity || !scope.token || scope !== readGatewayUsageScope()) return [];
+      const providers = await createDenClient({ baseUrl: scope.baseUrl, apiBaseUrl: scope.apiBaseUrl, token: scope.token })
         .listOrgUsableGatewayProviders(identity.organizationId);
-      return assignedGatewayModelOptions(providers);
+      signal.throwIfAborted();
+      return scope === readGatewayUsageScope() ? assignedGatewayModelOptions(providers) : [];
     },
     enabled,
     gcTime: 0,
@@ -30,5 +36,17 @@ export function usePreWorkspaceGatewayModels(input: { enabled: boolean; sessionV
   const refresh = useCallback(async () => {
     if (enabled) await refetch();
   }, [enabled, refetch]);
-  return { options: enabled && !query.isError ? query.data ?? NO_MODELS : NO_MODELS, refresh };
+  return { options: enabled && !query.isError ? query.data ?? NO_MODELS : NO_MODELS, authorized, refresh };
+}
+
+export function usePersonalDefaultOptions(input: {
+  enabled: boolean;
+  inventory: readonly DenOrgUsableGatewayProvider[] | null;
+  options: readonly ModelOption[];
+  disabledProviders: readonly string[];
+}) {
+  const pending = usePreWorkspaceGatewayModels({ enabled: input.enabled && !input.inventory });
+  if (!input.enabled) return input.options;
+  const assigned = pending.authorized && input.inventory ? assignedGatewayModelOptions(input.inventory) : pending.options;
+  return personalDefaultOptions(input.options, assigned, input.disabledProviders);
 }

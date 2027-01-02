@@ -130,6 +130,9 @@ function checkedCatalog(catalog) {
         ...(persistent ? { persistent } : {}),
         ...(behaviors.length ? { behaviors } : {}),
         ...(provider === undefined ? {} : { provider }),
+        ...(typeof model.providerName === "string" && model.providerName.length <= 240 ? { providerName: model.providerName } : {}),
+        ...(["key_rejected", "out_of_credit", "sign_in_required"].includes(model.problem)
+          ? { problem: model.problem, credentialOwner: model.credentialOwner === "member" ? "member" : "org" } : {}),
         ...(gatewayProviderId === undefined ? {} : { gatewayProviderId }),
         ...(typeof supportsThinkingBlockBinding === "boolean" ? { compatibility: { supportsThinkingBlockBinding } } : {}),
         ...(limit === undefined ? {} : { limit: limits }),
@@ -141,7 +144,15 @@ function checkedCatalog(catalog) {
     }
   }
   if (!models.length) throw noModels()
-  return { modelId: ids.has(catalog.modelId) ? catalog.modelId : models[0].id, models }
+  if (!ids.has(catalog.modelId)) throw catalogUnavailable()
+  const start = catalog.start
+  const known = ["personal", "team", "organization", "deployment"]
+  return { modelId: catalog.modelId, models,
+    ...([...known, "fallback"].includes(start?.source) ? { start: {
+      source: start.source, ...(start.locked === true && { locked: true }),
+      ...(start.unavailable === true && { unavailable: true }), ...(known.includes(start.skipped) && { skipped: start.skipped }),
+    } } : {}),
+  }
 }
 
 export async function loadModelCatalog(env, owner, signal) {
@@ -155,12 +166,14 @@ export async function loadModelCatalog(env, owner, signal) {
       redirect: "manual", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000),
     })
     status = response.status
-    if (status === 200 || status === 409) payload = await response.json()
+    if (status === 200 || status === 409 || status === 503) payload = await response.json()
     else await response.body?.cancel()
   } catch {
     throw catalogUnavailable()
   }
-  if (status === 409 && payload?.error === "no_models_available") throw noModels()
+  if ([400, 401, 403, 404].includes(status) ||
+      (status === 409 && payload?.error === "no_models_available") ||
+      (status === 503 && payload?.retryable === false)) throw noModels()
   if (status !== 200) throw catalogUnavailable()
   return checkedCatalog(payload)
 }

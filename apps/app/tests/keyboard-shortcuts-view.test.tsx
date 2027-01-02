@@ -263,6 +263,31 @@ test("shows cross-OS mismatch notice when a macOS-only modifier hold is loaded o
   expect(holdButton().textContent).toBe("Right Meta");
 });
 
+test("model shortcuts distinguish Cloud providers and show the warning for the selected key", async () => {
+  const pickerOptions = ["North", "South"].map((description, index) => ({
+    providerID: "openwork", providerInstanceId: `ipr_${String(index).repeat(26)}`, providerType: "openai",
+    modelID: `gwm_${index}`, title: "Same model", description, isFree: false,
+    behaviorTitle: "Reasoning", behaviorLabel: "Default", behaviorDescription: "", behaviorValue: null,
+    ...(index === 0 ? { problem: "Key rejected" } : {}),
+  }));
+  const store = useModelShortcutsStore.getState();
+  for (const [index, option] of pickerOptions.entries()) {
+    store.save({ id: option.modelID, keys: `Mod+Alt+${index + 1}`, action: {
+      type: "model.switch", providerID: option.providerID, modelID: option.modelID, effort: null, fast: false,
+    } });
+  }
+  try {
+    await mount("macos", undefined, { pickerOptions });
+    const rows = Array.from(container?.querySelectorAll('[data-testid="model-shortcut-row"]') ?? [], row => row.textContent);
+    expect(rows).toHaveLength(2);
+    expect(rows.find(row => row?.includes("Same model (North)"))).toContain("Key rejected");
+    expect(rows.find(row => row?.includes("Same model (South)"))).not.toContain("Key rejected");
+    expect(rows.join()).not.toMatch(/gwm_|ipr_/);
+  } finally {
+    await act(async () => { for (const option of pickerOptions) store.remove(option.modelID); });
+  }
+});
+
 test("a conditional editor sibling and its selective undo keep focus, validation and chord capture", async () => {
   const host = createPartHost();
   await mount("macos", host, { pickerOptions: [{

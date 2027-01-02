@@ -33,7 +33,7 @@ import { t } from "@/i18n"
 import { useOpenTargets } from "@/lib/target-provider"
 import { openTargetFromUrl } from "@/react-app/domains/session/artifacts/open-target"
 import { interruptedTaskRecoveryPrompt, isSessionInterruption, latestSessionErrorMessage, legacyGatewaySelectionError, presentOpencodeSessionError, sessionErrorAction, sessionErrorPresentationFromUIMessage, sessionErrorRemediationFirst, type OpencodeSessionErrorPresentation } from "@/react-app/domains/session/sync/session-error"
-import { ProviderRecoveryActions, TaskRecovery, useProviderTest } from "./task-recovery"
+import { ContinueWithModel, ProviderRecoveryActions, TaskRecovery, useModelRecovery, useProviderTest } from "./task-recovery"
 import { BackgroundTaskNotice, BackgroundTaskNoticeLine, SubagentNoticeLine, SubagentNoticeRow, backgroundShellNoticeFromMessage, subagentNoticeFromMessage } from "./background-tasks"
 import { canRetryAutoAccessWall, messageAutoAccessWall, openAlternativeModelPicker } from "@/app/lib/inference-access"
 import { AutoAccessNotice } from "@/react-app/domains/cloud/auto-access-ui"
@@ -1501,7 +1501,9 @@ function ErrorMessage({ error, presentation, messageId }: {
   const retryable = React.useContext(RetryableSessionError)
   const canRetry = Boolean(messageId && messageId === retryable?.id)
   const display = legacyGatewaySelectionError(error) ?? presentation ?? presentOpencodeSessionError(error)
-  const openTest = useProviderTest(display.kind)
+  const recovery = useModelRecovery(messageId)
+  const continuation = display.gatewayFailure && canRetry && !readOnly ? recovery : null
+  const openTest = useProviderTest(display.gatewayFailure ? "gateway" : display.kind)
   const test = !readOnly && canRetry ? openTest : null
   const interrupted = isSessionInterruption(display.kind)
   const guidance = canRetry && !readOnly && retryable?.progress && !display.autoAccessWall && !display.openworkModelsLimit
@@ -1528,7 +1530,7 @@ function ErrorMessage({ error, presentation, messageId }: {
       </PublicPart>
     )
   }
-  const action = readOnly ? null : sessionErrorAction(display)
+  const action = readOnly || (display.gatewayFailure && !canRetry) ? null : sessionErrorAction(display)
   const warning = guidance?.description ?? (display.kind === "provider-incomplete" ? display.description : null)
   const remediationFirst = sessionErrorRemediationFirst(display.kind)
   const remedy = test ? <ProviderRecoveryActions test={test} change={() => openAlternativeModelPicker(sessionId)} /> : action ? (
@@ -1545,7 +1547,7 @@ function ErrorMessage({ error, presentation, messageId }: {
         description={warning ? <span data-testid="session-error-interruption-warning">{warning}</span>
           : interrupted ? null : display.description}
         technicalDetails={display.technicalDetails}
-        onRetry={onRetry}
+        onRetry={continuation ? undefined : onRetry}
         retryTestId="session-error-resume"
         beforeRetry={remediationFirst ? <>
           {!readOnly && display.kind === "provider-budget-exceeded" ? (
@@ -1553,7 +1555,13 @@ function ErrorMessage({ error, presentation, messageId }: {
               {({ label }) => <Link to="/settings/usage" className={buttonVariants({ variant: "ghost", size: "xs" })}>{label}</Link>}
             </PublicPart>
           ) : null}
+          {continuation && onRetry && <ContinueWithModel {...continuation} />}
           {remedy}
+          {display.gatewayFailure && action?.target === "connection" ? (
+            <PublicPart path="chat.recovery.provider.change" value={{ label: "Change model" }}>
+              {({ label }) => <Button variant="ghost" size="xs" onClick={() => openAlternativeModelPicker(sessionId)}>{label}</Button>}
+            </PublicPart>
+          ) : null}
         </> : null}
         actions={remediationFirst ? null : remedy} />
     </PublicPart>

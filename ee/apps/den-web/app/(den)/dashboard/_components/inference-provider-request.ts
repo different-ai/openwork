@@ -80,6 +80,7 @@ const modelGroupSchema: z.ZodType<GatewayModelGroup> = z.object({
   status: resourceStatusSchema, modelIds: z.array(z.string()),
 });
 const credentialSetSchema: z.ZodType<GatewayCredentialSet> = z.object({
+  problem: z.enum(["key_rejected", "out_of_credit", "sign_in_required"]).optional(),
   id: z.string(), name: z.string(), credentialMode: z.enum(["org", "member"]),
   status: resourceStatusSchema, configured: z.boolean(),
   credentialStatus: z.enum(["ready", "member_auth_required", "org_credential_missing"]),
@@ -468,8 +469,18 @@ export function filterSupportedGatewayCatalogModels<T extends { config: Record<s
 
 export type GatewayResourceWrite =
   | { resource: "model-groups"; body: GatewayModelGroupWrite | GatewayModelGroupPatch }
-  | { resource: "credential-sets"; body: GatewayCredentialSetWrite }
+  | { resource: "credential-sets"; body: GatewayCredentialSetWrite | Pick<GatewayCredentialSetWrite, "credential" | "apiKeys"> }
   | { resource: "access-grants"; body: GatewayAccessGrantWrite };
+
+export function replacementKeyRequest(input: Pick<GatewayCredentialSetWrite, "credential" | "apiKeys">): GatewayResourceWrite {
+  if (input.credential?.secret.trim()) {
+    return { resource: "credential-sets", body: { credential: { kind: input.credential.kind, secret: input.credential.secret.trim() } } };
+  }
+  if (input.apiKeys && Object.values(input.apiKeys).some(value => value.trim())) {
+    return { resource: "credential-sets", body: { apiKeys: input.apiKeys } };
+  }
+  throw new Error("Enter the new key.");
+}
 
 const savedResourceKeys = {
   "model-groups": "modelGroup",

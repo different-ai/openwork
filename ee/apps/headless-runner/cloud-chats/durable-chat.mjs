@@ -26,12 +26,12 @@ export function isChatOwner(owner) {
 }
 
 function catalogSnapshot(catalog) {
-  return { modelId: catalog.modelId, models: catalog.models.map(({ persistent, ...model }) => ({ ...model, name: model.name ?? model.id })) }
+  return { modelId: catalog.modelId, start: catalog.start, models: catalog.models.map(({ persistent, behaviors, ...model }) => ({ ...model, name: model.name ?? model.id })) }
 }
 
-// Persistent grants and behavior choices are refreshed by the running plugin.
+// The running plugin refreshes grants; display metadata and defaults are served by the worker.
 function hostModels(catalog) {
-  return JSON.stringify(catalog, (key, value) => key === "persistent" || key === "behaviors" ? undefined : value)
+  return JSON.stringify(catalog?.models.map(({ providerName, problem, credentialOwner, persistent, behaviors, ...model }) => model))
 }
 
 async function saveCatalog(storage, owner, catalog) {
@@ -44,6 +44,7 @@ async function saveCatalog(storage, owner, catalog) {
         })),
       }
   if (JSON.stringify(snapshot).length < 110_000) await storage.put(catalogKey(owner), snapshot)
+  else await storage.delete(catalogKey(owner))
 }
 
 async function waitForModel(host, model) {
@@ -114,6 +115,10 @@ export class DurableChat {
       const [catalog, manifest] = await Promise.all([
         loadModelCatalog(this.env, resolved).catch(async cause => {
           catalogError = cause
+          if (!cause.retryable) {
+            await storage.delete(catalogKey(resolved))
+            return null
+          }
           // Snapshot IDs describe engine storage, not grants. Den still authorizes inference.
           const saved = await storage.get(catalogKey(resolved))
           return saved ? catalogSnapshot(saved) : null
@@ -135,7 +140,7 @@ export class DurableChat {
         }
       }
       const cell = { owner: resolved, bindings, conversations, runs, live, catalog, agentTools, manifest,
-        catalogError: catalog === null ? catalogError : undefined }
+        catalogError }
       return Object.assign(cell, await this.#startHost(cell, catalog))
     }).then(cell => {
       if (!cell) this.#ready = undefined
@@ -200,20 +205,25 @@ export class DurableChat {
   async #refreshCatalog(cell, inspect, retry) {
     if (cell.catalog === undefined) return
     if (this.#catalogRetry) return this.#catalogRetry
-    if (cell.catalog === null ? !retry && Date.now() < this.#retryCatalogAt : !inspect) return
+    const due = cell.catalogError && Date.now() >= this.#retryCatalogAt
+    if (!due && !retry && !(inspect && cell.catalog)) return
     this.#retryCatalogAt = Date.now() + catalogRetryMs
     this.#catalogRetry = (async () => {
       let catalog
-      let catalogError
       try {
         catalog = await loadModelCatalog(this.env, cell.owner)
       } catch (cause) {
-        if (cell.catalog === null) cell.catalogError = cause
-        if (cause.code !== "no_models_available") return
-        catalog = null
-        catalogError = cause
+        // A later outage cannot restore access after Den has withdrawn it.
+        if (!cause.retryable) await this.ctx.storage.delete(catalogKey(cell.owner))
+        if (!cell.catalogError || cell.catalogError.retryable) cell.catalogError = cause
+        return
       }
-      if (hostModels(cell.catalog) === hostModels(catalog)) return
+      if (hostModels(catalog) === hostModels(cell.catalog)) {
+        const changed = cell.catalogError || JSON.stringify(cell.catalog) !== JSON.stringify(catalog)
+        Object.assign(cell, { catalog, catalogError: undefined })
+        if (changed) await saveCatalog(this.ctx.storage, cell.owner, catalog)
+        return
+      }
       if (this.#users || !await this.#hostIdle(cell).catch(() => false)) return
       await this.ctx.blockConcurrencyWhile(async () => {
         // Inline providers are fixed at boot. Keep the owner's storage, turns,
@@ -222,14 +232,13 @@ export class DurableChat {
         this.#modelsReady = undefined
         try {
           const engine = await this.#startHost(cell, catalog)
-          Object.assign(cell, engine, { catalog, catalogError })
+          Object.assign(cell, engine, { catalog, catalogError: undefined })
         } catch {
+          cell.catalogError ??= catalogUnavailable()
           Object.assign(cell, await this.#startHost(cell, cell.catalog))
-          if (!cell.catalog) cell.catalogError = catalogUnavailable()
           return
         }
-        if (catalog) await saveCatalog(this.ctx.storage, cell.owner, catalog)
-        else await this.ctx.storage.delete(catalogKey(cell.owner))
+        await saveCatalog(this.ctx.storage, cell.owner, catalog)
       })
     })().finally(() => { this.#catalogRetry = undefined })
     await this.#catalogRetry
@@ -274,14 +283,15 @@ export class DurableChat {
     await this.#manifestRefresh
   }
 
-  async use(owner, run, { inspectModels = false, retryModels = false } = {}) {
+  async use(owner, run, { inspectModels = false, retryModels = false, creating = false } = {}) {
     if (!isChatOwner(owner)) return run(null)
     const warm = Boolean(this.#ready)
     // A fetch can overlap an alarm that found this cell had never been used.
     const cell = await this.#initialize(owner) ?? await this.#initialize(owner)
     if (cell?.owner !== owner) return run(null)
     while (this.#manifestRefresh) await this.#manifestRefresh
-    await this.#refreshCatalog(cell, warm && inspectModels, warm && retryModels)
+    const checkDefault = creating && cell.catalog?.start && !cell.catalogError
+    await this.#refreshCatalog(cell, warm && (inspectModels || checkDefault), warm && retryModels)
     await this.#refreshManifest(cell)
     return this.hold(() => run(cell))
   }

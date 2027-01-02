@@ -3,6 +3,9 @@ import { freeAutoSwitchedOff } from "@/app/lib/inference-access";
 import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import type { CloudImportedProvider } from "@/app/cloud/import-state";
 import type { Client, ModelOption, ModelRef } from "@/app/types";
+import type { DenOrgUsableGatewayProvider } from "@/app/lib/den";
+import { applyGatewayWarnings, markChatStart } from "@/react-app/kernel/chat-defaults";
+import { useChatModelSettings } from "@/react-app/kernel/chat-model-context";
 import { newProvidersEvent } from "@/app/lib/provider-events";
 import { useCheckDesktopRestriction } from "@/react-app/domains/cloud/desktop-config-provider";
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider";
@@ -27,6 +30,8 @@ export type UseModelCatalogInput = {
   pendingOptions?: readonly ModelOption[];
   disabledProviders?: readonly string[];
   gatewayProviderIds?: ReadonlySet<string>;
+  gatewayInventory?: readonly DenOrgUsableGatewayProvider[] | null;
+  keepFreeChoice?: boolean;
   isNewProvider?: (providerId: string) => boolean;
   current?: ModelRef;
   savedSelection?: RetainedModelSelection;
@@ -60,6 +65,9 @@ export function providerListLoadState(input: {
 }
 
 export function useModelCatalog(input: UseModelCatalogInput): ModelCatalogView {
+  const settings = useChatModelSettings();
+  const inventory = input.gatewayInventory === undefined ? settings.providers : input.gatewayInventory;
+  const keepFreeChoice = input.keepFreeChoice ?? Boolean(settings.save);
   const auth = useDenAuth();
   const signedIn = input.cloudProvidersEnabled ?? auth.isSignedIn;
   const checkRestriction = useCheckDesktopRestriction();
@@ -85,12 +93,16 @@ export function useModelCatalog(input: UseModelCatalogInput): ModelCatalogView {
   const { query: autoQuery } = useAutoAccess(autoPresent);
   const autoStatus = autoQuery.data;
   const autoPending = autoPresent && autoQuery.isPending && autoQuery.fetchStatus !== "idle";
-  const catalog = useMemo(() => buildModelCatalog({
+  const raw = useMemo(() => buildModelCatalog({
     runtime, fallback: input.fallbackOptions, pending: input.pendingOptions, imports: input.importedProviders,
     signedIn, restrictToCloud, checkRestriction, disabledProviders: input.disabledProviders,
-    gatewayProviderIds: input.gatewayProviderIds, autoStatus, autoPending,
+    gatewayProviderIds: input.gatewayProviderIds, autoStatus, autoPending, keepFreeChoice,
   }), [runtime, input.fallbackOptions, input.pendingOptions, input.importedProviders, signedIn, restrictToCloud, checkRestriction,
-    input.disabledProviders, input.gatewayProviderIds, autoStatus, autoPending]);
+    input.disabledProviders, input.gatewayProviderIds, autoStatus, autoPending, keepFreeChoice]);
+  const catalog = useMemo(() => ({
+    known: applyGatewayWarnings(raw.known, inventory),
+    options: markChatStart(applyGatewayWarnings(raw.options, inventory), settings.start),
+  }), [raw, inventory, settings.start]);
 
   const cloudState = cloudEngineCatalog?.cloudCatalogState;
   const cloudUnavailable = cloudState === "error" || cloudState === "empty";

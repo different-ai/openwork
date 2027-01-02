@@ -1,7 +1,8 @@
 import { Link } from "react-router";
+import { PublicPart } from "@openwork/ui/modules";
 import { Button, buttonVariants } from "@/components/ui/button";
 import type { DispatchAction } from "@/components/chat/message-list-provider";
-import { ProviderRecoveryActions, TaskRecovery, useProviderTest } from "@/components/chat/task-recovery";
+import { ContinueWithModel, ProviderRecoveryActions, TaskRecovery, useModelRecovery, useProviderTest } from "@/components/chat/task-recovery";
 import { presentOpencodeSessionError, sessionErrorAction, sessionErrorRemediationFirst, type OpencodeSessionErrorPresentation } from "../sync/session-error";
 
 export type SessionErrorCardError = {
@@ -22,7 +23,9 @@ export function SessionErrorCard({ error, developerMode, onDismiss, onRetry, ret
   dispatchAction?: (action: DispatchAction) => void;
 }) {
   const presentation = error.presentation ?? presentOpencodeSessionError(error.message);
-  const test = useProviderTest(error.kind === "model-not-found" ? "model-unavailable" : presentation.kind);
+  const recovery = useModelRecovery();
+  const continuation = presentation.gatewayFailure && onRetry ? recovery : null;
+  const test = useProviderTest(error.kind === "model-not-found" ? "model-unavailable" : presentation.gatewayFailure ? "gateway" : presentation.kind);
   const action = sessionErrorAction(presentation);
   const changeModel = onOpenModelPicker ? () => { onOpenModelPicker(); if (!onRetry) onDismiss(); } : undefined;
   const onAction = action?.target === "model" ? changeModel
@@ -38,10 +41,15 @@ export function SessionErrorCard({ error, developerMode, onDismiss, onRetry, ret
   return (
     <TaskRecovery testId="session-error-card" title={presentation.title}
       description={presentation.description} technicalDetails={developerMode ? presentation.technicalDetails : null}
-      onRetry={providerBudget || (test && retryLabel !== "Send anyway") ? undefined : onRetry} retryLabel={retryLabel} retryTestId="session-error-resume"
+      onRetry={continuation || providerBudget || (test && retryLabel !== "Send anyway") ? undefined : onRetry} retryLabel={retryLabel} retryTestId="session-error-resume"
       beforeRetry={remediationFirst ? <>
         {providerBudget ? <Link to="/settings/usage" className={buttonVariants({ variant: "ghost", size: "xs" })}>See usage</Link> : null}
+        {continuation && <ContinueWithModel {...continuation} />}
         {remedy}
+        {presentation.gatewayFailure && action?.target === "connection" && changeModel
+          ? <PublicPart path="chat.recovery.provider.change" value={{ label: "Change model" }}>
+              {({ label }) => <Button variant="ghost" size="xs" onClick={changeModel}>{label}</Button>}
+            </PublicPart> : null}
       </> : null}
       actions={<>
         {remediationFirst ? null : remedy}

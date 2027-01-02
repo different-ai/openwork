@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, isNull, ne } from "@openwork-ee/den-db/drizzle"
+import { and, asc, count, eq, inArray, isNotNull, isNull, ne } from "@openwork-ee/den-db/drizzle"
 import {
   GatewayModelGroupModelTable,
   GatewayModelGroupTable,
@@ -6,19 +6,23 @@ import {
   GatewayProviderTable,
   LlmProviderModelTable,
   LlmProviderTable,
+  MemberChatModelTable,
+  MemberTable,
   OrganizationTable,
   OrgDefaultModelTable,
   TeamMemberTable,
   TeamTable,
 } from "@openwork-ee/den-db/schema"
-import { createDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
+import { createDenTypeId, normalizeDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import { automationModelOptions } from "@openwork/types/automation-models"
 import { INFERENCE_MODEL_ALIASES } from "@openwork/types/den/inference"
 import {
   DEFAULT_MODEL_EVERYONE_SCOPE,
+  chatModelPolicy,
   countDefaultModelConflicts,
   resolveDefaultModel,
   sameDefaultModel,
+  type ChatModelCandidate,
   type DefaultModelChoice,
   type DefaultModelOption,
   type DefaultModelOptions,
@@ -27,12 +31,17 @@ import {
 } from "@openwork/types/den/default-model"
 import type { DesktopConfig } from "@openwork/types/den/desktop-policies"
 import { db } from "./db.js"
+import { auditChangeEvent, auditText, targetResource, organizationParent } from "./audit/domain/snapshot.js"
+import type { AuditChangeCapture } from "./audit/request-capture.js"
+import { gatewayPreferenceSupports, readGatewayPreferenceProviders } from "./workbot/gateway-model.js"
+import { CLOUD_FREE_MODEL_ID } from "./remote-sessions/cloud-free-id.js"
 import { gatewayManagementUnavailable } from "./gateway-deployment.js"
-import { organizationAllowsManagedModels, readInferenceMetadata } from "./inference.js"
+import { getMemberInferenceAccess, organizationAllowsManagedModels, readInferenceMetadata } from "./inference.js"
 import { resolveGatewayMemberDefaultModel } from "./llm/gateway-matrix.js"
 import { gatewayModelConfigurationError } from "./llm/inference-provider-config.js"
 import { listTeamsForMember } from "./member-teams.js"
 import { resolveExperiencePreference } from "./model-preferences/resolve.js"
+import { preferenceMember, preferencesEnabled, readRules, type PreferenceActor } from "./model-preferences/store.js"
 import { listAccessibleLlmProviderAccess } from "./routes/org/llm-provider-access.js"
 
 type OrganizationId = DenTypeId<"organization">
@@ -197,6 +206,7 @@ export async function listDefaultModelSettings(organizationId: OrganizationId): 
   const conflicts = countDefaultModelConflicts({ teams: teamModels, memberships })
   return {
     everyone: everyone ? choiceOf(everyone) : null,
+    ...(everyone?.locked ? { locked: true } : {}),
     teams: teams.map((team) => ({
       teamId: team.id,
       name: team.name,
@@ -223,13 +233,28 @@ export async function saveDefaultModel(input: {
   teamId: TeamId | null
   model: DefaultModelChoice | null
   updatedByOrgMemberId: MemberId
+  locked?: boolean
+  capture?: AuditChangeCapture | null
   id?: DenTypeId<"orgDefaultModel">
 }): Promise<void> {
   const scopeKey = input.teamId ?? DEFAULT_MODEL_EVERYONE_SCOPE
   const now = new Date()
   await db.transaction(async (tx) => {
     const scope = and(eq(OrgDefaultModelTable.organizationId, input.organizationId), eq(OrgDefaultModelTable.scopeKey, scopeKey))
-    const [existing] = await tx.select({ id: OrgDefaultModelTable.id }).from(OrgDefaultModelTable).where(scope).limit(1).for("update")
+    const [existing] = await tx.select().from(OrgDefaultModelTable).where(scope).limit(1).for("update")
+    if (input.capture) {
+      const { appendAuditChanges } = await import("./audit/request-capture.js")
+      const snapshot = (choice: DefaultModelChoice, locked: boolean) => ({
+        providerId: choice.providerId, modelId: auditText(choice.modelId), locked,
+      })
+      const event = auditChangeEvent({
+        action: "default_model.changed",
+        resources: input.teamId ? [targetResource("team", input.teamId), organizationParent(input.organizationId)] : [targetResource("organization", input.organizationId)],
+        before: existing ? snapshot(existing, existing.locked) : null,
+        after: input.model ? snapshot(input.model, !input.teamId && (input.locked ?? existing?.locked ?? false)) : null,
+      })
+      if (event) await appendAuditChanges(tx, input.capture, [event])
+    }
     if (!input.model) {
       if (existing) await tx.delete(OrgDefaultModelTable).where(eq(OrgDefaultModelTable.id, existing.id))
       return
@@ -237,7 +262,8 @@ export async function saveDefaultModel(input: {
     if (existing) {
       await tx
         .update(OrgDefaultModelTable)
-        .set({ providerId: input.model.providerId, modelId: input.model.modelId, updatedByOrgMemberId: input.updatedByOrgMemberId, updatedAt: now })
+        .set({ providerId: input.model.providerId, modelId: input.model.modelId, updatedByOrgMemberId: input.updatedByOrgMemberId,
+          ...(!input.teamId && input.locked !== undefined ? { locked: input.locked } : {}), updatedAt: now })
         .where(eq(OrgDefaultModelTable.id, existing.id))
       return
     }
@@ -248,6 +274,7 @@ export async function saveDefaultModel(input: {
       scopeKey,
       providerId: input.model.providerId,
       modelId: input.model.modelId,
+      locked: !input.teamId && input.locked === true,
       updatedByOrgMemberId: input.updatedByOrgMemberId,
       createdAt: now,
       updatedAt: now,
@@ -260,10 +287,11 @@ export async function deleteTeamDefaultModel(database: Database, teamId: TeamId)
 }
 
 export async function deleteOrganizationDefaultModels(database: Database, organizationId: OrganizationId): Promise<void> {
+  await database.delete(MemberChatModelTable).where(eq(MemberChatModelTable.organizationId, organizationId))
   await database.delete(OrgDefaultModelTable).where(eq(OrgDefaultModelTable.organizationId, organizationId))
 }
 
-async function memberModelReference(
+export async function memberModelReference(
   input: {
     organizationId: OrganizationId
     memberId: MemberId
@@ -332,16 +360,129 @@ export async function readDefaultModelForMember(input: {
     }),
   })
   if (!resolved) return null
-  const reference = await memberModelReference({
+  const member = {
     organizationId: input.organizationId,
     memberId: input.memberId,
     teamIds: teams.map((team) => team.id),
     verifiedActiveMember: input.verifiedActiveMember,
-  }, resolved.model)
+  }
+  const reference = await memberModelReference(member, resolved.model)
+  if (!reference && resolved.from.kind === "team" && everyone && !sameDefaultModel(everyone, resolved.model)) {
+    const fallback = await memberModelReference(member, choiceOf(everyone))
+    return fallback ? { ...fallback, source: "organization" } : null
+  }
   if (!reference) return null
   return resolved.from.kind === "team"
     ? { ...reference, source: "team", teamName: resolved.from.teamName }
     : { ...reference, source: "organization" }
+}
+
+export async function readPersonalChatModel(organizationId: OrganizationId, memberId: MemberId) {
+  const [row] = await db.$primary.select().from(MemberChatModelTable).where(and(
+    eq(MemberChatModelTable.organizationId, organizationId), eq(MemberChatModelTable.memberId, memberId),
+  )).limit(1)
+  return row ? choiceOf(row) : null
+}
+
+export async function readChatModelPolicy(actor: PreferenceActor) {
+  const member = await preferenceMember(actor)
+  const organizationId = normalizeDenTypeId("organization", member.organizationId)
+  const memberId = normalizeDenTypeId("member", member.memberId)
+  const teams = member.teams.map(team => ({ ...team, id: normalizeDenTypeId("team", team.id) }))
+  const [rows, personal, rules] = await Promise.all([
+    db.$primary.select().from(OrgDefaultModelTable).where(eq(OrgDefaultModelTable.organizationId, organizationId)),
+    readPersonalChatModel(organizationId, memberId),
+    preferencesEnabled(actor).then(enabled => enabled ? readRules(organizationId) : []),
+  ])
+  const everyone = rows.find(row => row.scopeKey === DEFAULT_MODEL_EVERYONE_SCOPE)
+  const byTeam = new Map(rows.flatMap(row => row.teamId ? [[row.teamId, choiceOf(row)] as const] : []))
+  const policy = chatModelPolicy({
+    personal, everyone: everyone ? choiceOf(everyone) : null, locked: Boolean(everyone?.locked), rules,
+    teams: teams.map(team => ({ ...team, model: byTeam.get(team.id) ?? null })),
+  })
+  return { ...policy, personal, member: { ...member, memberId, organizationId, teams }, async checkSpend(choice: ChatModelCandidate) {
+    if (!choice.ordered) return true
+    const { preferenceSpend } = await import("./model-preferences/spend.js")
+    return (await preferenceSpend(member, choice.model.providerId)).state === "ok"
+  } }
+}
+
+type ChatPolicy = Awaited<ReturnType<typeof readChatModelPolicy>>
+
+async function memberChoiceReader({ member }: ChatPolicy, choices: DefaultModelChoice[]) {
+  const { organizationId, memberId } = member
+  const gateway = choices.filter(choice => isGatewayProviderId(choice.providerId))
+  const providers = gateway.length && !gatewayManagementUnavailable()
+    ? await readGatewayPreferenceProviders({ organizationId, memberId, userId: member.userId }, gateway) : []
+  const teamIds = member.teams.map(team => team.id)
+  return async (choice: DefaultModelChoice) => {
+    if (choice.providerId === OPENWORK_MODELS_PROVIDER_ID && choice.modelId === CLOUD_FREE_MODEL_ID) {
+      const access = await getMemberInferenceAccess({ organizationId, memberId, userId: normalizeDenTypeId("user", member.userId) })
+      return access.kind === "free" || access.kind === "exhausted"
+        ? { providerID: choice.providerId, modelID: choice.modelId, problem: undefined } : null
+    }
+    if (isGatewayProviderId(choice.providerId)) {
+      const provider = providers.find(({ summary }) => summary.id === choice.providerId)?.summary
+      if (!provider || !gatewayPreferenceSupports(provider.providerConfig, true)) return null
+      const matches = provider.models.filter(model => model.id === choice.modelId ||
+        (!model.modelProfile && model.upstreamModelId === choice.modelId))
+        .sort((a, b) => Number(!!a.problem) - Number(!!b.problem) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      const match = matches[0]
+      return match ? { providerID: choice.providerId, modelID: match.id, problem: match.problem } : null
+    }
+    const ref = await memberModelReference({ organizationId, memberId, teamIds, verifiedActiveMember: true }, choice)
+    return ref && { ...ref, problem: undefined }
+  }
+}
+
+export async function updatePersonalChatModel(actor: PreferenceActor & { organizationId: OrganizationId; memberId: MemberId }, model: DefaultModelChoice | null) {
+  const policy = await readChatModelPolicy(actor)
+  if (policy.locked) return "locked"
+  if (model) {
+    const lookup = await memberChoiceReader(policy, [model])
+    const reference = await lookup(model)
+    if (!reference || reference.problem || reference.modelID !== model.modelId) return "unknown_model"
+  }
+  const { organizationId, memberId, userId } = actor
+  return db.transaction(async tx => {
+    const [member] = await tx.select({ id: MemberTable.id }).from(MemberTable).where(and(
+      eq(MemberTable.organizationId, organizationId), eq(MemberTable.id, memberId),
+      eq(MemberTable.userId, normalizeDenTypeId("user", userId)), isNull(MemberTable.removedAt), isNotNull(MemberTable.joinedAt),
+    )).for("share")
+    if (!member) return "forbidden"
+    const [everyone] = await tx.select({ locked: OrgDefaultModelTable.locked }).from(OrgDefaultModelTable).where(and(
+      eq(OrgDefaultModelTable.organizationId, organizationId), eq(OrgDefaultModelTable.scopeKey, DEFAULT_MODEL_EVERYONE_SCOPE),
+    )).for("share")
+    if (everyone?.locked) return "locked"
+    if (model) {
+      await tx.insert(MemberChatModelTable).values({ organizationId, memberId, ...model })
+        .onDuplicateKeyUpdate({ set: { ...model, updatedAt: new Date() } })
+    } else {
+      await tx.delete(MemberChatModelTable).where(and(
+        eq(MemberChatModelTable.organizationId, organizationId), eq(MemberChatModelTable.memberId, memberId),
+      ))
+    }
+    return "saved"
+  })
+}
+
+export async function desktopChatDefaults(actor: PreferenceActor): Promise<Pick<DesktopConfig, "defaultModel" | "chatModelDefaults">> {
+  const policy = await readChatModelPolicy(actor)
+  const lookup = await memberChoiceReader(policy, policy.candidates.map(candidate => candidate.model))
+  const settings: NonNullable<DesktopConfig["chatModelDefaults"]> = { locked: policy.locked, personal: policy.personal }
+  for (const choice of policy.candidates) {
+    const match = await lookup(choice.model)
+    if (!match || (!policy.locked && match.problem)) {
+      settings.skipped ??= choice.source
+      continue
+    }
+    if (!await policy.checkSpend(choice)) return { chatModelDefaults: { ...settings, unavailable: true } }
+    return {
+      defaultModel: { providerID: match.providerID, modelID: match.modelID, source: choice.source, teamName: choice.teamName },
+      chatModelDefaults: settings,
+    }
+  }
+  return { chatModelDefaults: { ...settings, ...(policy.locked ? { unavailable: true } : {}) } }
 }
 
 export async function desktopConfigDefaultModel(

@@ -31,7 +31,7 @@ export interface AcmeStreamCheckpoint {
 
 export async function startAcmeUpstream(stack: AsyncDisposableStack, checkpoint?: AcmeStreamCheckpoint) {
   const key = randomUUID();
-  const requests: { model: string; authenticated: boolean }[] = [];
+  const requests: { model: string; authenticated: boolean; toolCount: number }[] = [];
   const upstream = createServer(async (request, response) => {
     try {
       // The runner verifies its model catalog from this list; Workbot refuses turns on an unverified catalog.
@@ -55,8 +55,13 @@ export async function startAcmeUpstream(stack: AsyncDisposableStack, checkpoint?
       const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       const model = record(body) && typeof body.model === "string" ? body.model : "";
       const authenticated = request.headers["x-api-key"] === key;
-      requests.push({ model, authenticated });
-      if (!authenticated) { response.writeHead(401).end(); return; }
+      requests.push({ model, authenticated, toolCount: record(body) && Array.isArray(body.tools) ? body.tools.length : 0 });
+      if (!authenticated) {
+        response.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify({
+          type: "error", error: { type: "authentication_error", message: "invalid x-api-key" },
+        }));
+        return;
+      }
       if (model !== ACME_MODEL) { response.writeHead(400).end(); return; }
       const message = { id: `msg_${randomUUID()}`, type: "message", role: "assistant", model,
         content: [{ type: "text", text: ACME_REPLY }], stop_reason: "end_turn", stop_sequence: null,
@@ -215,7 +220,7 @@ export async function probeAcmeGatewayDirect(admin: DenSession, world: AcmeGatew
   return { reply: ACME_REPLY, upstreamRequests: requests.length };
 }
 
-export async function seedAcmeGateway(admin: DenSession, upstream: { key: string; baseUrl: string; model?: string }) {
+export async function seedAcmeGateway(admin: DenSession, upstream: { key: string; baseUrl: string; model?: string; name?: string }) {
   const headers = { authorization: `Bearer ${admin.token}` };
   const orgs = await denFetch(admin, "/v1/me/orgs", { headers });
   const org = record(orgs.body) && Array.isArray(orgs.body.orgs) ? orgs.body.orgs.find(record) : undefined;
@@ -224,7 +229,7 @@ export async function seedAcmeGateway(admin: DenSession, upstream: { key: string
   const orgHeaders = { ...headers, "x-openwork-org-id": orgId };
   const created = await denFetch(admin, "/v1/inference-providers", {
     method: "POST", headers: orgHeaders,
-    body: JSON.stringify({ name: "Acme AI Gateway", providerId: "anthropic", modelIds: [upstream.model ?? ACME_MODEL],
+    body: JSON.stringify({ name: upstream.name ?? "Acme AI Gateway", providerId: "anthropic", modelIds: [upstream.model ?? ACME_MODEL],
       credential: { kind: "api_key", secret: upstream.key }, settings: { upstreamBaseUrl: `${upstream.baseUrl}/v1` }, allMembers: true }),
   });
   const provider = record(created.body) && record(created.body.inferenceProvider) ? created.body.inferenceProvider : undefined;

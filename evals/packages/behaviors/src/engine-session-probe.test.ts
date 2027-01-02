@@ -24,3 +24,18 @@ test("v1 messages already arrive oldest first and keep their order", async () =>
   expect(toolNames((await probe.snapshot("ses_1")).data?.messages)).toEqual(["first", "second", "third"]);
   expect(toolNames((await probe.messages("ses_1")).data)).toEqual(["first", "second", "third"]);
 });
+
+test("a completed Code Mode call retains the native status and URL of each fetch", async () => {
+  const toolCalls = [
+    { tool: "fetch", status: "error", input: { method: "GET", url: "https://example.test/private" } },
+    { tool: "fetch", status: "completed", input: { method: "GET", url: "https://example.test/briefing" } },
+  ];
+  const probe = probeReturning("v2", { data: [{ type: "assistant", content: [{
+    type: "tool", name: "execute", state: { status: "completed", metadata: { toolCalls: [null, ...toolCalls] },
+      content: [{ type: "text", text: "Blocked by the team" }] },
+  }] }] });
+  const part = (await probe.snapshot("ses_1")).data?.messages[0]?.parts[0];
+  expect(part?.status).toBe("completed");
+  expect(part?.nestedCalls).toEqual(toolCalls);
+  expect(part?.output).toBe("Blocked by the team");
+});

@@ -5,6 +5,7 @@ import type { FilePart, Part, PermissionRequest, PermissionV2Request, QuestionRe
 
 import { getReactQueryClient } from "../../../infra/query-client";
 import { readGatewayUsageScope } from "@/app/lib/gateway-usage-scope";
+import { dispatchProviderCatalogChanged } from "@/app/lib/provider-events";
 import { refreshGatewayUsageAfterCompletion } from "../../cloud/gateway-usage-refresh";
 import { gatewayUsageQueryPrefix } from "../../cloud/gateway-usage-state";
 import { mergeReplyMetadata, replyModelFromInfo, replyStoppedFromInfo } from "./reply-model";
@@ -1447,6 +1448,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
       const errorPresentation = presentOpencodeSessionError(sessionError, undefined, {
         providerID: failedModel?.providerId, modelID: failedModel?.modelId,
       });
+      if (errorPresentation.gatewayFailure) dispatchProviderCatalogChanged({ baseUrl: entry.input.baseUrl, reason: "model_failure" });
       if (credentialRun) {
         const active = !credentialRun.failed && !credentialRun.completed;
         credentialRun.failed = true;
@@ -1476,7 +1478,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
         queryClient.setQueryData<UIMessage[]>(transcriptKey(workspaceId, sessionId), (current = []) => {
           const unlinkedUser = !failedMessageId && current.findLast(message => message.role === "user");
           const turnKey = failedMessageId || (unlinkedUser ? `${sessionId}:${unlinkedUser.id}` : sessionId);
-          const message = createSessionErrorUIMessage(turnKey, errorPresentation);
+          const message = createSessionErrorUIMessage(turnKey, errorPresentation, unlinkedUser ? { parentID: unlinkedUser.id } : undefined);
           if (terminal?.outcome === "errored") rememberFailedTurn(message, terminal.turnId);
           return upsertMessage(current, message);
         });

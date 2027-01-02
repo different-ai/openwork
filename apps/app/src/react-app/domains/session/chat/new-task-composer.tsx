@@ -77,6 +77,7 @@ export type NewTaskComposerContext = {
   modelOptions?: readonly ModelOption[];
   modelUnavailable?: boolean;
   modelUnavailableMessage?: string | null;
+  modelNotice?: string | null;
   modelRecoveryScope?: string;
   organizationModelsEmpty?: boolean;
   onRefreshOrganizationModels?: () => void | Promise<void>;
@@ -239,7 +240,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   const registeredSession = Boolean(cloudThread ? cloudThread.registered : cloudSelection?.computer?.registered);
   const cloudScopeCurrent = cloudAvailable && cloudSelection?.scope === remoteHelperScope;
   const threadScopeCurrent = cloudThread?.scope === undefined || cloudThread.scope === remoteHelperScope;
-  const cloudSettingsActive = inCloud && (cloudThread ? threadScopeCurrent : cloudScopeCurrent);
+  const cloudSettingsActive = inCloud && !registeredSession && (cloudThread ? threadScopeCurrent : cloudScopeCurrent);
   const cloudOptions = useCloudComposerOptions(cloudSettingsActive, draftKey, cloudThread?.sessionId);
   const cloud = useStartCloudRun({ onOpen: context?.onOpenCloudChat, draftKey });
   const submissionPreparing = props.busy || pendingSubmission !== null || failedSubmission !== null;
@@ -713,6 +714,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   const localSettings = {
     modelUnavailable: context?.modelUnavailable,
     modelUnavailableMessage: context?.modelUnavailableMessage,
+    modelNotice: context?.modelNotice,
     modelRecoveryScope: context?.modelRecoveryScope,
     organizationModelsEmpty: context?.organizationModelsEmpty,
     modelPickerOpen: context?.modelPickerOpen ?? false,
@@ -771,6 +773,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     <ReactSessionComposer
       key={inCloud ? JSON.stringify(["cloud", draftKey, remoteHelperScope]) : "device"}
       {...(inCloud ? cloudOptions.settings : localSettings)}
+      sessionId={cloudThread?.sessionId ?? undefined}
       cloudModelCatalog={inCloud}
       cloudConnectorFilter={inCloud ? (cloudSettingsActive ? cloudOptions.settings.cloudConnectorFilter : noCloudConnectors) : undefined}
       modelSelectionPending={inCloud && submissionPreparing ? true : undefined}

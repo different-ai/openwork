@@ -26,6 +26,7 @@ import { Button } from "../../components/ui/button";
 import { t } from "../../i18n";
 import { useDenAuth } from "../domains/cloud/den-auth-provider";
 import { useMemberActivitySync } from "../domains/cloud/use-member-activity-sync";
+import { useChatModelSync } from "../domains/cloud/use-chat-model-sync";
 import {
   clearCloudInventoryCache,
   prefetchCloudInventory,
@@ -483,6 +484,8 @@ function AppViewport({ runtime }: { runtime: AppRuntime }) {
   useDesktopFontZoomBehavior();
   useVisualViewportInset();
   const location = useLocation();
+  const egressAllowed = useOutboundEgressAllowed();
+  useChatModelSync(egressAllowed && (runtime === "workspace" || !organizationPath(location.pathname)));
   if (runtime === "durable") return <ViewHistoryProvider><AppControls>
     {organizationPath(location.pathname)
       ? <DenSigninGate><OpenWorkWebAccessGate><OrganizationSurface durable /></OpenWorkWebAccessGate></DenSigninGate>

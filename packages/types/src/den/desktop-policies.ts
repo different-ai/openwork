@@ -377,10 +377,17 @@ export const desktopConfigDefaultModelSchema = z
   .object({
     providerID: z.string().min(1).max(128),
     modelID: z.string().min(1).max(255),
-    source: z.enum(["team", "organization"]),
+    source: z.enum(["personal", "team", "organization"]),
     teamName: z.string().max(255).optional(),
   })
   .meta({ ref: "DenDesktopConfigDefaultModel" });
+
+const chatModelDefaultsSchema = z.object({
+  locked: z.boolean(),
+  personal: z.object({ providerId: z.string().min(1).max(128), modelId: z.string().min(1).max(255) }).nullable(),
+  skipped: z.enum(["personal", "team", "organization"]).optional(),
+  unavailable: z.boolean().optional(),
+});
 
 /** Verified account scope for browser upload consent; never inferred from cached tokens. */
 export const desktopBrowserUploadPermissionsSchema = z.object({
@@ -438,6 +445,7 @@ export const desktopConfigSchema = desktopPolicyValueSchema
     fileSendPermissions: desktopBrowserUploadPermissionsSchema.optional(),
     managedOpencodeConfig: desktopManagedOpencodeConfigSchema.optional(),
     defaultModel: desktopConfigDefaultModelSchema.optional(),
+    chatModelDefaults: chatModelDefaultsSchema.optional(),
   })
   .meta({ ref: "DenDesktopConfig" });
 
@@ -838,6 +846,7 @@ export function normalizeDesktopConfig(value: unknown): DesktopConfig {
   const browserUploadPermissions = desktopBrowserUploadPermissionsSchema.safeParse(raw?.browserUploadPermissions);
   const fileSendPermissions = desktopBrowserUploadPermissionsSchema.safeParse(raw?.fileSendPermissions);
   const defaultModel = desktopConfigDefaultModelSchema.safeParse(raw?.defaultModel);
+  const chatModelDefaults = chatModelDefaultsSchema.safeParse(raw?.chatModelDefaults);
   const managedOpencodeConfig = desktopManagedOpencodeConfigSchema.safeParse(raw?.managedOpencodeConfig);
 
   return {
@@ -863,6 +872,7 @@ export function normalizeDesktopConfig(value: unknown): DesktopConfig {
     ...(browserUploadPermissions.success ? { browserUploadPermissions: browserUploadPermissions.data } : {}),
     ...(fileSendPermissions.success ? { fileSendPermissions: fileSendPermissions.data } : {}),
     ...(defaultModel.success ? { defaultModel: defaultModel.data } : {}),
+    ...(chatModelDefaults.success ? { chatModelDefaults: chatModelDefaults.data } : {}),
     ...(managedOpencodeConfig.success ? { managedOpencodeConfig: managedOpencodeConfig.data } : {}),
   };
 }

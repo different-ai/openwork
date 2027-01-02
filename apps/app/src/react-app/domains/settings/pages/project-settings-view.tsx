@@ -44,6 +44,7 @@ export type ProjectSettingsViewProps = {
   cloudClient?: ProjectClient;
   workspaceId: string | null;
   modelLabel: string;
+  modelLocked?: boolean;
   onRename?: (name: string) => Promise<void>;
   onReveal?: () => void;
   onChangeModel: () => void;
@@ -280,9 +281,10 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
         <LayoutSection>
           <Row section="model" title={t("project_settings.default_model")}>
             <PublicPart path="settings.project.model" value={{}}>
-              <Button variant="outline" size="sm" className="max-w-64" aria-label={`${t("project_settings.default_model")}: ${props.modelLabel}`} onClick={props.onChangeModel}>
+              <Button variant="outline" size="sm" className="max-w-64" disabled={props.modelLocked} aria-label={`${t("project_settings.default_model")}: ${props.modelLabel}`} onClick={props.onChangeModel}>
                 <span className="truncate">{props.modelLabel}</span>
               </Button>
+              {props.modelLocked && <span className="text-xs text-muted-foreground">Everyone’s starting model is locked. Your setting stays saved.</span>}
             </PublicPart>
           </Row>
         </LayoutSection>

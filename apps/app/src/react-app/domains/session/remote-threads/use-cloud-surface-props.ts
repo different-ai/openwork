@@ -202,9 +202,11 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
       }
       preparation.step = "model"
       const selected = getSessionModelSelection(sessionId)?.model
-      const model: CloudChatTurn["model"] = selected && settings.modelOptions.some(option => option.providerID === selected.providerID && option.modelID === selected.modelID)
-        ? { providerId: "openwork", modelId: selected.modelID }
-        : cloud.turn.model
+      if (selected && (selected.providerID !== "openwork" || (!settings.cloudCatalogOutage &&
+        !settings.modelOptions.some(option => option.modelID === selected.modelID)))) {
+        throw new Error("This chat’s model is unavailable. Change model for this chat.")
+      }
+      const model: CloudChatTurn["model"] = selected ? { providerId: "openwork", modelId: selected.modelID } : cloud.turn.model
       preparation.step = "draft"
       const turn = await prepareCloudSurfaceTurn(prepared, cloud.resolvePrompt, {
         agent: cloudTurnAgent(agent ?? cloud.turn.agent), model: draft.persistent ? cloudTurnEffort(model, draft.persistent, settings.modelOptions) : model,

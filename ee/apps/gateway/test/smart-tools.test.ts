@@ -82,7 +82,7 @@ const unusable: AutoRouterConfig = { id: createDenTypeId("autoRouter"), name: "R
 /** Jev answers that every prompt is about coding, so Smart picks the router's second model (the fallback is the first). */
 const askJev: AskJev = async ({ tasks }) => ({ tasks: new Map(tasks.map((task) => [task.key, task.name === "Coding" ? 1 : 0])), thinking: null, model: "jev-fixture" })
 
-function app(options: { routers?: AutoRouterConfig[]; routingConfigured?: boolean; keySource?: GatewayContext["keySource"]; suspended?: boolean } = {}) {
+function app(options: { routers?: AutoRouterConfig[]; routingConfigured?: boolean; keySource?: GatewayContext["keySource"]; suspended?: boolean; rows?: GatewayMemberAccessRow[] } = {}) {
   clearAutoTurnChoices()
   const sent: Request[] = []
   const routers = options.routers ?? [router, unusable]
@@ -96,7 +96,7 @@ function app(options: { routers?: AutoRouterConfig[]; routingConfigured?: boolea
     c.set("organization", { id: organizationId, metadata: null })
     await next()
   })
-  const rows = [haiku, sonnet]
+  const rows = options.rows ?? [haiku, sonnet]
   registerGatewayRoutes(api, {
     fetch: async (input, init) => {
       const request = new Request(input, init)
@@ -236,6 +236,21 @@ test("a suspended account reaches neither Smart classification nor the upstream 
   assert.equal((await post("/api/v1/claude-code/v1/messages", { model: smartName, max_tokens: 10, messages })).status, 403)
   assert.equal((await post("/api/v1/codex/responses", { model: smartName, input: "hello" })).status, 403)
   assert.equal(sent.length, 0)
+})
+
+test("Smart routes around a rejected credential and sends nothing when every candidate has a warning", async () => {
+  const rejected = { ...sonnet, problem: "key_rejected" as const }
+  const body = { model: smartName, messages: [{ role: "user", content: "Write a function" }] }
+  const path = "/api/v1/cursor/chat/completions"
+  const working = app({ rows: [rejected, haiku] })
+  const response = await working.post(path, body)
+  assert.equal(response.status, 200)
+  assert.equal(working.sent.length, 1)
+  assert.equal(await upstreamModel(working.sent[0]), "claude-haiku-5-5")
+  const blocked = app({ rows: [rejected, { ...haiku, problem: "out_of_credit" }] })
+  const unavailable = await blocked.post(path, body)
+  assert.equal(unavailable.ok, false)
+  assert.equal(blocked.sent.length, 0)
 })
 
 test("Cursor Chat Completions by Smart name runs Smart, ignoring a level in the name", async () => {

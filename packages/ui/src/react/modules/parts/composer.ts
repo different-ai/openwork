@@ -12,6 +12,8 @@ export type Parts = {
   /** @preserve */
   "composer.toolbar.model": { open: boolean; disabled: boolean }
   /** @preserve */
+  "composer.modelNotice": { label: string; invoke: () => void }
+  /** @preserve */
   "composer.toolbar.context": {}
   /** @preserve */
   "composer.toolbar.sandbox": {}

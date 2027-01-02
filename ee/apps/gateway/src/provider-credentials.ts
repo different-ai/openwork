@@ -20,7 +20,7 @@ export type GatewayProvider = Pick<
 export type GatewayCredential = Pick<
   typeof GatewayProviderCredentialTable.$inferSelect,
   "id" | "kind" | "secret" | "expires_at" | "status"
-> & Partial<Pick<typeof GatewayProviderCredentialTable.$inferSelect, "last_error" | "scopes">>
+> & Partial<Pick<typeof GatewayProviderCredentialTable.$inferSelect, "last_error" | "scopes" | "secretRevision" | "health_problem">>
 
 export type GatewayCredentialLookup = {
   scope: GatewayAccessScope
@@ -45,7 +45,7 @@ type MaterializedCredential =
   | { kind: "retry"; credentialId: CredentialId; reason: "refresh_busy" | "refresh_unavailable" | "credential_changed" }
 
 export type ResolvedUpstreamCredential =
-  | (Extract<MaterializedCredential, { kind: "secret" | "aws_keys" }> & { isCurrent: () => Promise<boolean> })
+  | (Extract<MaterializedCredential, { kind: "secret" | "aws_keys" }> & { isCurrent: () => Promise<boolean>; secretRevision?: string | null; problem?: GatewayCredential["health_problem"] })
   | Exclude<MaterializedCredential, { kind: "secret" | "aws_keys" }>
 
 export const ORG_CREDENTIAL_SUBJECT = "org"
@@ -210,7 +210,7 @@ export async function resolveUpstreamCredential(input: {
   const isCurrent = async () => {
     const current = await input.loadProviderCredential(lookup)
     return current !== null && current.status === "active" && current.id === snapshot.id && current.kind === snapshot.kind
-      && current.secret === snapshot.secret && current.expires_at?.getTime() === snapshot.expires_at?.getTime()
+      && current.secret === snapshot.secret && current.secretRevision === snapshot.secretRevision && current.expires_at?.getTime() === snapshot.expires_at?.getTime()
       && (current.last_error ?? null) === (snapshot.last_error ?? null) && (current.scopes ?? null) === (snapshot.scopes ?? null)
       && (!isAdminRepairableKind(current.kind) || current.last_error !== "invalid_client")
       && !isExpired(current, clock())
@@ -218,7 +218,9 @@ export async function resolveUpstreamCredential(input: {
   if (!await isCurrent()) {
     return { kind: "retry", credentialId: credential.id, reason: "credential_changed" }
   }
-  return result.kind === "secret" || result.kind === "aws_keys" ? { ...result, isCurrent } : result
+  return result.kind === "secret" || result.kind === "aws_keys" ? {
+    ...result, isCurrent, ...(snapshot.secretRevision !== undefined ? { secretRevision: snapshot.secretRevision, problem: snapshot.health_problem } : {}),
+  } : result
 }
 
 export const loadProviderCredentialFromDb: LoadProviderCredential = async (input) => {
@@ -233,6 +235,8 @@ export const loadProviderCredentialFromDb: LoadProviderCredential = async (input
       id: table.id,
       kind: table.kind,
       secret: table.secret,
+      secretRevision: table.secretRevision,
+      health_problem: table.health_problem,
       expires_at: table.expires_at,
       status: table.status,
       last_error: table.last_error,

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { telemetryFailureCode } from "@openwork-ee/headless-protocol"
 import { anthropicModel, CUT_OFF_CALL, ModelError, openAIModel, openAIResponsesModel, streamedDescription, streamedView, toResponsesInput } from "../src/model.js"
 import type { Message } from "../src/types.js"
 
@@ -24,6 +25,27 @@ const recorder = (respond: (body: Record<string, unknown>) => Response) => {
 }
 const sse = (events: unknown[]) =>
   new Response(events.map((event) => `event: x\ndata: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } })
+
+for (const adapter of [openAIModel, openAIResponsesModel, anthropicModel]) {
+  for (const stream of [true, false]) {
+    test(`${adapter.name} keeps a closed Gateway reason through ${stream ? "stream" : "HTTP"} failures`, async () => {
+      const code = "openwork_gateway_out_of_credit"
+      const error = { source: "openwork_gateway", code, type: "api_error", message: "private provider response" }
+      const { calls, fetch } = recorder(() => stream ? sse([{ type: "error", error }]) : Response.json({ error }, { status: 429 }))
+      const model = adapter({ baseUrl: "https://gateway.test/v1", maxOutputTokens: 100, fetch, sleep: async () => undefined })
+      await assert.rejects(model.complete(request(stream ? { onText: () => undefined } : {})), (thrown: unknown) => {
+        assert.ok(thrown instanceof ModelError)
+        assert.equal(thrown.code, code)
+        assert.equal(telemetryFailureCode(thrown.code), code)
+        assert.equal(telemetryFailureCode(code + "_invented"), "runner_error")
+        assert.equal(thrown.retryable, false)
+        assert.doesNotMatch(`${thrown.message} ${thrown.detail}`, /private/)
+        return true
+      })
+      assert.equal(calls.length, 1)
+    })
+  }
+}
 
 test("transcript maps to Responses input: calls follow the assistant, outputs follow their call, media follows as user content", () => {
   const input = toResponsesInput([

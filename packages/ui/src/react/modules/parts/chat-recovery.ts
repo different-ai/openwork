@@ -4,6 +4,8 @@ import type { EditableField } from "../part-contract"
 type RecoveryState = "failed" | "paused" | "retrying"
 
 export type Parts = {
+  "chat.recovery.continue": { label: string }
+  "chat.recovery.check": { disabled: boolean }
   "chat.recovery.provider": { canChange: boolean }
   "chat.recovery.provider.test": { label: string }
   "chat.recovery.provider.change": { label: string }

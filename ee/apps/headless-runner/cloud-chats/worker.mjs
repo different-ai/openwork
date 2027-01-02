@@ -9,7 +9,7 @@ import { prepareNativeFiles, readNativeAttachment, writeOriginals } from "./atta
 import { callbackHeaders } from "./den-callback.mjs"
 import { DurableChat, isChatOwner } from "./durable-chat.mjs"
 import { delegatedRoute, delegationPermissions, interruptDelegation, permissionPath, rootPermissionResponse } from "./delegation-routes.mjs"
-import { nativeModel, usesCatalog } from "./model.mjs"
+import { catalogUnavailable, nativeModel, usesCatalog } from "./model.mjs"
 import { persistentVariant, publicVariants, supportedVariant } from "./persistent.mjs"
 import { sideChatRequest } from "./side-chats.mjs"
 import { nativeRouteFor } from "./native-routes.mjs"
@@ -243,6 +243,21 @@ function invalidModel() {
   return Object.assign(new Error("That model is not available for Cloud chats."), { status: 400, code: "model_not_available" })
 }
 
+function catalogFailure(cell) {
+  const { status, code, message, retryable } = cell.catalogError ?? catalogUnavailable()
+  return error(status, code, message, retryable)
+}
+
+function canUseStoredModel(cell) {
+  return Boolean(cell.catalog && cell.catalogError?.retryable)
+}
+
+function modelResponse(data) {
+  // Native model requests use the SDK's default directory. Resolving the
+  // location through the SDK starts a workspace even on a read-only host.
+  return Response.json({ location: { directory: process.cwd() }, data }, { headers: { "cache-control": "no-store" } })
+}
+
 function isModelId(id) {
   return typeof id === "string" && !!id && id.length <= 240 && id.trim() === id
 }
@@ -253,8 +268,10 @@ function selectedModel(value, env, catalog, creating = false) {
     if (Object.keys(value).some(key => !["providerID", "id", "variant"].includes(key))) throw invalidModel()
     if (value.variant !== undefined && (creating || value.variant !== "default" && !persistentVariant(value.variant))) throw invalidModel()
   }
-  // The existing Den thread client populates create with the deployment default.
-  const id = creating && value?.id === env.OPENWORK_CHAT_MODEL_ID?.trim() ? undefined : value?.id
+  // Older Den clients populate create with the deployment alias even for members with a different grant.
+  const id = creating && value?.id === env.OPENWORK_CHAT_MODEL_ID?.trim()
+    && !catalog?.models.some(model => model.id === value.id) ? undefined : value?.id
+  if (creating && id === undefined && catalog?.start?.unavailable) throw invalidModel()
   const model = nativeModel(env, catalog, id)
   if (persistentVariant(value?.variant)) model.variant = value.variant
   return model
@@ -302,17 +319,24 @@ const privateMetadata = new Set([
   "openworkPromptContext", "openworkServerContext", "openworkHistoryFileNames", "openworkHistorySummary", "openworkHistoryDiagnostics",
 ])
 
-async function publicNativeResponse(response, view, routes) {
+async function publicNativeResponse(response, view, routes, catalog) {
   if (!response.body || !/^application\/json\b/i.test(response.headers.get("content-type") ?? "")) return response
   // Native views can nest metadata, e.g. the inbox embeds the prompt payload.
   const payload = JSON.parse(await response.text(), (key, value) => privateMetadata.has(key) ? undefined : value)
   if (response.ok && view) {
     const items = Array.isArray(payload?.data) ? payload.data : [payload?.data]
+    const models = view === "model" && catalog ? new Map(catalog.models.map(model => [model.id, model])) : null
     for (const item of items) {
       if (!item) continue
       if (view === "model") {
         publicVariants(item, routes)
         publicModel(item)
+        const model = models?.get(item.id)
+        if (model && catalog.start) {
+          const { provider, providerName, gatewayProviderId, problem, credentialOwner } = model
+          item.openworkDisplay = { provider, providerName, gatewayProviderId, problem, credentialOwner }
+          if (model.id === catalog.modelId) item.openworkStart = catalog.start
+        }
       }
       if (view === "session" || view === "message") publicModel(item.model)
       if (view === "message" && item.type === "model-switched") publicModel(item.previous)
@@ -398,7 +422,7 @@ export class ChatCell {
 
   async #drainSession(sessionId, cell) {
     cell ??= await this.#chat.reopen()
-    if (!cell || cell.catalogError) return
+    if (!cell || (cell.catalogError && !canUseStoredModel(cell))) return
     const { host, bindings, runs, delegation } = cell
     if (!await runs.isDraining(sessionId) || await delegation.rootOf(sessionId) !== sessionId) return
     const path = `/api/session/${sessionId}`
@@ -461,7 +485,7 @@ export class ChatCell {
     return publicNativeResponse(await cell.host.fetch(nativeRequest(`${path}/model`, "POST", "", { model })), cell.catalog !== undefined ? "session" : undefined)
   }
 
-  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, continueAfterMessageId, files, agent, documentText, promptContext, modelId, modelVariant, delivery, showReasoning }, attachments, headers) {
+  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, continueAfterMessageId, files, agent, documentText, promptContext, modelId, requireStoredModel, modelVariant, delivery, showReasoning }, attachments, headers) {
     const { bindings, catalog, conversations, host, runs } = cell
     const path = `/api/session/${sessionId}`
     const session = await nativeData(host, path, "record", true)
@@ -531,6 +555,9 @@ export class ChatCell {
     const storedModel = session.model
     const legacyDefault = catalog && storedModel?.providerID === "openwork" &&
       storedModel.id === this.env.OPENWORK_CHAT_MODEL_ID?.trim() && !catalog.models.some(({ id }) => id === storedModel.id)
+    if ((requireStoredModel || cell.catalogError) && (!storedModel?.id || legacyDefault || modelVariant || (modelId && modelId !== storedModel.id))) {
+      return catalogFailure(cell)
+    }
     const model = catalog ? nativeModel(this.env, catalog, modelId ?? (legacyDefault ? undefined : storedModel?.id)) : undefined
     let persistentPin
     if (modelVariant) {
@@ -892,14 +919,21 @@ export class ChatCell {
       const access = await delegatedRoute(cell, nativeData, url, method, member, memberKinds.has(kind))
       if (!access) return notFound()
       if (access.permission && method === "GET") return publicNativeResponse(await rootPermissionResponse(cell, nativeData, access.sessionId))
-      if (cell.catalogError && (kind === "sideCreate" || kind === "create" || kind === "prompt" || kind === "model" ||
-        (member && view === "model" && cell.catalogError.retryable))) {
-        const { status, code, message, retryable } = cell.catalogError
-        return error(status, code, message, retryable)
+      if (cell.catalogError && (kind === "sideCreate" || kind === "create" || kind === "model"
+        || (kind === "prompt" && !canUseStoredModel(cell)))) {
+        return catalogFailure(cell)
       }
       if (view === "model") {
+        const wantsDefault = url.pathname === "/api/model/default"
+        if (cell.catalogError && (wantsDefault || (cell.catalogError.retryable ? member : catalog !== null))) {
+          return catalogFailure(cell)
+        }
+        // A read-only host has no providers. Asking the SDK to discover them
+        // can leave discovery running when the next grant replaces that host.
+        if (catalog === null) return modelResponse([])
         await this.#chat.ensureModels(cell)
         await cell.persistent?.refresh()
+        if (catalog && wantsDefault) return modelResponse({ providerID: "openwork", id: catalog.modelId })
       }
       if (kind === "computers") return Response.json(await bindings.list())
       if (!memberKinds.has(kind) && member) {
@@ -950,13 +984,14 @@ export class ChatCell {
         })
       }
       if (kind === "prompt") {
-        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "continueAfterMessageId", "files", "imagePreviews", "agent", "documentText", "promptContext", "modelId", "modelVariant", "delivery", "showReasoning"], maxPromptBodyBytes)
+        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "continueAfterMessageId", "files", "imagePreviews", "agent", "documentText", "promptContext", "modelId", "requireStoredModel", "modelVariant", "delivery", "showReasoning"], maxPromptBodyBytes)
         if (body.continueAfterMessageId !== undefined && (!body.id || !body.expectedBindingRevision ||
           typeof body.continueAfterMessageId !== "string" || !messagePattern.test(body.continueAfterMessageId) ||
           body.continueAfterMessageId === body.id || body.delivery === "steer" || body.files !== undefined)) throw invalidBody()
         if (body.showReasoning !== undefined && typeof body.showReasoning !== "boolean") throw invalidBody()
         if (body.delivery !== undefined && (!body.id || !["queue", "steer"].includes(body.delivery))) throw invalidBody()
         if (body.modelId !== undefined && (!body.id || !isModelId(body.modelId))) throw invalidBody()
+        if (body.requireStoredModel !== undefined && (body.requireStoredModel !== true || !body.modelId || body.modelVariant !== undefined)) throw invalidBody()
         if (body.modelVariant !== undefined && (!body.modelId || !persistentVariant(body.modelVariant))) throw invalidModel()
         if (body.promptContext !== undefined && (!body.id || typeof body.promptContext !== "string" || body.promptContext.length > 100_000)) throw invalidBody()
         if (body.documentText !== undefined && (!body.files?.length || typeof body.documentText !== "string" || body.documentText.length > 320_000)) throw invalidBody()
@@ -1024,10 +1059,11 @@ export class ChatCell {
       if (kind === "inboxCancel") {
         return await this.#chat.serialize(sessionId, async () => publicNativeResponse(await this.#cancelInbox(cell, sessionId, route.messageId)))
       }
-      return await publicNativeResponse(await forward(), catalog !== undefined ? view : undefined, cell.persistent?.routes)
+      return await publicNativeResponse(await forward(), catalog !== undefined ? view : undefined, cell.persistent?.routes, catalog)
     }, {
-      inspectModels: url.pathname === "/api/model" || route.kind === "model",
+      inspectModels: route.view === "model" || route.kind === "model",
       retryModels: member && url.pathname === "/api/model",
+      creating: route.kind === "create" || route.kind === "sideCreate",
     }).catch(cause => Number.isInteger(cause?.status) && cause.status >= 400 && cause.status < 500
       ? error(cause.status, cause.code ?? "chat_request_refused", cause.message)
       : unavailable())

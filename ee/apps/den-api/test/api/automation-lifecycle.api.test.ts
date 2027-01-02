@@ -2,6 +2,8 @@ import assert from "node:assert/strict"
 import { after, test } from "node:test"
 import { nextAutomationOccurrence } from "@openwork/automations"
 import { automationDetailSchema, type UpdateAutomation } from "@openwork/types/automations"
+import { notificationListSchema } from "@openwork/types/den/notifications"
+import { GATEWAY_MODEL_ERRORS } from "@openwork/types/den/gateway"
 import { bootDen, field, summary, text, type Call } from "./harness.js"
 
 const den = await bootDen()
@@ -28,6 +30,39 @@ test("definition edits preserve deliberate pauses, repair attention, and resched
   assert.equal(provider.status, 201, summary(provider))
   const model = { providerId: text(field(provider.body, "llmProvider", "id"), "provider"), modelId: "first", variant: null }
   const schedule = { kind: "weekly", timezone: "UTC", hour: 10, minute: 30, daysOfWeek: [1, 3, 5] } satisfies UpdateAutomation["schedule"]
+  await t.test("only the owner gets one safe offline alert per model pause when both features are on", async () => {
+    const teammate = await den.newMember(owner, orgId, "Lifecycle teammate")
+    const inbox = async (as: typeof request) => notificationListSchema.parse((await as("GET", "/v1/notifications")).body).notifications
+    const pause = async (message: string) => {
+      const created = detail(await request("POST", "/v1/automations", {
+        name: "Weekly report", instructions: "Unrelated private instructions.", model, schedule,
+      }), 201)
+      const mark = () => automationRepository.markNeedsAttention({
+        automationId: created.automation.id, expectedRevisionId: created.revision.id,
+        reason: { code: "provider_unavailable", message, occurredAt: Date.now() }, now: Date.now(),
+      })
+      assert.deepEqual((await Promise.all([mark(), mark()])).sort(), [false, true])
+    }
+    assert.equal((await den.setFeature(orgId, "modelCredentialHealth", true)).status, 200)
+    await pause("Notifications disabled")
+    assert.equal((await den.setFeature(orgId, "notify", true)).status, 200)
+    assert.deepEqual(await inbox(request), [])
+    await pause("Untrusted runner details")
+    const [alert] = await inbox(request)
+    assert.equal((await inbox(request)).length, 1)
+    assert.equal(alert.title, "Automation paused")
+    assert.match(alert.message, /Weekly report.*selected model is unavailable/)
+    assert.doesNotMatch(JSON.stringify(alert), /Untrusted|private instructions/)
+    assert.ok(alert.deliveries.some(entry => entry.destination === "email" && entry.status === "sent"))
+    await pause(GATEWAY_MODEL_ERRORS.openwork_gateway_key_rejected)
+    const alerts = await inbox(request)
+    assert.equal(alerts.length, 2)
+    assert.equal(alerts.filter(entry => entry.message.includes("Key rejected")).length, 1)
+    assert.deepEqual(await inbox(den.as(teammate, orgId)), [])
+    assert.equal((await den.setFeature(orgId, "modelCredentialHealth", false)).status, 200)
+    await pause("Health disabled")
+    assert.equal((await inbox(request)).length, 2)
+  })
   const edits: Record<string, UpdateAutomation> = {
     "name only": { name: "Renamed" },
     instructions: { instructions: "Updated instructions." },

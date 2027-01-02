@@ -19,6 +19,7 @@ import { DenSecretInput } from "../../_components/ui/secret-input";
 import { DenSegmented } from "../../_components/ui/segmented";
 import { DenSkeleton } from "../../_components/ui/skeleton";
 import { GatewayModelScopePicker } from "./gateway-model-scope-picker";
+import { GatewayKeyReplacement } from "./gateway-key-replacement";
 import { DenStickyActionBar } from "../../_components/ui/sticky-action-bar";
 import { DenSwitch } from "../../_components/ui/switch";
 import { getAiGatewayProvidersRoute, getNewAiGatewayProviderRoute, orgFeatureEnabled } from "../../_lib/den-org";
@@ -89,6 +90,7 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
   const [rotationAcknowledged, setRotationAcknowledged] = useState(false);
   const [callbackCopied, setCallbackCopied] = useState(false);
   const [replacingKey, setReplacingKey] = useState(false);
+  const [editingSet, setEditingSet] = useState<string | null>(null);
   const [access, setAccess] = useState<ProviderAccessValue>({ allMembers: true, memberIds: [], teamIds: [] });
   const [adding, setAdding] = useState<"person" | "team" | null>(null);
   const [removingAccess, setRemovingAccess] = useState<{ type: "team" | "member"; id: string; name: string } | null>(null);
@@ -133,6 +135,7 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
     setServiceAccountJson("");
     setAwsKeys(EMPTY_AWS_KEYS);
     setReplacingKey(false);
+    setEditingSet(null);
     setRotationAcknowledged(false);
     setCallbackCopied(false);
     setAccess(accessFromGrants(provider.accessGrants));
@@ -183,6 +186,10 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
       || (signInMethod === "aws_sso" && JSON.stringify(trimAwsSso(awsSso)) !== JSON.stringify(configuredSet.awsSso ?? EMPTY_AWS_SSO))))
   ));
   const keySaved = Boolean(configuredSet?.configured && configuredSet.credentialMode === credentialMode);
+  const separateKeys = provider && orgFeatureEnabled(orgContext, "modelCredentialHealth") && credentialMode === "org"
+    ? provider.credentialSets.filter(set => set.credentialMode === "org" && set.status === "active" && set.configured
+      && provider.credentials?.some(item => item.credentialSetId === set.id && item.kind === "api_key" && item.status === "active" && item.subject === "org"))
+    : [];
   const displayName = detail?.name ?? provider?.name ?? "provider";
   const models = useMemo(() => detail ? sortModelsNewestFirst(filterSupportedGatewayCatalogModels(detail.config, detail.models)) : [], [detail]);
   const modelIds = useMemo(() => {
@@ -224,6 +231,7 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
   };
 
   function changeCredentialMode(mode: "org" | "member") {
+    setEditingSet(null);
     setCredentialMode(mode);
     setOauthClientSecret("");
     setApiKey("");
@@ -294,6 +302,7 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
   }
 
   async function save() {
+    if (editingSet) return;
     setSaveError(null);
     if (testRequired && !testPassed) return setSaveError(`Test ${displayName} before adding it.`);
     if (invalidatesCredentials && !rotationAcknowledged) return setSaveError("Confirm that members will need to reconnect before saving this change.");
@@ -579,6 +588,12 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
           envNames.map((envName) => (
             <label key={envName} className={LABEL}>{envName}<DenSecretInput className={`mt-1.5 ${MONO_INPUT}`} autoComplete="new-password" value={apiKeyValues[envName] ?? ""} onChange={(value) => setApiKeyValues((current) => ({ ...current, [envName]: value }))} /></label>
           ))
+        ) : provider && separateKeys.length && separateKeys.some(set => set.id === configuredSet?.id) ? (
+          separateKeys.map(set => <PublicPart key={set.id} path="dashboard.gateway.editor.credentials.shared" value={{ named: separateKeys.length > 1 }}>
+            <GatewayKeyReplacement providerId={provider.id} set={set} reload={reload} named={separateKeys.length > 1}
+              onEditingChange={editing => setEditingSet(editing ? set.id : null)}
+              disabled={saving || busy || (editingSet !== null && editingSet !== set.id)} />
+          </PublicPart>)
         ) : (
           <label className={LABEL}>
             API key
@@ -720,7 +735,9 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
         {testRequired && !testPassed ? (
           <DenButton data-testid="gateway-provider-test" loading={providerTest?.state === "running"} disabled={catalogBusy || saving} onClick={() => void testProvider()}>{`Test ${displayName}`}</DenButton>
         ) : (
-          <DenButton data-testid="gateway-provider-save" loading={saving} onClick={() => void save()}>{provider ? "Save changes" : `Add ${displayName}`}</DenButton>
+          <PublicPart path="dashboard.gateway.editor.save" value={{ saving, disabled: Boolean(editingSet) || saving }}>
+            <DenButton data-testid="gateway-provider-save" disabled={Boolean(editingSet)} loading={saving} onClick={() => void save()}>{provider ? "Save changes" : `Add ${displayName}`}</DenButton>
+          </PublicPart>
         )}
       </DenStickyActionBar>
     </div>

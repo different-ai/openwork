@@ -415,6 +415,7 @@ export function createDbOauthRefreshStore(db: Db): OauthRefreshStore {
       const row = await currentRow(input.lock.scope)
       if (!row || !sameOauthVersion(row, input.lock.credential) || !row.refreshing_until || row.refreshing_until <= input.now) return false
       return writeIfUnchanged(input.lock.scope, row, { secret: input.secret, expires_at: input.expiresAt, last_refreshed_at: input.now,
+        secretRevision: crypto.randomUUID(), health_problem: null, health_observed_at: null,
         updated_at: nextVersion(row, input.now), refreshing_until: null, last_error: null })
     },
     async recordRefreshFailure(input) {

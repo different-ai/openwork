@@ -171,9 +171,12 @@ test("only the recognized cell 503 is normalized; other 4xx responses still pass
   mockCell(t, () => Response.json(status === 503 ? body : { error: "no_models_available" }, { status }))
   const warn = t.mock.method(appLogger, "warn", () => {})
   const request = { method: "POST", path: "/api/session/ses_fixture/prompt" }
-  const catalog = await chatCellEngineRequest(scope, request)
-  assert.equal(catalog.status, 503)
-  assert.deepEqual(await catalog.json(), catalogUnavailable)
+  for (const retryable of [false, undefined, true]) {
+    body.retryable = retryable
+    const catalog = await chatCellEngineRequest(scope, request)
+    assert.equal(catalog.status, 503)
+    assert.deepEqual(await catalog.json(), { ...catalogUnavailable, retryable: retryable === true })
+  }
   status = 409
   const noModels = await chatCellEngineRequest(scope, request)
   assert.equal(noModels.status, 409)

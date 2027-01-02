@@ -21,6 +21,10 @@ import { formatChord, resolveShortcutOs } from "@/react-app/domains/shortcuts/sh
 import { ModelPickerMediaContext } from "@/react-app/kernel/model-picker-media";
 import { useWorkspaceMaybe } from "@/react-app/shell/workspace-provider";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
+import { DEFAULT_MODEL_GROUP, displayProviderId } from "./model-catalog";
+import { useChatModelSettings } from "@/react-app/kernel/chat-model-context";
+import { personalChoice } from "@/react-app/kernel/chat-defaults";
+import { isDesktopRuntime } from "@/app/lib/runtime-env";
 
 export function ModelSourceIcon({ model }: { model: ModelRef & { source?: ModelOption["source"] } }) {
   const source = modelSource(model);
@@ -29,7 +33,7 @@ export function ModelSourceIcon({ model }: { model: ModelRef & { source?: ModelO
 }
 
 function ProviderMark({ model, description, retained = false }: { model: ModelRef & { title?: string }; description?: string; retained?: boolean }) {
-  const maker = retained || (model.providerID === "openwork" && isHostedPhone()) ? null : modelMakerId(model);
+  const maker = retained || (displayProviderId(model) === "openwork" && isHostedPhone()) ? null : modelMakerId(model);
   return <div data-slot="model-provider-mark" className="flex size-4 shrink-0 items-center justify-center">
     {isAutoRouterModel(model) ? <Sparkles aria-hidden="true" strokeWidth={1.5} className="size-4 text-dls-accent dark:text-foreground" />
       : <ProviderIcon providerId={maker ?? (retained ? undefined : model.providerID)} providerName={maker ? undefined : description} size={16} />}
@@ -38,7 +42,7 @@ function ProviderMark({ model, description, retained = false }: { model: ModelRe
 
 const SEARCH_GROUP = "Search results";
 const UNLABELED_GROUPS = new Set([SEARCH_GROUP, AUTO_ROUTER_GROUP]);
-const MIXED_GROUPS = new Set(["Pinned", "Recent", "OpenWork Models", SEARCH_GROUP]);
+const MIXED_GROUPS = new Set([DEFAULT_MODEL_GROUP, "Pinned", "Recent", "OpenWork Models", SEARCH_GROUP]);
 
 function ModelLoadingRows({ rows = 3, label = "Loading models", still = false }: { rows?: number; label?: string; still?: boolean }) {
   return <div role="status" aria-label={label} data-testid={still ? "model-catalog-unloaded" : "model-catalog-loading"} className={still ? "px-2 pb-2 [&_[data-slot=skeleton]]:animate-none [&_[data-slot=skeleton]]:bg-gray-4" : "px-2 pb-2"}>
@@ -110,6 +114,8 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
   const mediaCapabilities = useContext(ModelPickerMediaContext);
   const phone = isHostedPhone();
   const inProject = Boolean(useWorkspaceMaybe()?.projectId);
+  const defaults = useChatModelSettings();
+  const locked = defaults.locked || options.some(item => item.start?.locked);
   const favorites = useModelCollectionsStore((state) => state.favorites);
   const recent = useModelCollectionsStore((state) => state.recent);
   const modelShortcuts = useModelShortcutsStore((state) => state.shortcuts);
@@ -121,20 +127,22 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
   const [providerId, setProviderId] = useState("");
   const providers = useMemo(() => {
     const available = options.filter((option) => !option.disabled);
-    const listed = [...new Set(available.map((option) => option.providerID))].map((id) => {
-      const models = available.filter((option) => option.providerID === id);
-      return { id, name: models[0]?.description?.trim() || id, source: models[0] ? MODEL_SOURCE_LABELS[modelSource(models[0])] : "", count: models.length };
+    const listed = [...new Set(available.map(displayProviderId))].sort().map((id) => {
+      const models = available.filter((option) => displayProviderId(option) === id);
+      return { id, name: models[0]?.description?.trim() || id, source: models[0] ? MODEL_SOURCE_LABELS[modelSource(models[0])] : "", icon: models[0]?.providerType ?? id, count: models.length };
     });
-    return listed.map((provider) => ({
-      ...provider,
-      label: provider.source && listed.some((other) => other.id !== provider.id && other.name === provider.name) ? `${provider.name} · ${provider.source}` : provider.name,
-    })).sort((a, b) => a.label.localeCompare(b.label));
+    return listed.map((provider) => {
+      const sameName = listed.filter(other => other.name === provider.name);
+      const sameSource = sameName.filter(other => other.source === provider.source);
+      const suffix = sameSource.length > 1 ? ` ${sameSource.indexOf(provider) + 1}` : "";
+      return { ...provider, label: sameName.length > 1 ? `${provider.name} · ${provider.source}${suffix}` : provider.name };
+    }).sort((a, b) => a.label.localeCompare(b.label));
   }, [options]);
   const selectedProvider = providers.find((provider) => provider.id === providerId);
   const scopedOptions = useMemo(() => {
     const labels = new Map(providers.filter((provider) => provider.label !== provider.name).map((provider) => [provider.id, provider.label]));
-    const scoped = selectedProvider ? options.filter((option) => option.providerID === selectedProvider.id) : options;
-    return labels.size ? scoped.map((option) => labels.has(option.providerID) ? { ...option, description: labels.get(option.providerID) } : option) : scoped;
+    const scoped = selectedProvider ? options.filter((option) => displayProviderId(option) === selectedProvider.id) : options;
+    return labels.size ? scoped.map((option) => labels.has(displayProviderId(option)) ? { ...option, description: labels.get(displayProviderId(option)) } : option) : scoped;
   }, [options, providers, selectedProvider]);
   const search = useMemo(() => searching ? searchModels(scopedOptions, query) : null, [searching, scopedOptions, query]);
   const groups: ModelGroup[] = search
@@ -153,8 +161,8 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
     const variant = search ? resolveSearchIntent(option, search.intent).variant : undefined;
     onSelect(options.find((item) => modelRefKey(item) === modelRefKey(option)) ?? option, variant === undefined ? undefined : { variant });
   };
-  const alternative = pins.find((option) => !isAutoModel(option) && modelRefKey(option) !== modelRefKey(current))
-    ?? options.find((option) => !option.disabled && !isAutoModel(option) && modelRefKey(option) !== modelRefKey(current));
+  const alternative = [...pins, ...options].find((option) => !option.disabled && !option.problem && !option.gatewayAuthorization
+    && !isAutoModel(option) && modelRefKey(option) !== modelRefKey(current));
   const alternativeKey = alternative ? modelRefKey(alternative) : undefined;
   useEffect(() => {
     if (!focusAlternative) return;
@@ -220,7 +228,7 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
             <SelectContent align="start">
               <SelectItem value="">{label}</SelectItem>
               {providers.map((provider) => <SelectItem key={provider.id} value={provider.id}>
-                <ProviderIcon providerId={provider.id} providerName={provider.name} size={16} />
+                <ProviderIcon providerId={provider.icon} providerName={provider.name} size={16} />
                 <span className="min-w-0 flex-1 truncate">{provider.label}</span>
                 <span className="text-muted-foreground">{provider.count}</span>
               </SelectItem>)}
@@ -278,7 +286,8 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
               const subtitle = active && failed ? `${modelSubtitle(option)}${modelSubtitle(option) ? " · " : ""}availability not verified` : modelSubtitle(option);
               const description = phone && option.description === "openwork" ? null : option.description?.trim();
               const meta = isAutoRouterModel(option) ? subtitle
-                : [MIXED_GROUPS.has(group.value) ? description : null, modelStateLabel(option),
+                : [MIXED_GROUPS.has(group.value) && description !== group.value ? description : null,
+                  option.startsNewChats && group.value !== DEFAULT_MODEL_GROUP ? "Default" : null, modelStateLabel(option),
                   active && failed ? "Availability not verified" : null].filter(Boolean).join(" · ");
               const media = blocked || option.gatewayAuthorization ? undefined : mediaCapabilities.get(key);
               const audio = Boolean(media?.audio.length);
@@ -290,14 +299,19 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
               const source = modelSource(option);
               const actions: MenuAction[] = [
                 { type: "item", id: "pin", label: fixed ? "Pinned by your org" : pinLabel, webContent: fixed ? undefined : menuChord(pinLabel, "⇧P"), disabled: fixed || blocked, onSelect: () => toggle(option) },
-                { type: "item", id: "default", label: inProject ? "Set as project default" : "Set as workspace default", disabled: !onSetWorkspaceDefault || blocked, onSelect: async () => { if (canSelect(option) && onSetWorkspaceDefault) { const saved = await onSetWorkspaceDefault(option, active ? currentBehaviorValue ?? null : null); if (saved !== false) markExplicitModelChoice(); } } },
+                ...(defaults.save && (isDesktopRuntime() || personalChoice(option)) ? [{
+                  type: "item" as const, id: "personal-default", label: personalChoice(option) && !defaults.localOnly ? "Make my default" : "Make my default on this device",
+                  disabled: locked || defaults.pending || blocked || Boolean(option.problem || option.gatewayAuthorization),
+                  onSelect: async () => { await defaults.save?.(option); },
+                }] : []),
+                { type: "item", id: "default", label: inProject ? "Set as project default" : "Set as workspace default", disabled: !onSetWorkspaceDefault || blocked || Boolean(option.problem || option.gatewayAuthorization) || locked, onSelect: async () => { if (canSelect(option) && onSetWorkspaceDefault) { const saved = await onSetWorkspaceDefault(option, active ? currentBehaviorValue ?? null : null); if (saved !== false) markExplicitModelChoice(); } } },
                 { type: "item", id: "select", label: "Switch to this model", webContent: menuChord("Switch to this model", "⏎"), disabled: blocked, onSelect: () => select(option) },
                 { type: "item", id: "copy", label: "Copy model ID", onSelect: () => navigator.clipboard.writeText(`${option.providerID}/${option.modelID}`) },
               ];
               return <ActionContextMenu key={key} actions={actions} render={<CommandItem
                 value={`${group.value}:${key} ${name} ${subtitle}`} disabled={blocked}
                 data-model-key={key} data-checked={active} data-testid={`model-option-${option.providerID}-${option.modelID}`}
-                aria-label={`${name}, ${subtitle}, ${MODEL_SOURCE_LABELS[modelSource(option)]}${active ? ", current model" : ""}`}
+                aria-label={`${name}, ${subtitle}, ${MODEL_SOURCE_LABELS[modelSource(option)]}${option.startsNewChats ? ", default" : ""}${option.problem ? `, ${option.problem}` : ""}${active ? ", current model" : ""}`}
                 aria-description={mediaLabel}
                 tabIndex={blocked ? -1 : 0} className="group/model min-h-9 gap-2.5 rounded-lg px-2 py-1.5 text-sm data-disabled:opacity-55 pointer-coarse:min-h-11 pointer-coarse:cursor-pointer pointer-coarse:touch-manipulation"
                 onPointerDownCapture={(event) => {
@@ -314,7 +328,9 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
                   <ProviderMark model={option} description={option.description} />
                   <span data-slot="model-label" className="min-w-0 flex-1 leading-5">
                     <span className={`block truncate${active ? " font-medium" : ""}`} title={name}>{name}</span>
-                    {meta ? <span className="block truncate text-xs text-muted-foreground" title={meta}>{meta}</span> : null}
+                    {meta || option.problem ? <span className="block truncate text-xs text-muted-foreground" title={[meta, option.problem].filter(Boolean).join(" · ")}>
+                      {meta}{option.problem ? <>{meta ? " · " : null}<span className="text-amber-11">{option.problem}</span></> : null}
+                    </span> : null}
                   </span>
                 </PublicPart>
                 {mediaLabel ? <PublicPart path="models.picker.option.media" value={{ audio, video }}>

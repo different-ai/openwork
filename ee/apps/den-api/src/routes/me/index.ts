@@ -28,7 +28,8 @@ import type { AuthContextVariables } from "../../session.js"
 import { calculateDesktopPolicyForOrgMember } from "../../desktop-policies.js"
 import { readAgentPermissionRulesForMember, readPrivateValueLayersForMember, withLegacyPrivateValueRules } from "../../agent-permissions.js"
 import { recordManagedOpencodeConfigDelivery, resolveManagedOpencodeConfigForMember, withoutManagedOpencodeConfigActions } from "../../managed-opencode-configs.js"
-import { desktopConfigDefaultModel } from "../../default-model.js"
+import { desktopChatDefaults, desktopConfigDefaultModel, updatePersonalChatModel } from "../../default-model.js"
+import { personalChatModelSchema } from "@openwork/types/den/default-model"
 import { listTeamsForMember } from "../../member-teams.js"
 import { readPromptsForMember } from "../../prompts.js"
 import { memberPromptsSchema } from "@openwork/types/den/prompts"
@@ -584,6 +585,37 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
     },
   )
 
+  app.put(
+    "/v1/me/chat-model",
+    describeDesktopRoute({
+      "x-mcp": false,
+      tags: ["Users"],
+      summary: "Set my default chat model",
+      description: "Select an accessible model for new chats in the active organization. Pass null to use the team or Everyone default. Existing chats are unchanged.",
+      responses: {
+        200: jsonResponse("Saved personal chat model.", personalChatModelSchema),
+        400: jsonResponse("Invalid or unavailable model.", invalidRequestSchema),
+        401: jsonResponse("Sign in required.", unauthorizedSchema),
+        403: jsonResponse("Everyone's starting model is locked or this membership is no longer active.", forbiddenSchema),
+        404: jsonResponse("Chat model defaults are off.", z.object({ error: z.string() })),
+      },
+    }),
+    orgMemberRoute(),
+    requireFeature("chatModelDefaults"),
+    jsonValidator(personalChatModelSchema),
+    async c => {
+      const { organization, currentMember } = c.get("organizationContext")
+      const { model } = c.req.valid("json")
+      const status = await updatePersonalChatModel({
+        organizationId: organization.id, memberId: currentMember.id, userId: currentMember.userId,
+      }, model)
+      if (status === "locked") return c.json({ error: "default_model_locked" }, 403)
+      if (status === "forbidden") return c.json({ error: "forbidden" }, 403)
+      if (status === "unknown_model") return c.json({ error: "unknown_model" }, 400)
+      return c.json({ model })
+    },
+  )
+
   app.get(
     "/v1/me/desktop-config",
     describeRoute({
@@ -604,7 +636,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
       const supportsPrivateValues = c.req.header(AGENT_PRIVATE_VALUES_CAPABILITY_HEADER) === "1" && features.privateValues === true
       const supportsLayers = supportsPrivateValues && c.req.header(PRIVATE_VALUE_LAYERS_CAPABILITY_HEADER) === "1"
       const memberPolicy = { organizationId: organization.id, orgMemberId: currentMember.id, teams: memberTeams, includePrivateValueRules: supportsPrivateValues }
-      const [desktopPolicy, rules, defaultModel, privateValueLayers] = await Promise.all([
+      const [desktopPolicy, rules, modelDefaults, privateValueLayers] = await Promise.all([
         calculateDesktopPolicyForOrgMember({
           organizationId: organization.id,
           orgMemberId: currentMember.id,
@@ -613,13 +645,15 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
           adminViaTeam: currentMember.adminTeams.length > 0,
         }),
         readAgentPermissionRulesForMember(memberPolicy),
-        desktopConfigDefaultModel({
+        features.chatModelDefaults ? desktopChatDefaults({
+          organizationId: organization.id, memberId: currentMember.id, userId: currentMember.userId,
+        }) : desktopConfigDefaultModel({
           organizationId: organization.id,
           memberId: currentMember.id,
           userId: currentMember.userId,
           teams: memberTeams,
           verifiedActiveMember: true,
-        }),
+        }).then(defaultModel => defaultModel ? { defaultModel } : {}),
         supportsPrivateValues ? readPrivateValueLayersForMember({ ...memberPolicy, organization: organization.name }) : null,
       ])
       const supportsBrowserUploads = c.req.header("X-OpenWork-Browser-Upload-Permissions") === "1"
@@ -668,7 +702,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
         ...(managedConfig ? { managedOpencodeConfig: { name: managedConfig.name, hash: managedConfig.hash, version: managedConfig.version, source: managedConfig.source, config: managedConfig.config, ...(managedConfigLocked ? { locked: true } : {}) } } : {}),
         ...(supportsBrowserUploads ? { browserUploadPermissions: { enabled: true, organizationId: organization.id, memberId: currentMember.id } } : {}),
         ...(supportsFileSends ? { fileSendPermissions: { enabled: true, organizationId: organization.id, memberId: currentMember.id } } : {}),
-        ...(defaultModel ? { defaultModel } : {}),
+        ...modelDefaults,
         ...(Array.isArray(metadata.allowedDesktopVersions)
           ? { allowedDesktopVersions: metadata.allowedDesktopVersions }
           : {}),

@@ -1,6 +1,7 @@
 import { CLOUD_CHAT_MAX_FILE_BYTES } from "@openwork/types/den/remote-sessions";
 import { expect, spyOn, test } from "bun:test";
 import { createDenClient } from "../src/app/lib/den";
+import { isCloudCatalogOutage } from "../src/react-app/kernel/cloud-catalog-state";
 
 const api = "https://api.example.test";
 const client = () => createDenClient({ baseUrl: "https://den.example.test", apiBaseUrl: api, token: "fixture-session" });
@@ -24,6 +25,29 @@ test("loads only the authorized Cloud composer options and rejects malformed dat
     expect(await client().getCloudChatComposer("org-test")).toEqual(composer);
     composer.agents.push("other");
     await expect(client().getCloudChatComposer("org-test")).rejects.toBeDefined();
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test("only an explicitly temporary catalog error can use the saved chat model", async () => {
+  const fetch = spyOn(globalThis, "fetch");
+  try {
+    for (const [status, error, retryable, allow] of [
+      [503, "cloud_catalog_unavailable", true, true],
+      [503, "cloud_catalog_unavailable", false, false],
+      [503, "cloud_catalog_unavailable", undefined, false],
+      [503, "cloud_model_not_configured", false, false],
+      [403, "cloud_catalog_unavailable", true, false],
+      [409, "no_models_available", false, false],
+      [503, "cloud_runtime_unreachable", true, false],
+    ] as const) {
+      fetch.mockResolvedValueOnce(Response.json({ error, retryable }, { status }));
+      const failed = await client().getCloudChatComposer("org-test").catch(cause => cause);
+      expect(failed).toMatchObject({ status, code: error });
+      expect(failed.retryable).toBe(retryable);
+      expect(isCloudCatalogOutage(failed)).toBe(allow);
+    }
   } finally {
     fetch.mockRestore();
   }

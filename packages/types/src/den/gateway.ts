@@ -171,7 +171,13 @@ export interface GatewayCredentialSetWrite {
   status?: GatewayResourceStatus;
 }
 
+export const GATEWAY_CREDENTIAL_PROBLEMS = ["key_rejected", "out_of_credit", "sign_in_required"] as const;
+export type GatewayCredentialProblem = (typeof GATEWAY_CREDENTIAL_PROBLEMS)[number];
+
+export { GATEWAY_MODEL_ERRORS, gatewayModelError, gatewayModelFailure, type GatewayModelError } from "@openwork/types/den/gateway-model-errors";
+
 export interface GatewayCredentialSet {
+  problem?: GatewayCredentialProblem;
   id: string;
   name: string;
   createdAt?: string;
@@ -238,6 +244,8 @@ export interface GatewaySelectionConflict {
 }
 
 export interface GatewayUsableModel {
+  problem?: GatewayCredentialProblem;
+  credentialOwner?: "org" | "member";
   id: string;
   modelProfile?: true;
   name: string;
