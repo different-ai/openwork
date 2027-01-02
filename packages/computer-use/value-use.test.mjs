@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { requestDigest, requestWithValues, runWithValues, scrubValues, useTarget, validValueUse, valueDestination } from "./value-use.mjs";
 
 const NODE = process.execPath;
-const node = (script) => [NODE, "-e", script];
+const node = (script, ...args) => [NODE, "-e", script, ...args];
 // Made up for the test.
 const TOKEN = "made-up-token/+ &42";
 const KEY = "another made-up key";
@@ -101,14 +101,15 @@ test("every value is scrubbed as it is, URL-encoded, inside JSON and in base64",
 });
 
 test("a run gets each value in its environment or in a private file, and prints nothing that holds one", async () => {
-  const result = await runWithValues({ command: node("const fs=require('fs');console.log(process.env.GH_TOKEN);console.log(fs.readFileSync(process.env.KEY,'utf8'));console.log((fs.statSync(process.env.KEY).mode&0o777).toString(8));console.error('err '+process.env.GH_TOKEN);console.log(process.env.KEY)") },
+  const { href } = new URL("../world/src/private-path.ts", import.meta.url);
+  const result = await runWithValues({ command: node("const fs=require('fs');console.log(process.env.GH_TOKEN);console.log(fs.readFileSync(process.env.KEY,'utf8'));console.error('err '+process.env.GH_TOKEN);console.log(process.env.KEY);import(process.argv[1]).then((access)=>access.isPrivateToCaller(process.env.KEY,0o600)).then(console.log)", href) },
     [{ name: "GH_TOKEN", value: TOKEN }, { name: "KEY", as: "file", value: KEY }]);
   assert.equal(result.ok, true);
   assert.equal(result.exitCode, 0);
-  const [envLine, fileLine, mode, file] = result.output.trim().split("\n");
+  const [envLine, fileLine, file, isPrivate] = result.output.trim().split("\n");
   assert.equal(envLine, "[secret]");
   assert.equal(fileLine, "[secret]");
-  assert.equal(mode, "600");
+  assert.equal(isPrivate, "true");
   assert.equal(result.errors.trim(), "err [secret]");
   assert.equal(existsSync(file), false, "the file is removed once the run ends");
 });

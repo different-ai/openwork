@@ -2,8 +2,9 @@ import assert from "node:assert/strict"
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import test from "node:test"
+import { fileURLToPath } from "node:url"
 
-const root = new URL(".", import.meta.url).pathname
+const root = fileURLToPath(new URL(".", import.meta.url))
 const forbidden = /from "(node:(?!async_hooks)[^"]+|bun:[^"]+|electron|better-sqlite3|undici)"|from "(\.\.\/){2,}/
 
 function sources(dir: string): string[] {

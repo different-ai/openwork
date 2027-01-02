@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   assertDesktopMacMinOsConfig,
@@ -10,7 +11,7 @@ import {
   macOSVersionToDarwinMinimum,
 } from "./verify-macos-manifest-min-os.mjs";
 
-const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 describe("verify-macos-manifest-min-os", () => {
   it("maps macOS versions to Darwin kernel minimums", () => {

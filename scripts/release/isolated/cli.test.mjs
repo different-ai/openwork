@@ -203,8 +203,9 @@ test("verify refuses a symlink to an artifact outside the supplied directory", (
   const symlink = join(artifacts, bundle);
   const outside = join(directory, "outside");
   rmSync(symlink);
-  writeFileSync(outside, `Synthetic artifact for ${bundle}\n`);
-  symlinkSync(relative(dirname(symlink), outside), symlink);
+  if (process.platform === "win32") mkdirSync(outside);
+  else writeFileSync(outside, `Synthetic artifact for ${bundle}\n`);
+  symlinkSync(relative(dirname(symlink), outside), symlink, "junction");
   fails(verifyArgs, /Artifact path escapes --artifacts: managed\/aws\/bundle/);
 });
 
@@ -213,10 +214,10 @@ test("verify refuses an intermediate symlink even if the final file resolves bac
   const parent = join(artifacts, "managed/aws");
   const outside = join(directory, "outside");
   renameSync(parent, outside);
-  symlinkSync(relative(dirname(parent), outside), parent);
+  symlinkSync(relative(dirname(parent), outside), parent, "junction");
   const inside = join(artifacts, "real-bundle");
   renameSync(join(outside, "bundle"), inside);
-  symlinkSync(relative(outside, inside), join(outside, "bundle"));
+  symlinkSync(relative(outside, inside), join(outside, "bundle"), "junction");
   fails(verifyArgs, /Artifact path escapes --artifacts: managed\/aws\/bundle/);
 });
 
@@ -309,7 +310,7 @@ test("rehearse checks and writes through the same normalized store path", (t) =>
   mkdirSync(checkedByRawPath);
   mkdirSync(writtenByNormalizedPath);
   writeFileSync(join(writtenByNormalizedPath, "existing"), "keep");
-  symlinkSync("nested/child", join(directory, "link"));
+  symlinkSync("nested/child", join(directory, "link"), "junction");
   fails(["rehearse", "--store", `${relative(root, directory)}/link/../store`], /--store must be an empty or new directory/);
   assert.deepEqual(readdirSync(writtenByNormalizedPath), ["existing"]);
   assert.deepEqual(readdirSync(checkedByRawPath), []);
@@ -322,7 +323,7 @@ test("rehearse refuses missing parents, final symlinks and stores inside the che
   assert.equal(existsSync(missing), false);
   mkdirSync(join(directory, "empty"));
   const link = join(directory, "link");
-  symlinkSync("empty", link);
+  symlinkSync("empty", link, "junction");
   fails(["rehearse", "--store", relative(root, link)], /--store must be an empty or new directory, not a symlink/);
   assert.deepEqual(readdirSync(join(directory, "empty")), []);
   fails(["rehearse", "--store", "scripts/release/isolated"], /--store must be outside the repository checkout/);

@@ -157,7 +157,7 @@ test("stable.json linked to a deployment is refused and stable defaults stay unt
   const stable = join(root, "stable.json");
   const original = join(root, "original-stable.json");
   renameSync(stable, original);
-  symlinkSync(join("deployments", `${id}.json`), stable);
+  symlinkSync(join("deployments", `${id}.json`), stable, "junction");
   assert.throws(() => store.readStableDefaults(), StoreIntegrityError);
   assert.throws(() => store.stableFingerprint(), StoreIntegrityError);
   assert.deepEqual(store.readDeployment(id), committed);
@@ -172,7 +172,7 @@ test("a deployment record linked to another is refused for reads and CAS", (t) =
   const stableFingerprint = seedDefaults(root, store);
   store.writeDeployment(controlId, { id: controlId }, { expectedRevision: null });
   const controlFingerprint = store.fingerprintDeployment(controlId);
-  symlinkSync(`${controlId}.json`, join(root, "deployments", `${id}.json`));
+  symlinkSync(`${controlId}.json`, join(root, "deployments", `${id}.json`), "junction");
   assert.throws(() => store.readDeployment(id), StoreIntegrityError);
   assert.throws(() => store.fingerprintDeployment(id), StoreIntegrityError);
   assert.throws(() => store.writeDeployment(id, { id }, { expectedRevision: 1 }), StoreIntegrityError);
@@ -185,7 +185,7 @@ test("a releases directory linked elsewhere is refused for manifest and object r
   const stableFingerprint = seedDefaults(root, store);
   const other = join(root, "other");
   mkdirSync(other);
-  symlinkSync("other", join(root, "releases"));
+  symlinkSync("other", join(root, "releases"), "junction");
   assert.throws(() => store.readManifest(version), StoreIntegrityError);
   assert.throws(() => store.writeManifest(version, manifestFixture()), StoreIntegrityError);
   assert.throws(() => store.readObject(version, objectId), StoreIntegrityError);
@@ -198,7 +198,7 @@ test("the store root itself may not be a symlink, even with a trailing separator
   const { root, store } = fixture(t);
   const stableFingerprint = seedDefaults(root, store);
   const link = join(root, "linked-root");
-  symlinkSync(".", link);
+  symlinkSync(".", link, "junction");
   const linkedStore = createFileStore(`${link}/`);
   assert.throws(() => linkedStore.readStableDefaults(), StoreIntegrityError);
   assert.throws(() => linkedStore.writeDeployment(id, { id }, { expectedRevision: null }), StoreIntegrityError);

@@ -126,7 +126,8 @@ test("GIO MIME output puts default and recommended IDs ahead of registered and f
 const markdownInfo = "display name: example\n  standard::content-type: image/png\nattributes:\n  standard::content-type: text/markdown\n";
 
 async function linuxFixture(t) {
-  const dir = await fixtureDir(t);
+  const fixture = await fixtureDir(t);
+  const dir = fixture.slice(path.parse(fixture).root.length - 1);
   const env = { XDG_DATA_HOME: path.join(dir, "user"), XDG_DATA_DIRS: path.join(dir, "system"), PATH: path.join(dir, "bin") };
   const user = path.join(env.XDG_DATA_HOME, "applications");
   const system = path.join(env.XDG_DATA_DIRS, "applications");

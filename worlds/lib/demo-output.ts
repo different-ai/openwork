@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { output } from "../../packages/world/src/outputs.ts";
+import { isPrivateToCaller } from "../../packages/world/src/private-path.ts";
 import { demoSeat, demoStage } from "./demo-options.ts";
 import { idPattern, isRecord } from "./demo-snapshot.ts";
 
@@ -34,7 +35,7 @@ export async function demoPrivateDir(path: string, create = true, exclusive = fa
     if (exclusive || !isRecord(error) || error.code !== "EEXIST") throw error;
   });
   const stat = await lstat(path);
-  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700 || await realpath(path) !== join(parent, path.split("/").at(-1) ?? "")) {
+  if (!stat.isDirectory() || !await isPrivateToCaller(path, 0o700) || await realpath(path) !== join(parent, basename(path))) {
     throw new Error("Demo output directory must be caller-owned, mode 0700, and not a symlink.");
   }
   await outsideCheckout(await realpath(path));
@@ -71,7 +72,7 @@ export async function writeSeatControl(dir: string, control: SeatControl) {
 export async function readSeatControl(dir: string, seat: string): Promise<SeatControl> {
   const path = join(dir, "control.json");
   const stat = await lstat(path);
-  if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o600) throw new Error("Invalid private seat receipt permissions.");
+  if (!stat.isFile() || !await isPrivateToCaller(path, 0o600)) throw new Error("Invalid private seat receipt permissions.");
   const data: unknown = JSON.parse(await readFile(path, "utf8"));
   if (!isRecord(data) || data.seat !== demoSeat(seat) || typeof data.sandbox !== "string" || !idPattern.test(data.sandbox)
     || typeof data.expiresAt !== "string" || !Number.isFinite(Date.parse(data.expiresAt)) || typeof data.cdpReachable !== "boolean") {

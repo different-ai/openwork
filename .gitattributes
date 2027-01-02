@@ -1,3 +1,4 @@
+* text=auto eol=lf
 packages/sdk/src/gen/** linguist-generated=true
 packages/docs/openapi.json linguist-generated=true
 packages/features/src/all-flags.ts linguist-generated=true

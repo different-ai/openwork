@@ -8,6 +8,7 @@ import { createDesktopUpdateModeCache } from "../src/desktop-update-mode-cache.j
 import { managedDesktopPolicy } from "../src/managed-desktop-policy.js";
 import { startServer } from "../src/server.js";
 import { runtimeDbPath } from "../src/runtime-db.js";
+import { closeWorkspaceKvStoreForTests } from "../src/workspace-kv-store.js";
 import { readDesktopUpdateMode, resolveUpdatePolicy } from "../../desktop/electron/update-policy.mjs";
 import type { ServerConfig } from "../src/types.js";
 
@@ -16,9 +17,13 @@ async function fixture() {
   const config: ServerConfig = {
     host: "127.0.0.1", port: 0, token: "test", hostToken: "test-host", configPath: join(temp, "server.json"),
     approval: { mode: "auto", timeoutMs: 1000 }, corsOrigins: [], workspaces: [], authorizedRoots: [],
-    readOnly: false, startedAt: Date.now(), tokenSource: "generated", hostTokenSource: "generated", logFormat: "json", logRequests: false,
+    engineAutoUpgrade: false, readOnly: false, startedAt: Date.now(), tokenSource: "generated", hostTokenSource: "generated", logFormat: "json", logRequests: false,
   };
-  return { config, cleanup: () => rm(temp, { recursive: true, force: true }) };
+  const cleanup = async () => {
+    await closeWorkspaceKvStoreForTests(config);
+    await rm(temp, { recursive: true, force: true });
+  };
+  return { config, cleanup };
 }
 
 test("policy survives restart and token rotation without granting an unverified session in-app updates", async () => {

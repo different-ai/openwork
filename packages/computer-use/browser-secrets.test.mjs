@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { BrowserSecretError, SECRET_KINDS, createBrowserSecrets, decidePausedRequest } from "./browser-secrets.mjs";
 
 const SITE = "https://app.example";
@@ -799,7 +798,7 @@ test("a host that only listens hears about expiry without reading", async () => 
 });
 
 test("a store with live placeholders and a guarded request does not keep the process alive", () => {
-  const module = fileURLToPath(new URL("./browser-secrets.mjs", import.meta.url));
+  const module = new URL("./browser-secrets.mjs", import.meta.url).href;
   const script = `import { createBrowserSecrets } from ${JSON.stringify(module)};
     const secrets = createBrowserSecrets();
     const secret = secrets.add({ sessionId: "s1", label: "Example", kind: "password", origins: ["https://app.example"], value: "fake-Passw0rd-123" });
