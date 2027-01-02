@@ -153,7 +153,7 @@ Cloud Secret Manager, field `DEN_INITIAL_ADMIN_BOOTSTRAP_CODE`. **Technical
 details** on the deployment shows where to look. See
 [Create the first administrator](/self-host/deploy-to-your-cloud/first-administrator).
 
-Then set up single sign-on in your new OpenWork. The managed installer does not set up an email service yet: **Settings → Diagnostics** shows Email as **Not set up**, and when you add a member OpenWork saves the invitation and gives you its link to share yourself (**Copy invite link**). If you installed the managed runtime on AWS, configure an upstream model provider under **Models** before sending your first model request. To use Slack, add your Slack app credentials in **Connectors** in the new instance.
+Then set up single sign-on in your new OpenWork. Email is off after installation: **Settings → Diagnostics** shows Email as **Not set up**, and when you add a member OpenWork saves the invitation and gives you its link to share yourself (**Copy invite link**). On AWS, you can turn on email through your own SMTP server with [Outbound email](#outbound-email). If you installed the managed runtime on AWS, configure an upstream model provider under **Models** before sending your first model request. To use Slack, add your Slack app credentials in **Connectors** in the new instance.
 
 ## Status checks
 
@@ -187,10 +187,8 @@ database, secrets or network, and checks health again afterwards.
 ## Change the configuration
 
 After an AWS deployment is installed, **Edit configuration** changes some of
-its settings without waiting for a newer installer. It is rolling out by
-request: if you don't see **Edit configuration** on an installed deployment,
-ask your OpenWork contact. Google Cloud deployments can't be edited after
-installation yet.
+its settings without waiting for a newer installer. Google Cloud deployments
+can't be edited after installation yet.
 
 ### What you can change
 
@@ -200,6 +198,7 @@ installation yet.
 | **First administrator email** | Changes who can complete the first sign-in at `https://<your address>/setup`. An administrator who has already signed in stays the administrator, and no email is sent. |
 | **Add gateway runtime** | For a deployment with core services only: adds the model gateway, managed runner, Workbot, Slack and Automations, file storage and daily backups. AWS bills your account for them, and they can't be removed later. |
 | **Cloud computers** | For a deployment with the gateway runtime: turns Daytona or Freestyle computers on or off, or changes their key, snapshot or Daytona settings. The computers run outside your AWS account and are billed by that provider. |
+| **Outbound email** | Sends invitations and sign-in codes through your SMTP server, such as Amazon SES. Off until you set it. See [Outbound email](#outbound-email). |
 
 ### What is fixed at installation
 
@@ -270,6 +269,32 @@ example `arn:aws:secretsmanager:us-east-1:123456789012:secret:daytona-key-Ab12Cd
 OpenWork Cloud stores the ARN and passes it to the installer; it never receives
 the key value. Your installed runner uses the key to authenticate to your
 chosen computer provider.
+
+### Outbound email
+
+A new deployment doesn't send email. To send invitations and sign-in codes,
+connect your own SMTP server, such as Amazon SES SMTP:
+
+1. If the deployment shows **Update to**, run the update first. **Outbound
+   email** stays locked until the deployment runs the currently published
+   installer, and the lock line names the version to update to.
+2. If your SMTP server needs a sign-in, create a secret in AWS Secrets Manager,
+   in the deployment's AWS account and region, encrypted with the default
+   AWS managed key. Its value is JSON with `username` and `password` keys.
+   OpenWork gets only the secret's ARN, never the value.
+3. In **Edit configuration**, under **Outbound email**, fill in **Sender
+   address**, **SMTP host** and **Port**, and paste the secret's ARN into
+   **Credentials secret ARN (optional)**. The port is 587 by default, for
+   STARTTLS. For port 465, tick **Connect with TLS from the start**.
+4. Review and approve the change as described in [Make a change](#make-a-change).
+
+The sender address must be one your SMTP server accepts. In Amazon SES, that
+means a verified identity, and your SES account must be out of the sandbox to
+reach addresses you haven't verified. If the secret can't be read or is missing
+either key, the API and web app don't start with the new settings and the
+change fails.
+
+To turn outbound email off again, empty every field and approve the change.
 
 ### If Edit configuration is locked
 
