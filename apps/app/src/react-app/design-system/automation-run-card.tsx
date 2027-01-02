@@ -5,7 +5,7 @@ import { useState, type ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import { t } from "@/i18n"
+import { currentLocale, t } from "@/i18n"
 import { cn } from "@/lib/utils"
 
 export type AutomationRunIssueAction = { label: string; run: () => void }
@@ -58,9 +58,9 @@ function RunTime({ at }: { at: number }) {
   return (
     <time
       dateTime={date.toISOString()}
-      title={date.toLocaleString(undefined, { dateStyle: "full", timeStyle: "long" })}
+      title={date.toLocaleString(currentLocale(), { dateStyle: "full", timeStyle: "long" })}
     >
-      {date.toLocaleString(undefined, { dateStyle: isToday ? undefined : "short", timeStyle: "short" })}
+      {date.toLocaleString(currentLocale(), { dateStyle: isToday ? undefined : "short", timeStyle: "short" })}
     </time>
   )
 }

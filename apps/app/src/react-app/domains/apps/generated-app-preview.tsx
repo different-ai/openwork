@@ -7,6 +7,7 @@ import { useWorkspace } from "@/react-app/shell/workspace-provider";
 import { useDashboardTileGeometry } from "../dashboard/use-dashboard-tile-geometry";
 import { useCloudArtifactHost } from "@/react-app/kernel/cloud-artifact-host";
 import { useAppsIdentity } from "./use-apps";
+import { currentLocale } from "@/i18n";
 
 const PREVIEW_ARGUMENTS = {};
 
@@ -42,7 +43,7 @@ export function GeneratedAppPreview({ html, payload, title, revision, presentati
         {({ label }) => <p role="status" className="text-sm text-muted-foreground">{label}</p>}
       </PublicPart>
       {presentation === "dashboard" && geometry ? <PublicPart path="catalog.preview.updated" value={{ label: "Updated" }}>
-        {({ label }) => <p className="mt-3 text-xs text-muted-foreground">{label} {new Date(payload.artifact.generatedAt).toLocaleString()}</p>}
+        {({ label }) => <p className="mt-3 text-xs text-muted-foreground">{label} {new Date(payload.artifact.generatedAt).toLocaleString(currentLocale())}</p>}
       </PublicPart> : null}
     </>;
   }
@@ -75,7 +76,7 @@ function DashboardGeneratedAppPreview({ frameProps, geometry, workspaceId, gener
       onHeightChange={(height) => { setHasHeight(true); recordHeight(height); }}
       onReady={() => setReady(true)} onError={() => setReady(true)} /> : null}
     <PublicPart path="catalog.preview.updated" value={{ label: "Updated" }}>
-      {({ label }) => <p className="mt-3 text-xs text-muted-foreground" data-testid={`dashboard-artifact-status-${artifactViewId}`}>{label} {new Date(generatedAt).toLocaleString()}</p>}
+      {({ label }) => <p className="mt-3 text-xs text-muted-foreground" data-testid={`dashboard-artifact-status-${artifactViewId}`}>{label} {new Date(generatedAt).toLocaleString(currentLocale())}</p>}
     </PublicPart>
     {!ready ? <PublicPart path="catalog.preview.loading" value={{}}>
       <div className="absolute inset-0 space-y-2 overflow-hidden bg-background pt-3" role="status" aria-label={`Loading ${frameProps.toolName}`}>

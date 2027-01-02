@@ -1,6 +1,6 @@
 import type { AutomationRunReceipt, AutomationSchedule } from "@openwork/types/automations";
 
-import { t } from "@/i18n";
+import { currentLocale, t } from "@/i18n";
 
 const WEEKDAYS = [1, 2, 3, 4, 5];
 const WEEKEND = [0, 6];
@@ -10,7 +10,7 @@ function sameDays(days: readonly number[], expected: readonly number[]) {
 }
 
 function clock(hour: number, minute = 0): string {
-  return new Intl.DateTimeFormat(undefined, { hour: "numeric", ...(minute ? { minute: "2-digit" } : {}), timeZone: "UTC" })
+  return new Intl.DateTimeFormat(currentLocale(), { hour: "numeric", ...(minute ? { minute: "2-digit" } : {}), timeZone: "UTC" })
     .format(new Date(Date.UTC(2024, 0, 1, hour % 24, minute)));
 }
 
@@ -18,7 +18,7 @@ function dayNames(days: readonly number[]): string {
   if (sameDays(days, WEEKDAYS)) return t("agents.schedule_weekdays");
   if (sameDays(days, WEEKEND)) return t("agents.schedule_weekends");
   if (days.length === 7) return t("agents.schedule_every_day");
-  const format = new Intl.DateTimeFormat(undefined, { weekday: "short", timeZone: "UTC" });
+  const format = new Intl.DateTimeFormat(currentLocale(), { weekday: "short", timeZone: "UTC" });
   return [...days].sort((a, b) => a - b).map((day) => format.format(new Date(Date.UTC(2024, 0, 7 + day)))).join(", ");
 }
 
@@ -46,8 +46,8 @@ export function scheduleInWords(schedule: AutomationSchedule): string {
   if (schedule.kind === "once") {
     const at = new Date(schedule.at);
     return t("agents.schedule_once", {
-      date: new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: schedule.timezone }).format(at),
-      time: new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone: schedule.timezone }).format(at),
+      date: new Intl.DateTimeFormat(currentLocale(), { month: "short", day: "numeric", timeZone: schedule.timezone }).format(at),
+      time: new Intl.DateTimeFormat(currentLocale(), { hour: "numeric", minute: "2-digit", timeZone: schedule.timezone }).format(at),
     });
   }
   return t("agents.schedule_meetings");
@@ -56,13 +56,13 @@ export function scheduleInWords(schedule: AutomationSchedule): string {
 export function scheduleZone(schedule: AutomationSchedule): string | null {
   if (schedule.kind === "event") return null;
   if (schedule.timezone === new Intl.DateTimeFormat().resolvedOptions().timeZone) return null;
-  const zone = new Intl.DateTimeFormat(undefined, { timeZone: schedule.timezone, timeZoneName: "shortGeneric" })
+  const zone = new Intl.DateTimeFormat(currentLocale(), { timeZone: schedule.timezone, timeZoneName: "shortGeneric" })
     .formatToParts(new Date()).find((part) => part.type === "timeZoneName")?.value;
   return zone ?? schedule.timezone;
 }
 
 export function timeOfDay(timestamp: number): string {
-  return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(timestamp));
+  return new Intl.DateTimeFormat(currentLocale(), { hour: "numeric", minute: "2-digit" }).format(new Date(timestamp));
 }
 
 export function whenInWords(timestamp: number, now: number): string {
@@ -70,7 +70,7 @@ export function whenInWords(timestamp: number, now: number): string {
   const day = (value: number) => new Date(value).toDateString();
   if (day(timestamp) === day(now)) return t("agents.when_today", { time });
   if (day(timestamp) === day(now + 24 * 60 * 60 * 1_000)) return t("agents.when_tomorrow", { time });
-  return t("agents.when_date", { date: new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" }).format(new Date(timestamp)), time });
+  return t("agents.when_date", { date: new Intl.DateTimeFormat(currentLocale(), { weekday: "short", month: "short", day: "numeric" }).format(new Date(timestamp)), time });
 }
 
 export function runStepCount(receipt: Pick<AutomationRunReceipt, "events">): number {

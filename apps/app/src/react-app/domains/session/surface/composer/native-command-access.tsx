@@ -1,7 +1,7 @@
 import type { NativeAccess, NativeApproval, PickerComputer } from "@openwork/types/computer-picker";
 import { Check, ChevronDown, Clock3, Monitor, ShieldCheck, ShieldQuestion, ShieldAlert, Zap, LockOpen, MessageSquare } from "lucide-react";
 import { useRef, useState } from "react";
-import { t } from "@/i18n";
+import { currentLocale, t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -57,7 +57,7 @@ function AccessOptions({ computer, unavailable, locked, onClose, onAccess }: Acc
       </RadioGroup>
       {duration === "persistent" ? <p className="mt-2 text-xs text-muted-foreground">{t("composer.native_restart")}</p> : null}
     </div> : null}
-    {computer.accessExpires ? <p className="mx-4 mt-2 text-xs text-muted-foreground">{t("composer.native_until", { time: new Date(computer.accessExpires).toLocaleTimeString() })}</p> : null}
+    {computer.accessExpires ? <p className="mx-4 mt-2 text-xs text-muted-foreground">{t("composer.native_until", { time: new Date(computer.accessExpires).toLocaleTimeString(currentLocale()) })}</p> : null}
     {unavailable ? <p className="mx-4 mt-2 text-xs text-amber-11" role="status">{t("composer.native_changed")}</p> : null}
     <div className="flex flex-wrap items-center justify-end gap-1.5 p-3">
       {elevated ? <Button type="button" className="me-auto text-muted-foreground" size="sm" variant="ghost" disabled={unavailable} onClick={() => apply("ask")}>{t("composer.native_revoke")}</Button> : null}

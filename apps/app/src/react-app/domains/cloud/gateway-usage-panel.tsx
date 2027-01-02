@@ -24,6 +24,7 @@ import { UsageLimitCard, UsageLimitLocked, UsageLimitRetry, useUsageLimitViewer 
 import { useOpenOrganizationPage } from "@/react-app/infra/organization-navigation";
 import { openAlternativeModelPicker } from "@/app/lib/inference-access";
 import { usePlatform } from "@/react-app/kernel/platform";
+import { currentLocale } from "@/i18n";
 import { useHostSubmit } from "@/react-app/kernel/modules/host-submit";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
 
@@ -33,7 +34,7 @@ export function GatewayResetTime({ value, midSentence = false }: { value: string
   const text = formatGatewayReset(value, Date.now());
   return (
     <PublicPart path="settings.usage.resetTime" value={{}}>
-      <time dateTime={value} title={new Date(value).toLocaleString()}>{midSentence ? `r${text.slice(1)}` : text}</time>
+      <time dateTime={value} title={new Date(value).toLocaleString(currentLocale())}>{midSentence ? `r${text.slice(1)}` : text}</time>
     </PublicPart>
   );
 }
@@ -320,13 +321,13 @@ function RequestRow({ bucket, providerName, asking, onAsk, onCancel, onSubmit, p
 function TechnicalDetails({ status }: { status: GatewayUsageStatus }) {
   const { coverage } = status;
   const rows: [string, ReactNode][] = [];
-  if (coverage.trackingStartedAt) rows.push(["Counting since", new Date(coverage.trackingStartedAt).toLocaleString()]);
+  if (coverage.trackingStartedAt) rows.push(["Counting since", new Date(coverage.trackingStartedAt).toLocaleString(currentLocale())]);
   if (coverage.historicalCoverage === "unknown" || coverage.historicalUnknownReason != null) rows.push(["Spend before that", "Not counted"]);
   if (coverage.unpricedRequests > 0) rows.push(["Requests without a price yet", String(coverage.unpricedRequests)]);
   if ((coverage.incompleteRequests ?? 0) > 0) rows.push(["Requests still being counted", String(coverage.incompleteRequests)]);
   if (typeof coverage.pendingRequests === "number" && coverage.pendingRequests > 0) rows.push(["Waiting to be counted", String(coverage.pendingRequests)]);
   rows.push(["Chats still running", "Added when they finish"]);
-  if (coverage.lastSettlementAt) rows.push(["Last updated", new Date(coverage.lastSettlementAt).toLocaleString()]);
+  if (coverage.lastSettlementAt) rows.push(["Last updated", new Date(coverage.lastSettlementAt).toLocaleString(currentLocale())]);
   return (
     <PublicPart path="settings.usage.details" value={{ label: "Technical details", Icon: ChevronRight }}>
       {({ label, Icon }) => (

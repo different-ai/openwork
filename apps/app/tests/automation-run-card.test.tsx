@@ -3,6 +3,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import type { AutomationRunCardModel, AutomationRunIssue } from "@openwork/types/automation-run-card"
 import { act, type ReactNode } from "react"
 
+import { currentLocale } from "../src/i18n"
 import { AutomationRunCard } from "../src/react-app/design-system/automation-run-card"
 
 const model: AutomationRunCardModel = {
@@ -120,7 +121,7 @@ test("announces the working fallback and includes the date for earlier runs", as
     expect(container.querySelector('[role="status"]')?.textContent).toBe("Working on it")
     const time = container.querySelector("time")
     expect(time?.dateTime).toBe(yesterday.toISOString())
-    expect(time?.textContent).toBe(yesterday.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" }))
-    expect(time?.title).toBe(yesterday.toLocaleString(undefined, { dateStyle: "full", timeStyle: "long" }))
+    expect(time?.textContent).toBe(yesterday.toLocaleString(currentLocale(), { dateStyle: "short", timeStyle: "short" }))
+    expect(time?.title).toBe(yesterday.toLocaleString(currentLocale(), { dateStyle: "full", timeStyle: "long" }))
   })
 })

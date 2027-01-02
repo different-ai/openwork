@@ -14,6 +14,7 @@ import { useDenAuth } from "./den-auth-provider";
 import { useWebSetup } from "@/react-app/kernel/web-setup-context";
 import { getOpenWorkModelsActionUrl, useOpenWorkModelsPromoEligibility } from "./openwork-models-promo";
 import { openWorkModelsLimitCopy, usageLimitActions, type OpenWorkModelsLimit, type UsageLimitAction, type UsageLimitActionId, type UsageLimitViewer } from "./usage-limit-state";
+import { currentLocale } from "@/i18n";
 
 export function useUsageLimitViewer(): UsageLimitViewer & { workspaceName: string | null; denBaseUrl: string } {
   const auth = useDenAuth();
@@ -110,7 +111,7 @@ export function OpenWorkModelsLimitCard({ limit, sessionId, onRetry }: { limit: 
   return (
     <PublicPart path="composer.usage.models" value={{}}>
       <UsageLimitCard testId="usage-limit-card" kind="models_allowance" title={copy.title} onRetry={onRetry}
-        reset={copy.reset ? <time dateTime={limit.resetAt ?? undefined} title={limit.resetAt ? new Date(limit.resetAt).toLocaleString() : undefined}>{copy.reset}</time> : null}
+        reset={copy.reset ? <time dateTime={limit.resetAt ?? undefined} title={limit.resetAt ? new Date(limit.resetAt).toLocaleString(currentLocale()) : undefined}>{copy.reset}</time> : null}
         actions={<UsageLimitActions actions={usageLimitActions("models_allowance", viewer)} onAction={(id) => navigate(id)} />} />
     </PublicPart>
   );

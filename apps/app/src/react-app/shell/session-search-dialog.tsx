@@ -27,6 +27,7 @@ import {
   rankSearchableSessions,
   type SearchableSession,
 } from "@/react-app/domains/session/search/session-search";
+import { currentLocale } from "@/i18n";
 
 const RECENT_LIMIT = 15;
 const RESULT_LIMIT = 50;
@@ -93,7 +94,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
       ? "No matches in loaded sessions."
       : searching ? "No session titles match your search." : "No sessions yet.";
   const statusText = trimmedQuery
-    ? `${resultCount.toLocaleString()} ${resultCount === 1 ? "result" : "results"}`
+    ? `${resultCount.toLocaleString(currentLocale())} ${resultCount === 1 ? "result" : "results"}`
     : "Recent sessions";
 
   return (

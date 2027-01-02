@@ -18,6 +18,7 @@ const { DenAuthContext } = await import("../src/react-app/kernel/den-auth-contex
 const { MessageListProvider } = await import("../src/components/chat/message-list-provider");
 const { MessageList, ActivityLayoutContext } = await import("../src/components/chat/message-list");
 const { TaskRecovery } = await import("../src/components/chat/task-recovery");
+const { currentLocale } = await import("../src/i18n");
 const { formatMessageTimestamp } = await import("../src/components/chat/utils");
 const { compactActivityLayout } = await import("../src/react-app/domains/session/surface/compact-activity");
 const { createSessionErrorUIMessage } = await import("../src/react-app/domains/session/sync/usechat-adapter");
@@ -306,14 +307,14 @@ test("access and allowance notices retain the native retry policy as the transcr
 
 test("timestamp format is independent of its wrapper, retains the native title and omits the private date from public props", async () => {
   await transcript();
-  const stamp = get(`span[title="${sent.toLocaleString()}"]`);
+  const stamp = get(`span[title="${sent.toLocaleString(currentLocale())}"]`);
   expect(stamp.textContent).toBe(formatMessageTimestamp(sent.getTime()));
   const log: object[] = [];
   const wrap = ({ children }: { children: ReactNode }) => <em data-clock="">{children}</em>;
   await edit({ message: { timestamp: { wrap, display: { format: "time", after: observe(log) } } } });
   const wrapper = get("[data-clock]");
   expect(wrapper.parentElement).toBe(stamp);
-  expect(wrapper.textContent).toBe(sent.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
+  expect(wrapper.textContent).toBe(sent.toLocaleTimeString(currentLocale(), { hour: "numeric", minute: "2-digit" }));
   expect(log).toEqual([{ role: "user", format: "time" }]);
   expect(environment.host.samples("chat.message.timestamp.display", 1)[0]?.nativeProps).toEqual({ format: "adaptive" });
   await edit({ message: { timestamp: { wrap, display: { format: "full" } } } });
@@ -323,7 +324,7 @@ test("timestamp format is independent of its wrapper, retains the native title a
   expect(wrapper.textContent).toBe(formatMessageTimestamp(sent.getTime()));
   await edit({});
   expect(stamp.isConnected).toBe(true);
-  expect(stamp.title).toBe(sent.toLocaleString());
+  expect(stamp.title).toBe(sent.toLocaleString(currentLocale()));
   expect(container.querySelector("[data-clock]")).toBeNull();
 });
 
