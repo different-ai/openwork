@@ -1,0 +1,12 @@
+{
+  "id": "disco-room",
+  "name": "Disco Room",
+  "version": "1.0.1",
+  "client": "client.tsx",
+  "permissions": [],
+  "requiredPermissions": [],
+  "media": {
+    "microphone": "Recognize short commands, turn a hum into notes, or loop a sung take on this device. Audio stays local. Project, WAV and video exports can include your recorded vocal."
+  },
+  "sessions": "Send a request and score to a private Cloud chat, preview its reply on supported versions and keep the last chat link on this device. No audio is sent."
+}

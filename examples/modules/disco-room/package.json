@@ -1,0 +1,8 @@
+{
+  "name": "openwork-disco-room-example",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}
