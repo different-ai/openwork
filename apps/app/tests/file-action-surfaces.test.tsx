@@ -466,6 +466,19 @@ test("the viewer and the Working folder host both wire their catalog menu", asyn
   expect(onOpen.mock.calls.at(-1)?.[0]?.fileScope).toBe("workspace");
 });
 
+test("the file tree says when a large folder is only partly listed", async () => {
+  const f = fixture();
+  const tree = () => <WorkspaceFileTree client={f.client} workspaceId="work" workspaceName="Fixture" selectedPath="" onOpenFile={() => {}} />;
+  await f.render(tree());
+  await eventually(() => expect(container.querySelector("file-tree-container")).toBeTruthy());
+  expect(container.textContent).not.toContain("too many files");
+  f.client.listWorkspaceFiles.mockResolvedValueOnce({
+    items: [{ kind: "file", path, mtimeMs: 10, size: 5, revision: "one" }], total: 12_500, truncated: true,
+  });
+  await click(query('[aria-label="Refresh workspace files"]', container));
+  await eventually(() => expect(container.textContent).toContain("This folder has too many files to list. Showing 1 of 12,500."));
+});
+
 test("tree menu ignores opening scroll and releases its capturing listener on every exit", async () => {
   const f = fixture();
   const tree = (workspaceId = "work", selectedPath = "") => <WorkspaceFileTree client={f.client} workspaceId={workspaceId}

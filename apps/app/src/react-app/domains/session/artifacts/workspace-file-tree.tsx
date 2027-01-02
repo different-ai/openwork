@@ -224,6 +224,9 @@ export function WorkspaceFileTree({ client, workspaceId, workspaceName, selected
           }}
         />
       ) : null}
+      {query.data?.truncated ? (
+        <p role="status" className="border-t border-border px-2 py-1 text-[10px] text-muted-foreground">This folder has too many files to list. Showing {query.data.items.length.toLocaleString("en-US")} of {query.data.total.toLocaleString("en-US")}.</p>
+      ) : null}
       {query.data?.incomplete ? (
         <p role="status" className="border-t border-border px-2 py-1 text-[10px] text-muted-foreground">Some folders could not be read. Check their permissions and refresh.</p>
       ) : null}
