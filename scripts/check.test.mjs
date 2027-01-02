@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { devNull, tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { cleanGitEnv } from "./check-repository-policy.mjs";
+import { checkBeforePush, withCheckLock, workerLimits } from "./check-resources.mjs";
 import { CHECKS, runChecks, selectChecks, skipReason } from "./check.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -152,7 +157,7 @@ test("timing-sensitive checks finish before the other checks start", async () =>
     return name;
   };
   const checks = [{ name: "a" }, { name: "timed", timingSensitive: true }, { name: "b" }];
-  assert.deepEqual(await runChecks(checks, start), ["timed", "a", "b"]);
+  assert.deepEqual(await runChecks(checks, start, 2), ["timed", "a", "b"]);
   assert.deepEqual(events, ["start timed", "end timed", "start a", "start b", "end a", "end b"]);
 });
 
@@ -182,3 +187,97 @@ test("tracked files obey package manager and generated contract policy", () => {
 });
 await import("./instructions/inventory.test.mjs");
 await import("./instructions/protocol.test.mjs");
+
+test("busy and low-memory machines retain one worker and quiet machines stay bounded", () => {
+  const GiB = 2 ** 30;
+  const quiet = { cores: 16, memory: 48 * GiB, available: 36 * GiB, load: 0 };
+  assert.deepEqual(workerLimits(quiet), { checks: 4, compilers: 3 });
+  for (const change of [{ available: GiB }, { cores: 1 }, { load: 248 }, { memory: 3 * GiB }]) {
+    assert.deepEqual(workerLimits({ ...quiet, ...change }), { checks: 1, compilers: 1 });
+  }
+});
+
+test("bounded checks preserve order and finish both phases even after a failed check", async () => {
+  let active = 0;
+  let peak = 0;
+  const checks = Array.from({ length: 47 }, (_, index) => ({ index }));
+  const results = await runChecks(checks, async ({ index }) => {
+    peak = Math.max(peak, ++active);
+    await new Promise(done => setImmediate(done));
+    active--;
+    return index === 1 ? "failed" : index;
+  }, 3);
+  assert.equal(peak, 3);
+  assert.deepEqual(results, checks.map(({ index }) => index === 1 ? "failed" : index));
+});
+
+function scratch(t) {
+  const directory = mkdtempSync(resolve(tmpdir(), "checks-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+test("a separate runner waits across checkouts and a crash releases the lock", { timeout: 10_000 }, async t => {
+  const directory = scratch(t);
+  const url = new URL("./check-resources.mjs", import.meta.url);
+  const owner = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { withCheckLock } from ${JSON.stringify(url.href)};
+    await withCheckLock("check", () => {
+      process.send("locked");
+      return new Promise(() => setInterval(() => {}, 1000));
+    }, process.cwd());
+  `], { cwd: directory, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  t.after(() => owner.kill());
+  await once(owner, "message");
+  let entered = false;
+  const waiting = withCheckLock("check", () => { entered = true; }, directory);
+  await new Promise(done => setTimeout(done, 80));
+  assert.equal(entered, false);
+  owner.kill("SIGKILL");
+  await waiting;
+  assert.equal(entered, true);
+});
+
+test("only a fresh full success for the exact clean push can be reused", async t => {
+  const directory = scratch(t);
+  const env = { ...cleanGitEnv(), GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (...args) => execFileSync("git", args, { cwd: directory, env, encoding: "utf8" }).trim();
+  git("init", "-q");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "test");
+  const head = git("rev-parse", "HEAD");
+  const refs = `HEAD ${head} refs/heads/test ${"0".repeat(40)}\n`;
+  const checks = ["one", "two"];
+  let calls = 0;
+  const run = () => { calls++; return 0; };
+  const fresh = () => checkBeforePush(directory, checks, undefined, run);
+  const push = () => checkBeforePush(directory, checks, refs, run);
+  await fresh();
+  await push();
+  assert.equal(calls, 1);
+  await fresh();
+  await checkBeforePush(directory, checks, refs + refs.replace(head, "1".repeat(40)), run);
+  await checkBeforePush(directory, ["one"], refs, run);
+  await push();
+  assert.equal(calls, 5);
+  const path = resolve(directory, "new.txt");
+  writeFileSync(path, "untracked");
+  await push();
+  git("add", ".");
+  await push();
+  assert.equal(calls, 7);
+  git("rm", "-qf", "new.txt");
+  await fresh();
+  assert.equal(await checkBeforePush(directory, checks, undefined, () => 1), 1);
+  await push();
+  assert.equal(calls, 9);
+  const receipt = resolve(directory, ".git/openwork-check.json");
+  writeFileSync(receipt, JSON.stringify({ ...JSON.parse(readFileSync(receipt)), finished: 1 }));
+  await push();
+  assert.equal(calls, 10);
+  await checkBeforePush(directory, checks, undefined, () => { writeFileSync(path, "during checks"); return 0; });
+  rmSync(path);
+  await push();
+  assert.equal(calls, 11);
+});
+
+await import("./history-storage.test.mjs");

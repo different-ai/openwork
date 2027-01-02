@@ -18,7 +18,13 @@ async function fixture() {
     approval: { mode: "auto", timeoutMs: 1000 }, corsOrigins: [], workspaces: [], authorizedRoots: [],
     readOnly: false, startedAt: Date.now(), tokenSource: "generated", hostTokenSource: "generated", logFormat: "json", logRequests: false,
   };
-  return { config, cleanup: () => rm(temp, { recursive: true, force: true }) };
+  const prior = process.env.OPENCODE_DB;
+  process.env.OPENCODE_DB = join(temp, "test-history.db");
+  return { config, cleanup: async () => {
+    if (prior === undefined) delete process.env.OPENCODE_DB;
+    else process.env.OPENCODE_DB = prior;
+    await rm(temp, { recursive: true, force: true });
+  } };
 }
 
 test("policy survives restart and token rotation without granting an unverified session in-app updates", async () => {

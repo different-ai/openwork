@@ -7,10 +7,10 @@
 // Usage: node .github/scripts/typecheck-shipped.mjs [--base <ref> --head <ref>] [--all] [--list]
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { cpus } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
+import { withCheckLock, workerLimits } from "../../scripts/check-resources.mjs";
 import { changedFiles } from "./build-inputs.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -18,7 +18,7 @@ const WORKSPACES = ["apps", "packages", "ee/apps", "ee/packages"];
 const DEPENDENCIES = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
 // Changing any of these can change every package's types.
 const SHARED = [
-  /^package\.json$/, /^pnpm-lock\.yaml$/, /^pnpm-workspace\.yaml$/, /^patches\//, /^tsconfig[^/]*\.json$/,
+  /^scripts\/check-resources\.mjs$/, /^package\.json$/, /^pnpm-lock\.yaml$/, /^pnpm-workspace\.yaml$/, /^patches\//, /^tsconfig[^/]*\.json$/,
   /^\.github\/scripts\/(typecheck-shipped|build-inputs)\.mjs$/, /^\.github\/workflows\/quick-check\.yml$/,
 ];
 // Typechecked elsewhere: the SDK needs the generated API contract (Generated
@@ -152,7 +152,6 @@ async function main(argv) {
   if (files === null) console.log("Changed files unknown or --all: typechecking every package.");
   const selected = selectPackages(files, packages);
   const jobs = [];
-  const tasks = [];
   for (const name of [...selected].sort()) {
     const pkg = packages.get(name);
     if (SKIP.has(name)) continue;
@@ -166,6 +165,11 @@ async function main(argv) {
     for (const job of jobs) console.log(`  ${relative(ROOT, job.project)}`);
     return;
   }
+  return withCheckLock("typecheck", () => runProjects(jobs, electron));
+}
+
+async function runProjects(jobs, electron) {
+  const tasks = [];
   const require = createRequire(pathToFileURL(join(ROOT, "package.json")));
   const ts = require("typescript");
   const written = [];
@@ -182,10 +186,10 @@ async function main(argv) {
       tasks.push({ weight: fileCount + job.prerequisites.length * 1000, label: `${job.name} (${relative(join(ROOT, job.dir), job.project)}, ${detail})`, steps, cwd: join(ROOT, job.dir) });
     }
     if (electron) tasks.push({ weight: Infinity, label: "Electron main against the IPC contract", steps: [["pnpm", ["--filter", ELECTRON, "typecheck:electron"]]], cwd: ROOT });
-    // tsc is single-threaded: run the longest projects first, one per core.
+    // Start the longest projects first, within the shared resource budget.
     const queue = [...tasks].sort((a, b) => b.weight - a.weight);
     const failures = [];
-    const workers = Array.from({ length: Math.max(1, Math.min(queue.length, cpus().length)) }, async () => {
+    const workers = Array.from({ length: Math.min(queue.length, workerLimits().compilers) }, async () => {
       while (queue.length) {
         const task = queue.shift();
         let result = { code: 0, output: "", seconds: 0 };

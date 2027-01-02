@@ -634,7 +634,7 @@ export async function createV2ContextBridge(
     }
   } });
   const browser = await createV2BrowserBridge(sandboxConfig ? () => managedDesktopPolicy(sandboxConfig).assertHostExecution() : undefined).catch(async error => { await server.stop(); await plugin.dispose(); throw error; });
-  const sandbox = sandboxConfig ? await createSandboxToolsBridge(sandboxConfig).catch(async error => {
+  const sandbox = sandboxConfig ? await createSandboxToolsBridge(sandboxConfig, undefined, undefined, engine).catch(async error => {
     await browser.close(); await server.stop(); await plugin.dispose(); throw error;
   }) : undefined;
   return { url: `http://127.0.0.1:${server.port}/read`, token, browser: { url: browser.url, token: browser.token },

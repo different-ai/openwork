@@ -23,6 +23,7 @@ function localPreview(t: TestContext) {
 
 async function worker(t: TestContext, options?: { organization?: (request: Request) => Response; binding?: (origin: string) => unknown }) {
   const root = await mkdtemp(join(tmpdir(), "module-service-"));
+  environment(t, "OPENCODE_DB", join(root, "test-history.db"));
   let active = "org_closed";
   const den = await serve({ hostname: "127.0.0.1", port: 0, fetch: request => {
     if (new URL(request.url).pathname.endsWith("/v1/org")) return options?.organization?.(request) ?? Response.json({

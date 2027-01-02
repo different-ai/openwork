@@ -7,9 +7,10 @@
 //
 // Usage: node scripts/check.mjs [--list] [name ...]
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { checkBeforePush, runBounded, withCheckLock, workerLimits } from "./check-resources.mjs";
 import { contractDatabaseUnavailable } from "./den-contract-database.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -166,7 +167,7 @@ export const CHECKS = [
   },
   {
     name: "product-analytics",
-    command: ["pnpm", "exec", "tsx", "--test", "packages/product-analytics/src/analytics-task-turns.test.ts"],
+    command: ["pnpm", "--dir", "apps/server", "exec", "tsx", "--test", "../../packages/product-analytics/src/analytics-task-turns.test.ts"],
     fix: "Fix the task-turn or tool-outcome analytics regression; never send tool arguments, output or private tool names.",
   },
   {
@@ -317,6 +318,11 @@ function run(check) {
   return new Promise((done) => {
     const started = performance.now();
     const [command, ...args] = check.command;
+    const testIndex = args.indexOf("--test");
+    const node = command === "node" || (command === "pnpm" && args.includes("node"));
+    if (node && testIndex >= 0 && !args.some(arg => arg.startsWith("--test-concurrency"))) {
+      args.splice(testIndex + 1, 0, "--test-concurrency=2");
+    }
     const child = spawn(command, args, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], shell: process.platform === "win32" });
     let output = "";
     child.stdout.on("data", (chunk) => { output += chunk; });
@@ -327,9 +333,9 @@ function run(check) {
 }
 
 /** Runs the timing-sensitive checks first, so the load of the others cannot fail them. */
-export async function runChecks(checks, start = run) {
-  const first = await Promise.all(checks.filter((check) => check.timingSensitive).map((check) => start(check)));
-  const rest = await Promise.all(checks.filter((check) => !check.timingSensitive).map((check) => start(check)));
+export async function runChecks(checks, start = run, limit = workerLimits().checks) {
+  const first = await runBounded(checks.filter(check => check.timingSensitive), limit, start);
+  const rest = await runBounded(checks.filter(check => !check.timingSensitive), limit, start);
   return [...first, ...rest];
 }
 
@@ -343,12 +349,24 @@ async function main(argv) {
     return 1;
   }
   const selected = selectChecks(argv.filter((arg) => !arg.startsWith("--")));
+  const refs = argv.includes("--pre-push") ? readFileSync(0, "utf8") : undefined;
+  const full = selected.length === CHECKS.length;
+  if (!full && !selected.some(check => check.name === "typecheck")) return runSelected(selected);
+  return withCheckLock("check", () => runSelected(selected, full, refs));
+}
+
+async function runSelected(selected, full = false, refs) {
   const runnable = [];
   for (const check of selected) {
     const reason = skipReason(check) ?? (check.unavailable ? await check.unavailable() : null);
     if (reason) console.log(`skip ${check.name}: ${reason}; CI still runs it.`);
     else runnable.push(check);
   }
+  const run = () => report(runnable);
+  return full ? checkBeforePush(ROOT, runnable.map(check => check.name), refs, run) : run();
+}
+
+async function report(runnable) {
   const results = await runChecks(runnable);
   const failed = results.filter((result) => result.code !== 0);
   for (const result of results) console.log(`${result.code === 0 ? "ok  " : "FAIL"} ${result.seconds.toFixed(1).padStart(5)}s ${result.check.name}`);

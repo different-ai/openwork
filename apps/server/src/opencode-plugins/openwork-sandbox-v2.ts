@@ -9,13 +9,14 @@ import {
 } from "../sandbox-tool-host.js";
 import { mcpNamespace } from "../opencode-v2-mcp-readiness.js";
 import { providerSchemaProblems } from "./provider-safe-tool-schema.js";
+import { localCheck } from "../local-checks.js";
 import { reviewHostResult } from "./presentation-review-v2.js";
 
 import {
   computerBindingSchema, computerInstruction, computerRouting, computerStatusSchema,
   nativeBlocksTool, type ComputerRouting,
 } from "./computer-routing-v2.js";
-import { computerOutcomeUnknown } from "../computers/messages.js";
+import { computerBindingChanged, computerOutcomeUnknown } from "../computers/messages.js";
 import { isNativeChatBinding, nativeShellToolInput } from "../computers/native-chat.js";
 import { computerPermissionsSchema, nativeChatSandboxConflict } from "../computers/permissions.js";
 
@@ -118,6 +119,7 @@ export type SandboxPluginDependencies = {
   prewarm?(): Promise<void>;
   assertHostExecution?(): Promise<void>;
   officeVisualReviewEnabled?(): Promise<boolean>;
+  acquireCheck?(call: SandboxToolCall): Promise<((detached: boolean) => Promise<void>) | undefined>;
   projectConfigDisabled?: boolean;
   execute(name: SandboxToolName, input: unknown, call: SandboxToolCall): Promise<SandboxEngineResult>;
 };
@@ -198,8 +200,24 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
           else if (await dependencies.status() === "only") throw new Error("This tool can’t run with your current sandbox setting. Nothing ran.");
           const result = await computers?.execute(original.id, input, call, computerStatus, readMode, catalogMode);
           if (result) return computerOutput ? { ...result, output: {} } : result;
+          const finish = original.id === "shell" && call.id && localCheck(input)
+            ? await dependencies.acquireCheck?.(call) : undefined;
           const started = Date.now();
-          const hostResult = await execute(input, call);
+          let hostResult: unknown;
+          try {
+            if (finish) {
+              call.signal.throwIfAborted();
+              await dependencies.assertHostExecution?.();
+              if (closed || await computers?.bindingFor(call.sessionID)) throw new Error(computerBindingChanged);
+              call.signal.throwIfAborted();
+            }
+            hostResult = await execute(input, call);
+          } finally {
+            if (finish) {
+              const running = z.object({ metadata: z.object({ status: z.literal("running") }) }).safeParse(hostResult).success;
+              await finish(running || call.signal.aborted).catch(() => undefined);
+            }
+          }
           if (!dependencies.officeVisualReviewEnabled || !context.location?.directory || call.signal.aborted) return hostResult;
           return reviewHostResult(original.id, input, hostResult, context.location.directory, started, dependencies.officeVisualReviewEnabled);
         } });
@@ -350,6 +368,15 @@ export default {
       async status() { return z.object({ mode: modeSchema }).strict().parse(await request({ operation: "status" })).mode; },
       async kept() { return keptSchema.parse(await request({ operation: "kept" })); },
       async prewarm() { await request({ operation: "prompt" }); },
+      async acquireCheck(call) {
+        const response = await request({ operation: "check-start", sessionId: call.sessionID, callId: call.id }, call.signal);
+        const { permit } = z.object({ permit: z.uuid().nullish() }).parse(response);
+        if (permit === undefined) return;
+        return async detached => {
+          if (permit === null) return;
+          await request({ operation: "check-finish", input: { permit, detached } }, AbortSignal.timeout(2000));
+        };
+      },
       async officeVisualReviewEnabled() {
         const response = await request({ operation: "office-review-enabled" }, AbortSignal.timeout(2_000));
         return z.object({ enabled: z.boolean() }).parse(response).enabled;

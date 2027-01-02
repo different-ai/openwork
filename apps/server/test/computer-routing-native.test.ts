@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { z } from "zod";
 import type { AgentPermissionRule } from "../src/agent-permission-engine.js";
+import { managedDesktopPolicy } from "../src/managed-desktop-policy.js";
 import { createManagedOpencodeV2Server } from "../src/managed-opencode-v2.js";
 import { serve } from "../src/serve-node.js";
 import { computerBridgeFixture, computersFixture } from "./fixtures/computers.js";
@@ -54,7 +55,7 @@ async function startEngine(root: string, directory: string, bridge: { url: strin
   };
   try {
     const native = engine = await createManagedOpencodeV2Server({
-      bin: binary, rootDir: join(root, "engine"), contextTools: { ...bridge, sandbox: bridge },
+      bin: binary, rootDir: join(root, "engine"), historyDatabase: join(root, "history.db"), contextTools: { ...bridge, sandbox: bridge },
       agentPermissions: async () => ({ rules, organizationMcp: {} }),
       env: { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"), XDG_CACHE_HOME: join(home, "cache"), XDG_STATE_HOME: join(home, "state"), OPENCODE_DISABLE_MODELS_FETCH: "true" },
     });
@@ -400,3 +401,101 @@ async function until<T>(read: () => Promise<T>, message: string | (() => Promise
   }
   throw new Error(typeof message === "string" ? message : await message());
 }
+
+for (const enabled of [false, true]) test(`local checks across chats respect scheduling (enabled=${enabled}) while unrelated commands still run`, { timeout: 100_000 }, async t => {
+  try { await access(binary); } catch { t.skip("needs: pinned OpenCode V2 binary"); return; }
+  const root = await realpath(await mkdtemp(join(tmpdir(), "chat-work-")));
+  const directory = join(root, "workspace");
+  await mkdir(directory);
+  const config = computersFixture(directory, root);
+  const den = await serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === "/v1/org") return Response.json({ features: { localWorkScheduling: enabled } });
+    if (path === "/v1/me/desktop-config") return Response.json({ agentPermissions: { rules: [] } });
+    return Response.json({});
+  } });
+  const policy = managedDesktopPolicy(config);
+  const runtime = createLocalSandboxRuntime(config, { settings: async () => ({ useSandbox: false, forceSandbox: false }) });
+  let engine: Awaited<ReturnType<typeof startEngine>> | undefined;
+  const bridge = await createSandboxToolsBridge(config, runtime, undefined, () => engine?.native);
+  try {
+    await policy.setSession({ baseUrl: `http://127.0.0.1:${den.port}`, orgId: "org_fixture", token: "fixture" });
+    assert.equal(await policy.localWorkSchedulingEnabled(), enabled);
+    const ids = new Set<string>();
+    for (const id of ["one", "two", "three"]) {
+      await writeFile(join(directory, id + ".mjs"), `
+        import { appendFileSync, existsSync } from "node:fs";
+        appendFileSync("timeline", "start ${id}\\n");
+        const end = Date.now() + 20000;
+        while (!existsSync("release") && Date.now() < end) await new Promise(done => setTimeout(done, 50));
+        appendFileSync("timeline", "end ${id}\\n");
+      `);
+    }
+    engine = await startEngine(root, directory, bridge, body => {
+      const id = /fixture-command-(one|two|three|light|cancel|waiting)/.exec(JSON.stringify(body.messages))?.[1];
+      if (id === "cancel" && ids.has(id) && !ids.has("hold")) {
+        ids.add("hold");
+        return { id: "call_hold", name: "shell", input: { command: "touch holding && sleep 20" } };
+      }
+      if (!id || ids.has(id)) return;
+      ids.add(id);
+      const command = id === "light" ? "touch light" : `node --test ${id}.mjs`;
+      return { id: "call_" + id, name: "shell", input: { command, background: id === "one" || id === "cancel" } };
+    });
+    const native = engine.native;
+    const launch = async (id: string) => {
+      const created = await native.fetchJson("/api/session", { directory, method: "POST", body: {
+        title: "Local checks", location: { directory }, model, permissions: [{ action: "*", resource: "*", effect: "allow" }],
+      } });
+      const sessionId = z.object({ data: z.object({ id: z.string() }) }).parse(created.json).data.id;
+      const prompt = await native.fetchJson(`/api/session/${sessionId}/prompt`, { directory, method: "POST", body: { text: "fixture-command-" + id } });
+      assert.equal(prompt.status, 200);
+      return sessionId;
+    };
+    const timeline = () => readFile(join(directory, "timeline"), "utf8").catch(() => "");
+    const interrupt = async (sessionId: string) => {
+      const stop = await native.fetchJson("/api/session/" + sessionId + "/interrupt", { directory, method: "POST", body: {} });
+      assert.deepEqual(stop.json, { interrupted: true });
+    };
+    await launch("one");
+    await until(async () => (await timeline()).includes("start one"), "First check never started");
+    await launch("two");
+    await launch("three");
+    await until(async () => ids.size === 3, "The other two chats did not request their checks");
+    await launch("light");
+    await until(async () => access(join(directory, "light")).then(() => true, () => false), "Light command was blocked");
+    if (enabled) await delay(800);
+    else await until(async () => (await timeline()).match(/^start /gm)?.length === 3, "Disabled queue blocked a check");
+    const running = await timeline();
+    assert.ok(!running.includes("end"), running);
+    assert.equal(running.trim().split("\n").length < 3, enabled, running);
+    if (enabled) {
+      await writeFile(join(directory, "waiting.mjs"), 'import { writeFileSync } from "node:fs"; writeFileSync("unexpected", "");');
+      const waiting = await launch("waiting");
+      await until(async () => ids.has("waiting"), "The waiting chat did not request its check");
+      await delay(200);
+      await interrupt(waiting);
+    }
+    await writeFile(join(directory, "release"), "");
+    await until(async () => (await timeline()).match(/^end /gm)?.length === 3, "Queued checks did not drain");
+    if (!enabled) return;
+    await writeFile(join(directory, "cancel.mjs"), "await new Promise(done => setTimeout(done, 20000));");
+    const sessionId = await launch("cancel");
+    await until(async () => access(join(directory, "holding")).then(() => true, () => false), "The background check did not return");
+    const shells = async () => z.object({ data: z.array(z.object({
+      id: z.string(), status: z.string(), metadata: z.object({ sessionID: z.string(), background: z.boolean().optional() }),
+    })) }).parse((await native.fetchJson("/api/shell", { directory })).json).data;
+    const check = (await shells()).find(shell => shell.metadata.sessionID === sessionId && shell.metadata.background);
+    assert.equal(check?.status, "running");
+    await interrupt(sessionId);
+    await until(async () => !(await shells()).some(item => item.id === check?.id && item.status === "running"),
+      "Background check outlived the interrupted turn");
+    await assert.rejects(access(join(directory, "unexpected")), { code: "ENOENT" });
+  } finally {
+    await engine?.close();
+    await bridge.close();
+    await runtime.close();
+    await den.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});

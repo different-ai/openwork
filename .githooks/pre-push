@@ -5,5 +5,6 @@ toplevel="$(git rev-parse --show-toplevel)" || exit 1
 local_env="$(git rev-parse --local-env-vars)" || exit 1
 unset $local_env
 cd "$toplevel" || exit 1
-node scripts/check.mjs </dev/null || exit 1
-exec node scripts/pre-push-smoke.mjs
+refs="$(cat)" || exit 1
+printf '%s\n' "$refs" | node scripts/check.mjs --pre-push || exit 1
+printf '%s\n' "$refs" | node scripts/pre-push-smoke.mjs

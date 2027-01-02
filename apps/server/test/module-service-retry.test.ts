@@ -182,8 +182,10 @@ test("a reviewed board advertises optional moves and requires one intent per pro
 type Inference = (request: { operation: string; payload: { text: string } }, ctx: { signal: AbortSignal }) => Promise<unknown>;
 
 async function handoffServices(t: TestContext, inference: Inference, { limit = 2, allowed = async () => true } = {}) {
-  const host = await setup({ limit, inference }, functions);
-  t.after(host.close);
+  const starting = setup({ limit, inference }, functions);
+  t.after(async () => (await starting).close());
+  const host = await starting;
+  t.signal.throwIfAborted();
   const access = { allowed, voice: async () => { throw new Error("Unexpected speech"); } };
   const broker = createServiceBroker(JSON.stringify(host.binding), access);
   const url = "http://127.0.0.1/modules/services/" + host.release;
