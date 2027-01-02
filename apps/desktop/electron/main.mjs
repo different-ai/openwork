@@ -146,6 +146,7 @@ import {
 import { createStartupLog, startupPhase, withStartupPhase } from "./startup-log.mjs";
 import { createWindowStateStore } from "./window-state.mjs";
 import { trackWindowInView } from "./window-in-view.mjs";
+import { showWhenReady } from "./show-when-ready.mjs";
 
 // Startup milestones (epoch ms) for the renderer's one-per-launch startup
 // report to Den. The OS process creation time includes module loading; the
@@ -3275,7 +3276,7 @@ async function createMainWindowInner() {
   mainWindow.setTitle(currentDisplayAppName);
 
   const endWindowShow = startupPhase("window.show");
-  mainWindow.once("ready-to-show", () => {
+  showWhenReady(mainWindow, () => {
     if (startupTimings.windowShownAt === null) startupTimings.windowShownAt = Date.now();
     mainWindow?.setTitle(currentDisplayAppName);
     if (process.platform === "win32") mainWindow?.setSkipTaskbar(false);
