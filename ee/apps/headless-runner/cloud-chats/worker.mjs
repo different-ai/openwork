@@ -252,9 +252,10 @@ function canUseStoredModel(cell) {
   return Boolean(cell.catalog && cell.catalogError?.retryable)
 }
 
-async function modelResponse(host, data) {
-  const { directory } = await host.location.get()
-  return Response.json({ location: { directory }, data }, { headers: { "cache-control": "no-store" } })
+function modelResponse(data) {
+  // Native model requests use the SDK's default directory. Resolving the
+  // location through the SDK starts a workspace even on a read-only host.
+  return Response.json({ location: { directory: process.cwd() }, data }, { headers: { "cache-control": "no-store" } })
 }
 
 function isModelId(id) {
@@ -929,10 +930,10 @@ export class ChatCell {
         }
         // A read-only host has no providers. Asking the SDK to discover them
         // can leave discovery running when the next grant replaces that host.
-        if (catalog === null) return modelResponse(host, [])
+        if (catalog === null) return modelResponse([])
         await this.#chat.ensureModels(cell)
         await cell.persistent?.refresh()
-        if (catalog && wantsDefault) return modelResponse(host, { providerID: "openwork", id: catalog.modelId })
+        if (catalog && wantsDefault) return modelResponse({ providerID: "openwork", id: catalog.modelId })
       }
       if (kind === "computers") return Response.json(await bindings.list())
       if (!memberKinds.has(kind) && member) {
