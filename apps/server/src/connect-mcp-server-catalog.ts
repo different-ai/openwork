@@ -317,6 +317,7 @@ export async function readOpenWorkConnectMcpServerIndexWithDiagnostics(
   if (!await trustedAppHostCloudEndpoint(cloudMcp)) return { index: null, diagnostic: "untrusted_origin" };
   const authorization = privateAppHostAuthorization(appHostAuthorization);
   if (!authorization) return { index: null, diagnostic: "missing_app_host_auth" };
+  let unauthorized = false;
   const text = await timeMcpApp("desktop.connect-index-read", () => readMcpResourceText({
     config: {
       ...cloudMcp,
@@ -326,10 +327,14 @@ export async function readOpenWorkConnectMcpServerIndexWithDiagnostics(
       },
     },
     uri: CONNECT_MCP_SERVER_INDEX_URI,
-    fetcher: (url, init) => fetcher(url, { ...init, redirect: "error" }),
+    fetcher: async (url, init) => {
+      const response = await fetcher(url, { ...init, redirect: "error" });
+      if (response.status === 401) unauthorized = true;
+      return response;
+    },
     clientName: "openwork-server-connect-mcp-catalog",
   })).catch(() => null);
-  if (text === null) return { index: null, diagnostic: "discovery_unavailable" };
+  if (text === null) return { index: null, diagnostic: unauthorized ? "missing_app_host_auth" : "discovery_unavailable" };
   let value: unknown;
   try {
     value = JSON.parse(text);
