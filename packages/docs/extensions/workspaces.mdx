@@ -26,11 +26,11 @@ openwork extensions build . --out release.json
 openwork extensions review release.json
 ```
 
-Check that both digests match. The [starter](https://github.com/different-ai/openwork/tree/dev/examples/modules/shared-notes) includes a record guard, tests and a copy of the SDK types. Use `--dry-run` to see which files would be written. Existing files are never replaced.
+Check that both digests match. The [starter](https://github.com/different-ai/openwork/tree/dev/examples/modules/shared-notes) includes a record guard, tests and types for the [host components](/extensions/design) and workspace hooks. Use `--dry-run` to see which files would be written. Existing files are never replaced.
 
 For a local browser preview, run `npm install`, `npm run typecheck` and `npm run dev`. The editor displays one example note and a notice for a record with an older shape. Changes in this preview disappear on reload. The installed client uses the same editor with authorized workspace data. Preview records and local test files stay out of the release.
 
-Give the project a unique ID and name before installation. Request only the permissions the page uses. The CLI compiles local client files using the same import restrictions as the checkout. A backend requires a reviewed descriptor and an operator binding. [Model behaviors](/extensions/model-behaviors) have their own permissions and usage charges.
+The folder name becomes the ID and name. Check both in `openwork.json` before installation. Request only the permissions the page uses. The CLI compiles local client files using the same import restrictions as the checkout. A backend requires a reviewed descriptor and an operator binding. [Model behaviors](/extensions/model-behaviors) have their own permissions and usage charges.
 
 ## Rehearse access before installation
 

@@ -3,8 +3,16 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
     <title>Shared notes · Local example</title>
-    <style>body{font:16px/1.55 system-ui,sans-serif;color:#21312c;background:#f9faf8}button{font:inherit;border:0;cursor:pointer}button:disabled{cursor:default}h1,h2{letter-spacing:-.03em}h2{font-size:18px;margin:0}[role=alert]{padding:12px;border-radius:10px;background:#f4ead4;color:#62461d}</style>
+    <style>
+      :root { --background:#fcfcfd; --foreground:#1c2024; --muted:#f0f0f3; --muted-foreground:#60646c; --border:#e0e1e6; --radius:.45rem }
+      @media (prefers-color-scheme:dark) { :root { --background:#111113; --foreground:#edeef0; --muted:#212225; --muted-foreground:#b0b4ba; --border:#2e3135 } }
+      * { box-sizing:border-box; margin:0 }
+      body { color:var(--foreground); background:var(--background); font:14px/1.5 system-ui,sans-serif }
+      button { height:28px; padding:0 10px; border:0; border-radius:var(--radius); color:inherit; background:var(--muted); font:500 13px system-ui,sans-serif }
+      button:disabled { opacity:.5 }
+    </style>
   </head>
   <body>
     <div id="app"></div>

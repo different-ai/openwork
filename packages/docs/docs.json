@@ -176,6 +176,7 @@
         "pages": [
           "extensions/overview",
           "extensions/ui",
+          "extensions/design",
           "extensions/backend",
           "extensions/build",
           "extensions/services",

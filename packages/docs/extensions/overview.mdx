@@ -26,11 +26,27 @@ An extension adds functionality to OpenWork. You can change the microphone icon,
 
 To build a custom browser, [publish a live view, a typed function and a Cloud chat computer](/extensions/live-services). A separate React extension can connect to the member's tab.
 
-Use [shared workspaces](/extensions/workspaces) for a meeting notebook where two people edit notes, see who is present and ask one assistant to extract action items. A verified external guest can open one app, edit a selected note and view an action item without joining the organization. For private drafts, use [member-scoped storage](/extensions/services).
+Use [shared workspaces](/extensions/workspaces) for a meeting notebook where two people edit notes, see who is present and ask one assistant to extract action items. A verified external guest can open one app, edit a selected note and view an action item without joining the organization. A new workspace is private to the person who created it until they share it. Without a workspace, a [server function](/extensions/backend) can save records for each member.
 
 To deliver a trusted React page to members on Desktop and Web, [install a reviewed release](/extensions/install). The organization stores the approved bytes. Open clients pick up an update without a restart.
 
 To add a one-message option to the native Effort picker, [author a model behavior](/extensions/model-behaviors). An organization can also [approve Persistent reasoning](/extensions/persistent) for its own eligible OpenAI connection.
+
+## Start a project
+
+Create a typed project with a page, shared records, tests and a local preview. You don't need the OpenWork repository, an account or a model. If the command is missing, update your CLI or run it from [a checkout](#set-up-the-examples).
+
+```sh
+openwork extensions init team-notes
+cd team-notes
+npm test
+openwork extensions build . --out release.json
+openwork extensions review release.json
+```
+
+The folder name becomes the extension's ID and name. Edit `notes.ts` for the records, `editor.tsx` for the page and `client.tsx` for what it reads from OpenWork. Then see [components and colors](/extensions/design), [shared workspaces](/extensions/workspaces) and [installing a release](/extensions/install).
+
+Use a checkout of the repository, described below, for a server function, a connected preview or a change to OpenWork's own controls.
 
 ## How an extension fits together
 

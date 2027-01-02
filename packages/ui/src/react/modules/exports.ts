@@ -1,35 +1,21 @@
 import type { ComponentType } from "react"
 import { component } from "./part-plan"
 import { partDefinitions, type UI as SurfaceTree } from "./parts.generated"
-import type { Feature, NewSessionChange, Page, PageProps, SidebarItem, ViewState, MicrophoneProps, VoiceChange, Icon } from "./contract"
+import type { Feature } from "./contract"
+import type {
+  ComposerExports, ContentExports, Dynamic, MicrophoneProps, PageProps, ServiceReference, SidebarExports, SidebarItem, TopItem, ViewState,
+} from "./page-api"
 
-type Render = ComponentType<PageProps>
-type TopItem = SidebarItem | Render | (
-  { id?: string; order?: number; icon?: Icon; when?: (state: ViewState) => boolean } & (
-    | { label: string; href: string }
-    | { render: Render; label?: string }
-  )
-)
-type Sidebar = { top?: TopItem | readonly (TopItem | false | undefined | null)[]; newSession?: NewSessionChange }
-type Composer = { microphone?: VoiceChange | ComponentType<MicrophoneProps> }
-type Content = Record<string, Page | Render>
-type Service = string | ((...args: never[]) => Promise<unknown>)
-
-function available(service: Service, allowed: readonly string[]) {
+function available(service: ServiceReference, allowed: readonly string[]) {
   if (typeof service === "string") return allowed.includes(service)
   const action: unknown = Object.getOwnPropertyDescriptor(service, Symbol.for("@openwork/module-host/action/1"))?.value
   return typeof action === "string" && allowed.includes(action)
 }
 
-export type UIState = ViewState & {
-  session: { recording: boolean }
-  user: { can(action: Service): boolean }
-}
-type Dynamic<T> = T | ((state: UIState) => T | null)
 export type UI = SurfaceTree & {
-  sidebar?: Sidebar
-  composer?: Composer
-  content?: Content
+  sidebar?: SidebarExports
+  composer?: ComposerExports
+  content?: ContentExports
 }
 export type ClientExports = { [K in keyof UI]?: Dynamic<NonNullable<UI[K]>> }
 const roots = new Set(Object.keys(partDefinitions).map(key => key.split(".")[0]))
@@ -56,7 +42,7 @@ type Normalized = Omit<Feature, "ui"> & { ui?: SurfaceTree }
 function fromExports(source: ClientExports, state: ViewState, actions: readonly string[], enabled: boolean): Normalized {
   const context = Object.freeze({
     ...state, session: Object.freeze({ recording: state.recording }),
-    user: Object.freeze({ can: (action: Service) => available(action, actions) }),
+    user: Object.freeze({ can: (action: ServiceReference) => available(action, actions) }),
   })
   const sidebar = typeof source.sidebar === "function" ? enabled && source.sidebar(context) || null : source.sidebar
   const content = typeof source.content === "function" ? enabled && source.content(context) || null : source.content

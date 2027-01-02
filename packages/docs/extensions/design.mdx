@@ -1,0 +1,91 @@
+---
+title: "Match the look of OpenWork"
+sidebarTitle: "Components and colors"
+description: "Use the host button, theme colors and a local preview so an extension page fits the rest of the app."
+---
+
+A page that uses OpenWork's own button and colors looks right in light and dark mode without extra work. A project from [`openwork extensions init`](/extensions/overview#start-a-project) already follows this page.
+
+## Use the host's components
+
+Import types and components from `@openwork/ui/modules`. The `openwork.d.ts` file in a new project declares them, so your editor and `npm run typecheck` check every prop.
+
+| Component | Where it comes from | Use it for |
+| --- | --- | --- |
+| `Button` | `PageProps`, or `usePrimitives()` below the page | Every action |
+| `Badge` | `usePrimitives()` | A short status, such as **Pending** |
+| `MemberLink` | `@openwork/ui/modules` | Copying a [link to a saved item](/extensions/workspaces#link-to-a-saved-item) |
+| `WorkspaceSharing` | `openwork:workspace` | Letting an owner manage access |
+
+```tsx
+import type { ClientExports, PageProps } from "@openwork/ui/modules"
+
+function Orders({ Button, close }: PageProps) {
+  return <main style={{ maxWidth: 640, margin: "0 auto", padding: 24 }}>
+    <h1 style={{ fontSize: 20, fontWeight: 600 }}>Lunch orders</h1>
+    <Button label="Back to chat" onClick={close}>Back to chat</Button>
+  </main>
+}
+
+export const sidebar = { top: { label: "Lunch orders", href: "@orders", icon: "notebook" } } satisfies ClientExports["sidebar"]
+export const content = { "@orders": { label: "Lunch orders", render: Orders } } satisfies ClientExports["content"]
+```
+
+- `label` is the name a screen reader announces. Make it specific when several buttons share the same text, such as `label={"Open " + order.name}`.
+- `Button` does not submit a form. Call the same function from `onClick` and the form's `onSubmit`, so pressing Enter works too.
+- Show progress in the button's text, such as **Saving…**, and disable it until the action ends.
+- Sidebar icons are `mic`, `waveform`, `notebook`, `map` and `add`. You can also pass your own React component.
+
+There is no host text field. Style an `<input>` or `<textarea>` with the theme colors, as `style.ts` in a new project does.
+
+## Use theme colors
+
+Use these CSS variables instead of fixed colors. They follow the member's light or dark theme.
+
+| Variable | Use it for |
+| --- | --- |
+| `--background`, `--foreground` | The page, text fields and main text |
+| `--muted`, `--muted-foreground` | Notices, quiet areas and secondary text |
+| `--border` | Dividers and field outlines |
+| `--primary`, `--primary-foreground` | One highlight, such as the selected item |
+| `--destructive` | Errors and permanent removal |
+| `--radius` | Rounded corners |
+
+Keep body text at 13 or 14 pixels and the page title at 20. Write styles as objects in a TypeScript file. The build accepts only `.ts`, `.tsx`, `.js` and `.jsx` files, so it rejects a CSS import. The app's utility class names are not a supported interface.
+
+A [guest page](/extensions/workspaces) opens outside the app and does not receive these variables. Define your own there.
+
+## Protect unsaved work
+
+Call `useLayoutProtection` in the page component. Pass `true` while there is a draft or a save in progress.
+
+```tsx
+import { useState } from "react"
+import { useLayoutProtection, type PageProps } from "@openwork/ui/modules"
+
+function Orders({ Button }: PageProps) {
+  const [draft, setDraft] = useState("")
+  useLayoutProtection(!!draft)
+  return <label>
+    New order
+    <input value={draft} onChange={event => setDraft(event.target.value)} />
+    <Button label="Clear order" disabled={!draft} onClick={() => setDraft("")}>Clear</Button>
+  </label>
+}
+```
+
+While the value is `true`, OpenWork waits before it changes the layout, switches apps or applies an update by itself. It does not stop someone from leaving the page or choosing **Update**. Ask before your own controls discard a draft.
+
+Keep the draft in the page component, not in a component that disappears when the connection drops. While `space.current` is empty, hide saved records and show the draft as read-only text that the person can copy. [Real-time updates](/extensions/realtime#protect-drafts) covers conflicts and lost access.
+
+## Preview without OpenWork
+
+Shared workspaces and host components exist only inside the app. Keep them out of the components that draw the page, and a browser can show those components on their own.
+
+| File | Imports from OpenWork |
+| --- | --- |
+| `client.tsx` | Hooks and components. It passes data, actions and `Button` down as props. |
+| `editor.tsx` and other components | Types only, with `import type` |
+| `fixture.tsx` | Types only. It supplies sample data and a stand-in `Button`. |
+
+In a new project, `npm run dev` opens `fixture.tsx`. Select **Preview a lost connection** to check what happens to a draft. The colors in `index.html` are stand-ins for the theme, so check the installed page in OpenWork before you share it.

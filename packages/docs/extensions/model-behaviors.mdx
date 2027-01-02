@@ -74,7 +74,7 @@ openwork extensions build . --out release.json
 openwork extensions review release.json --json
 ```
 
-If you have TypeScript installed, run `tsc --noEmit --strict --target es2022 openwork.d.ts server.ts`. The CLI checks the supported syntax and validates the resulting operations independently of TypeScript. It never imports the server file. Inspect `behaviors`, `behaviorPermissions` and the release digest before installation.
+If you have TypeScript installed, run `tsc --noEmit --strict --skipLibCheck --target es2022 openwork.d.ts server.ts`. The CLI checks the supported syntax and validates the resulting operations independently of TypeScript. It never imports the server file. Inspect `behaviors`, `behaviorPermissions` and the release digest before installation.
 
 ## Assign a pilot
 

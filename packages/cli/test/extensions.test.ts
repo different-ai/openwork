@@ -95,7 +95,7 @@ test("service imports bind exact named exports and keep publication separate fro
   assert.notEqual((await loadExtension(dir)).digest, approved.digest)
 })
 
-test("the browser viewer typechecks against generated declarations from a separate installation", async t => {
+test("installable examples typecheck against the declarations a new project receives", async t => {
   const root = mkdtempSync(join(tmpdir(), "browser-types-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const examples = fileURLToPath(new URL("../../../examples/modules/", import.meta.url))
@@ -108,11 +108,37 @@ test("the browser viewer typechecks against generated declarations from a separa
   writeFileSync(sdk, extensionTypes())
   const config = join(examples, "composition/tsconfig.json")
   const { options } = ts.parseJsonConfigFileContent(ts.readConfigFile(config, ts.sys.readFile).config, ts.sys, dirname(config))
-  const program = ts.createProgram([join(viewer, "client.tsx"), shared, sdk], options)
+  const { "@openwork/ui/modules": checkout, ...paths } = options.paths ?? {}
+  assert.ok(checkout)
+  const clients = ["approvals", "meetings", "sales-department", "shared-notes", "swarm-office"].map(name => join(examples, name, "client.tsx"))
+  const program = ts.createProgram([...clients, join(examples, "shared-notes/editor.tsx"), join(viewer, "client.tsx"), shared, sdk],
+    { ...options, allowImportingTsExtensions: true, paths })
   const diagnostics = ts.getPreEmitDiagnostics(program)
   assert.equal(diagnostics.length, 0, ts.formatDiagnostics(diagnostics, {
     getCanonicalFileName: file => file, getCurrentDirectory: ts.sys.getCurrentDirectory, getNewLine: () => "\n",
   }))
+})
+
+test("the page module declared for new projects matches the one the app provides", t => {
+  const root = mkdtempSync(join(tmpdir(), "page-types-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const modules = fileURLToPath(new URL("../../ui/src/react/modules/", import.meta.url))
+  const file = join(root, "host.ts")
+  writeFileSync(file, [
+    "import * as host from " + JSON.stringify(join(modules, "index")),
+    "import type { PageModule } from " + JSON.stringify(join(modules, "page-api")),
+    "export const provided: PageModule = host",
+  ].join("\n"))
+  const config = fileURLToPath(new URL("../../ui/tsconfig.react.json", import.meta.url))
+  const { options } = ts.parseJsonConfigFileContent(ts.readConfigFile(config, ts.sys.readFile).config, ts.sys, dirname(config))
+  const program = ts.createProgram([file], { ...options, noEmit: true })
+  const source = program.getSourceFile(file)
+  assert.ok(source)
+  const diagnostics = [...program.getSemanticDiagnostics(source), ...program.getSyntacticDiagnostics(source)]
+  assert.deepEqual(diagnostics.map(item => ts.flattenDiagnosticMessageText(item.messageText, "\n")), [])
+  for (const name of ["useLayoutProtection", "usePrimitives", "MemberLink", "ClientExports"]) {
+    assert.match(extensionTypes(), new RegExp("export (const|type) " + name + "\\b"))
+  }
 })
 
 test("a client can export dispose, and only then includes the cleanup step", async t => {

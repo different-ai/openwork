@@ -2,6 +2,7 @@
   "openwork.json",
   "notes.ts",
   "notes.test.ts",
+  "style.ts",
   "editor.tsx",
   "client.tsx",
   "fixture.tsx",
