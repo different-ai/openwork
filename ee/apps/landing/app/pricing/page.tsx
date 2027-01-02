@@ -1,3 +1,5 @@
+import { headers } from "next/headers";
+import { phoneOnboarding, supportsPhoneOnboarding } from "../../lib/phone-onboarding";
 import { PricingGrid } from "../../components/pricing-grid";
 import { SiteFooter } from "../../components/site-footer";
 import { SiteNav } from "../../components/site-nav";
@@ -73,6 +75,7 @@ export const metadata = withSocialMetadata({
 
 export default async function PricingPage() {
   const github = await getGithubData();
+  const phone = supportsPhoneOnboarding((await headers()).get("user-agent") ?? "");
   const callUrl = process.env.NEXT_PUBLIC_CAL_URL || "/enterprise#book";
 
   return (
@@ -84,6 +87,8 @@ export default async function PricingPage() {
             stars={github.stars}
             callUrl={callUrl}
             active="pricing"
+            mobilePrimaryHref={phone ? phoneOnboarding.href : undefined}
+            mobilePrimaryLabel={phone ? phoneOnboarding.label : undefined}
           />
         </div>
 
@@ -95,6 +100,7 @@ export default async function PricingPage() {
           </section>
 
           <PricingGrid
+            freeCta={phone ? phoneOnboarding : undefined}
             callUrl={callUrl}
             showHeader={false}
           />

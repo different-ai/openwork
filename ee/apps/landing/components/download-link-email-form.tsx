@@ -9,6 +9,7 @@ type FormState = "idle" | "loading" | "success" | "error";
 
 type Props = {
   phone?: boolean;
+  showBrowserLink?: boolean;
   align?: "start" | "center";
   fallback?: ReactNode;
   className?: string;
@@ -17,7 +18,7 @@ type Props = {
 const CLOUD_URL = "https://app.openworklabs.com";
 const failureMessage = "The link could not be emailed. Try again in a moment.";
 
-export function DownloadLinkEmailForm({ phone, align = "start", fallback, className }: Props) {
+export function DownloadLinkEmailForm({ phone, showBrowserLink = true, align = "start", fallback, className }: Props) {
   const id = useId();
   const [onPhone, setOnPhone] = useState(phone === true);
   const [email, setEmail] = useState("");
@@ -109,11 +110,13 @@ export function DownloadLinkEmailForm({ phone, align = "start", fallback, classN
           </p>
         </form>
       )}
-      <p className="mt-2 text-[13px] text-[var(--lp-muted)]">
-        <a href={CLOUD_URL} target="_blank" rel="noreferrer" className="underline underline-offset-4">
-          Open in browser instead
-        </a>
-      </p>
+      {showBrowserLink && (
+        <p className="mt-2 text-[13px] text-[var(--lp-muted)]">
+          <a href={CLOUD_URL} target="_blank" rel="noreferrer" className="underline underline-offset-4">
+            Open in browser instead
+          </a>
+        </p>
+      )}
     </div>
   );
 }

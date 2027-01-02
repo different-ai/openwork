@@ -20,6 +20,7 @@ import {
 type PricingGridProps = {
   callUrl: string;
   showHeader?: boolean;
+  freeCta?: { label: string; href: string };
 };
 
 type PricingCard = {
@@ -121,9 +122,9 @@ export function PricingGrid(props: PricingGridProps) {
       title: "Free",
       price: "$0",
       priceSub: "up to 5 users",
-      ctaLabel: "Get Started for free",
-      href: CLOUD_SIGNUP_URL,
-      external: true,
+      ctaLabel: props.freeCta?.label ?? "Get Started for free",
+      href: props.freeCta?.href ?? CLOUD_SIGNUP_URL,
+      external: !props.freeCta,
       features: [
         { text: "Open source desktop app (MIT)", icon: Code2 },
         { text: "Self-host the full platform, free for organizations up to 5 users", icon: Server },
