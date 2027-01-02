@@ -44,6 +44,7 @@ const pollSchema = z.object({
   events: z.array(z.unknown()).max(1_000).optional(),
   cursor: z.string().max(8_192).nullable().optional(),
   truncated: z.boolean().optional(),
+  hasMore: z.boolean().optional(),
   nextPollMs: z.number().nonnegative().optional(),
 }).passthrough();
 
@@ -224,6 +225,11 @@ export function createMcpEventWatches(input: {
       if (watch.delivered >= MCP_EVENTS_PER_WATCH) return "full";
     }
     if (typeof result.data.cursor === "string") watch.cursor = result.data.cursor;
+    // The server has a backlog: poll again on the next tick instead of waiting nextPollMs.
+    if (result.data.hasMore && (result.data.events?.length ?? 0) > 0) {
+      watch.pollAt = Date.now();
+      return "ok";
+    }
     const next = result.data.nextPollMs ?? DEFAULT_POLL_MS;
     watch.pollAt = Date.now() + Math.min(MAX_POLL_MS, Math.max(MIN_POLL_MS, next));
     return "ok";

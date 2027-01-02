@@ -16,7 +16,7 @@ import type { ServerConfig } from "../src/types.js";
 
 const EXTENSION = "io.modelcontextprotocol/events";
 const chat = { sessionId: "ses_1", directory: "/work" };
-type Poll = { events?: unknown[]; cursor?: string; truncated?: boolean; nextPollMs?: number };
+type Poll = { events?: unknown[]; cursor?: string; truncated?: boolean; hasMore?: boolean; nextPollMs?: number };
 
 /** An MCP server that offers one pollable and one webhook-only event, answers polls from a script, and records requests. */
 function fakeServer(script: Poll[], extension = true) {
@@ -125,6 +125,20 @@ describe("events from MCP servers", () => {
     expect(server.polls().map((request) => request.params.cursor)).toEqual([null, "c1", "c2"]);
     expect(server.polls()[1]).toMatchObject({ params: { name: "issue.created", arguments: { repo: "app" } }, routing: ["events/poll", "issue.created"] });
     expect(running.list(chat)).toMatchObject([{ id: watch.id, delivered: 2 }]);
+  });
+
+  test("a page with hasMore is followed by another poll right away, not after nextPollMs", async () => {
+    const server = fakeServer([
+      { cursor: "c1", nextPollMs: 30_000 },
+      { events: [issue("a")], cursor: "c2", hasMore: true, nextPollMs: 30_000 },
+      { events: [issue("b")], cursor: "c3", nextPollMs: 30_000 },
+    ]);
+    const running = start(server.fetcher);
+    await watchIssues(running);
+    await later(31_000);
+    await later(1_000);
+    expect(server.polls().map((request) => request.params.cursor)).toEqual([null, "c1", "c2"]);
+    expect(delivered.map((message) => message.text.includes('"title":"Issue b"'))).toEqual([false, true]);
   });
 
   test("a watch ends with a notice after an hour or when its server is blocked", async () => {
