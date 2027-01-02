@@ -1884,6 +1884,13 @@
       "when": 1798830000001,
       "tag": "0269_product_checkout",
       "breakpoints": true
+    },
+    {
+      "idx": 270,
+      "version": "5",
+      "when": 1798848784260,
+      "tag": "0270_extension_workspace_notice",
+      "breakpoints": true
     }
   ]
 }

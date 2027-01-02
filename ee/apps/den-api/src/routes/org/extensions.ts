@@ -4,7 +4,7 @@ import {
   extensionSessionRequest, extensionSessionResult, extensionSnapshot, extensionSourceCatalog, extensionStatus, MAX_EXTENSION_BYTES, modelBehaviorCatalog,
 } from "@openwork/types/extensions"
 import {
-  guestOpen, guestRead, guestWrite, workspaceChange, workspaceGuestResponse, workspaceGuestView, workspaceRead, workspaceResult, workspaceTurn, type WorkspaceOperation,
+  guestOpen, guestRead, guestWrite, workspaceChange, workspaceGuestResponse, workspaceGuestView, workspaceRead, workspaceResult, workspaceTurn, type LiveRead, type WorkspaceOperation,
 } from "@openwork/types/extension-workspace"
 import { requireFeature } from "../../features.js"
 import { extensionSession } from "../../modules/extension-sessions.js"
@@ -82,17 +82,17 @@ const workspaceResponses = {
 }
 
 function workspace<T extends ModuleRouteEnv>(
-  c: Context<T>, params: z.infer<typeof pinParams>, { memberId, operation }: { memberId: string; operation: WorkspaceOperation },
+  c: Context<T>, params: z.infer<typeof pinParams>, { memberId, operation, live }: { memberId: string; operation: WorkspaceOperation; live?: LiveRead },
 ) {
   c.header("Cache-Control", "private, no-store")
   const ref = reference(c, params)
   addAuditRequestResource(c, { type: "workspace_operation", id: operation.op })
   if ("workspaceId" in operation) addAuditRequestResource(c, { type: "extension_workspace", id: operation.workspaceId })
-  return respond(c, (principal, signal) => workspaceRequestFor(principal, ref, memberId, operation, signal))
+  return respond(c, (principal, signal) => workspaceRequestFor(principal, ref, memberId, operation, signal, live))
 }
 
 const link = z.object({ id: z.uuidv4() })
-const after = z.object({ after: workspaceGuestView.shape.cursor.optional() })
+const after = z.object({ after: workspaceGuestView.shape.cursor.optional(), live: z.literal("1").optional(), challenge: z.uuidv4().optional() })
 const guestErrors = { 400: pinErrors[400], 401: failures[401], 403: failures[403], 503: failures[503] }
 
 async function guest<T extends ModuleRouteEnv>(c: Context<T>, id: string, input: GuestOperation) {
@@ -253,7 +253,7 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
 
   app.post("/v1/org/extensions/:id/:revision/:digest/workspaces/read", describeRoute({
     "x-mcp": false, tags, security, summary: "Read a shared extension workspace",
-    description: "List workspaces and models, or sync visible records, presence and the conversation. Authorized owners can also check a member's access and preview guest permissions without changing a grant.",
+    description: "List workspaces and models, or sync visible records, presence and the conversation. Authorized owners can also check a member's access and preview guest permissions without changing a grant. Set live.v to 1 to request an optional subscription.",
     responses: workspaceResponses,
   }), orgMemberRoute(), directSession, enabled, paramValidator(pinParams), limitJson(64 * 1024), moduleJson(workspaceRead), c =>
     workspace(c, c.req.valid("param"), c.req.valid("json")))
@@ -280,7 +280,7 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
     description: "Bind this invitation to the matching verified account on first view and read only the explicitly shared collection.",
     responses: { ...guestErrors, 200: jsonResponse("The shared collection or an unchanged cursor.", workspaceGuestResponse) },
   }), userSessionRoute(), directSession, paramValidator(link), queryValidator(after), c =>
-    guest(c, c.req.valid("param").id, { op: "view", after: c.req.valid("query").after }))
+    guest(c, c.req.valid("param").id, { op: "view", ...c.req.valid("query") }))
 
   app.post("/v1/me/extension-shares/:id/app", describeRoute({
     "x-mcp": false, tags, security, summary: "Open an invited app",
@@ -293,7 +293,7 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
     description: "Read authorized records and actions without organization membership, a member identity or an installation listing.",
     responses: { ...guestErrors, 200: jsonResponse("Visible records or an unchanged cursor.", guestRead) },
   }), userSessionRoute(), directSession, paramValidator(link), queryValidator(after), c =>
-    guest(c, c.req.valid("param").id, { op: "read", after: c.req.valid("query").after }))
+    guest(c, c.req.valid("param").id, { op: "read", ...c.req.valid("query") }))
 
   app.post("/v1/me/extension-shares/:id/change", describeRoute({
     "x-mcp": false, tags, security, summary: "Edit a granted app resource",
