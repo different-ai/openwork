@@ -17,7 +17,10 @@ function Meetings({ Button, close, items }: PageProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const space = useWorkspace(selected)
-  const online = usePresence(space)
+  const people = usePresence(space, { includeIdle: true })
+  const online = people.filter(person => !person.idle)
+  const returning = space.connection?.state === "recovering" || space.connection?.state === "reconnecting"
+  const outdated = space.connection?.state === "update-required"
   useLayoutProtection(busy || !!title)
   async function create() {
     setBusy(true)
@@ -44,7 +47,9 @@ function Meetings({ Button, close, items }: PageProps) {
     </div>
     {space.status === "loading" && <p role="status">Opening meetings…</p>}
     {space.status === "revoked" && <p role="alert">Access ended. Ask the meeting owner to share it again.</p>}
-    {space.status === "offline" && <p role="alert">Checking access again. Shared content is hidden until you reconnect.</p>}
+    {space.status === "offline" && <p role="alert">{outdated
+      ? "Meetings has an update. Copy anything you haven’t saved, then choose Update."
+      : "Checking access again. Shared content is hidden until you reconnect."}</p>}
     {!selected && space.status === "ready" && <>
       {space.canCreate && <div className="line pad">
         <input aria-label="Meeting name" maxLength={100} disabled={busy} placeholder="Meeting name" value={title}
@@ -60,15 +65,17 @@ function Meetings({ Button, close, items }: PageProps) {
     </>}
     {space.current && <header className="stack">
       <h1>{space.current.name}</h1>
-      <div className="line">
+      {returning ? <span role="status" className="quiet">Reconnecting…</span> : <div className="line">
         <span className="tag">{space.current.role}</span>
         {items && <MemberLink key={space.current.id} items={items} Button={Button} label="Copy meeting link" target={() => space.reference()} />}
         {space.can(["people"], "read") && <span className="quiet live">{online.length} here</span>}
         {online.map(person => <span className="quiet" key={person.memberId}>{person.name}</span>)}
-      </div>
+        {people.filter(person => person.idle).map(person =>
+          <span className="quiet" key={person.memberId}>{person.name} · away</span>)}
+      </div>}
     </header>}
-    {selected && space.status !== "revoked" && <div key={selected} hidden={!space.current}>
-      <Access {...page} />
+    {selected && space.status !== "revoked" && <div key={selected} hidden={!space.current && !outdated}>
+      {!outdated && <Access {...page} />}
       <Notebook {...page} />
     </div>}
   </article>

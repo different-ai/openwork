@@ -159,8 +159,8 @@ export function SharedNotes({ id }: { id: string }) {
 
 - `notes.create({ text })` adds a row. `notes.update(row, { text })` replaces its fields. `notes.remove(row)` deletes it. Keep the original row while editing. A later save to the same row causes a conflict. Keep the draft and offer to save a copy or use the latest version.
 - Rows include an ID, revision, last writer (`by`), origin (`member`, `guest` or `agent`) and data. The type guard selects readable records. `rejected` counts incompatible rows. Validate inputs on every write. Treat saved data as untrusted.
-- `space.status` can be `loading`, `ready`, `offline` or `revoked`. Hide shared content outside `ready`. Keep local drafts during a temporary outage. If a save has an uncertain outcome, refresh and check the record before retrying. A withdrawn release or lost access can unmount the page.
-- Presence reflects a visible, open workspace and expires after about 30 seconds. Multiple tabs count as one member. Clients wait up to five seconds between authorization checks during an open read. Notifications can wake them earlier. Multi-server deployments can use Den’s existing Redis signal service. Each read goes back through Den.
+- `space.status` can be `loading`, `ready`, `offline` or `revoked`. Hide shared content outside `ready`. Keep local drafts during a temporary outage. While an update to the extension waits, the status is `offline` and `space.connection?.state` is `update-required`. Show the draft so the person can copy it before they choose **Update**. If a save has an uncertain outcome, refresh and check the record before retrying. A withdrawn release or lost access can unmount the page.
+- [Real-time updates](/extensions/realtime) share one subscription across the view and count multiple tabs as one person. With a live connection, a change wakes the room and triggers a new authorized read. On the compatible read path, Den waits up to five seconds for an update and presence expires after about 30 seconds. Multi-server deployments can use the existing Redis signal service.
 
 ### Link to a saved item
 

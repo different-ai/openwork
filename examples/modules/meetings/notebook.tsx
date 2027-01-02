@@ -1,8 +1,8 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { NoteBody } from "./note-body"
 import { MemberLink, useLayoutProtection, type PageProps } from "@openwork/ui/modules"
 import {
-  useAgent, useCollection, type Collection, type Fields, type RecordRef, type Row, type SharedAgent, type Workspace,
+  useAgent, useCollection, usePresence, type Collection, type Fields, type RecordRef, type Row, type SharedAgent, type Workspace,
 } from "openwork:workspace"
 
 export type Props = { space: Workspace } & Pick<PageProps, "Button" | "items">
@@ -47,39 +47,55 @@ export function Notebook(props: Props) {
   const page = { ...props, notes, agent, selected, select }
   const record = props.items?.target?.recordId
   const path = record && props.space.recordPath(record)
+  const outdated = props.space.connection?.state === "update-required"
   const missing = record && (!path || path.length !== 3 || !["notes", "tasks"].includes(path[1]))
   return <div className="columns">
     {missing && props.space.status === "ready" && <p role="alert">This item is unavailable. Check your access or ask for a new link.</p>}
     <Notes {...page} />
-    <aside className="stack">
+    {!outdated && <aside className="stack">
       <Actions {...props} />
-      {props.space.can(["conversation"], "read") && <Conversation {...page} />}
-    </aside>
+      {(props.space.status === "offline" || props.space.can(["conversation"], "read")) && <Conversation {...page} />}
+    </aside>}
   </div>
 }
 
 function Notes({ space, Button, items, notes, agent, selected, select }: NotebookProps) {
   const [draft, setDraft] = useState("")
   const [editing, edit] = useState<Row<Note> | null>(null)
+  const peers = usePresence(space).filter(person => person.memberId !== space.memberId && person.editing)
   const { busy, run, issue } = useAction()
   useLayoutProtection(busy || !!draft)
   const add = space.can(notes.path, "create")
   const editor = editing && space.can(editing.path, "update")
   const editingDisabled = editing ? !editor : !add
   const conflict = editing && notes.rows.find(item => item.id === editing.id)?.revision !== editing.revision
-  function reset() { edit(null); setDraft("") }
+  function reset() {
+    edit(null)
+    setDraft("")
+    space.setActivity?.(null)
+  }
+  useEffect(() => {
+    if (editing && space.status === "ready" && !space.can(editing.path, "read")) reset()
+  }, [space, editing])
   async function save() {
     const value = { text: draft.trim() }
     if (editing) await notes.update(editing, value)
     else await notes.create(value)
     reset()
   }
+  if (space.connection?.state === "update-required") return draft ? <section className="stack pad">
+    <h2>Your unsaved note</h2>
+    <textarea rows={5} aria-label="Unsaved note" data-unsaved readOnly value={draft} />
+  </section> : null
   return <section className="stack pad">
     <h2>Notes</h2>
     {notes.rejected > 0 && <p role="alert">This version can’t display {notes.rejected} saved notes.</p>}
     {!editingDisabled ? <>
       <textarea rows={5} aria-label="Meeting notes" placeholder="Add a decision, question or next step…" maxLength={8192}
-        data-unsaved={!!draft} disabled={busy} value={draft} onChange={event => setDraft(event.target.value)} />
+        data-unsaved={!!draft} disabled={busy} value={draft} onChange={event => {
+          setDraft(event.target.value)
+          if (editing) space.setActivity?.(editing, true)
+        }} />
       {conflict && <p role="alert">This note changed. Your draft is still here. Save it separately or cancel to use the latest version.</p>}
       <div className="line">
         <Button label={editing ? "Save edit" : "Add note"} disabled={busy || !draft.trim() || !!conflict}
@@ -111,11 +127,14 @@ function Notes({ space, Button, items, notes, agent, selected, select }: Noteboo
                 select([...(selected ?? []), { id: item.id, revision: item.revision }])}>{ask}</Button>)}
             {space.can(item.path, "update") && <Button label="Edit note" disabled={busy || !!draft || !!editing} onClick={() => {
               edit(item)
+              space.setActivity?.(item)
               setDraft(item.data.text)
             }}>Edit</Button>}
           </div>
         </div>
         <NoteBody text={item.data.text} />
+        {peers.filter(person => person.editing === item.id).map(person =>
+          <span key={person.memberId} className="quiet">{person.name} is {person.typing ? "typing" : "editing"}</span>)}
       </article>
     })}
   </section>
@@ -167,6 +186,8 @@ function Conversation({ space, Button, notes, agent, selected, select }: Noteboo
   const waiting = busy || !!agent.pending
   const question = selected && space.canAsk ? agent.prepare(message, { records: selected }) : null
   const tooLarge = question && question.bytes > question.limit
+  const extractPrompt = "Extract new action items and their assignees from the notes."
+  const extraction = selected && space.canAsk ? agent.prepare(extractPrompt, { records: selected }) : null
   async function ask() {
     if (selected) {
       if (!question || tooLarge) return
@@ -223,8 +244,12 @@ function Conversation({ space, Button, notes, agent, selected, select }: Noteboo
         <div className="line">
           <Button label="Ask" disabled={waiting || !message.trim() || !!selected && (!question || !!tooLarge)}
             onClick={() => void run(ask)}>Ask</Button>
-          {!selected && space.can(["data", "tasks"], "create") && <Button label="Extract actions" disabled={waiting}
-            onClick={() => void run(() => agent.send("Extract new action items and their assignees from the notes.", { model, collect: "tasks" }))}>
+          {space.can(["data", "tasks"], "create") && <Button label="Extract actions"
+            disabled={waiting || !!selected && (!extraction || extraction.bytes > extraction.limit)}
+            onClick={() => void run(async () => {
+              if (!selected) await agent.send(extractPrompt, { model, collect: "tasks" })
+              else if (extraction) await extraction.send({ model, collect: "tasks" })
+            })}>
             Extract actions
           </Button>}
         </div>
