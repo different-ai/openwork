@@ -31,7 +31,9 @@ For an [installed release](/extensions/install), Den checks the current member, 
 | Stored data | Scoped records and revisions | Check record ownership on each call. Keep sensitive fields out of tool results. |
 | AI Gateway | The member's model grants, limits and metering for Gateway requests | Check which text reaches the provider and who pays for it. Direct provider calls bypass Gateway controls. |
 | Agent tools | The reviewed export, explicit grant and authorized agent | Treat tool output as model input. Earlier conversations can retain results after revocation. |
-| Remote services | The configured destination, grant and approved operations | Use HTTPS on separate hosts. Verify the caller and resource on the service. Control isolation, credentials and outbound traffic. |
+| File-backed remote services | The configured destination, grant and approved operations | Use HTTPS on separate hosts. Verify the caller and resource on the service. Control isolation, credentials and outbound traffic. |
+| [Outbound computer services](/extensions/computer-services) | The approved host verifier, release, function and caller's collection access | Keep the host credential in the service's secret store. Den processes the JSON inputs and results. Do not include media or private diagnostics. |
+| [Separate data connections](/extensions/computer-services#stream-data-separately) | The control call only, not subsequent traffic | Verify the destination or peer, authenticate the stream separately, and close it when authorization expires. Review which intermediaries can decrypt the data. |
 
 An approved digest identifies a particular build. A reviewer still needs to read the source and its dependencies. Treat exported names, descriptions and inferred types as public. Keep secrets out of source, manifests and browser bundles.
 

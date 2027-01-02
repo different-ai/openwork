@@ -8,9 +8,28 @@ description: "Run a private extension backend that polls Den for approved worksp
   **Alpha.** Use a test organization and trusted code. You need a Den build that supports computer services and both the `openworkModules` and `computers` grants. Den checks the effective grants for each caller. Read [Security](/extensions/security) before approving a release.
 </Warning>
 
-Use a computer service when an installed extension needs a small control call to a backend you run, without exposing an inbound control endpoint. The service opens outbound HTTPS requests to Den. Den does not call a provider URL, and you do not add a `DEN_EXTENSION_BINDINGS_FILE` entry. Other backend bindings keep their existing behavior. In production, configure Den's shared Redis service so a poll and a member call can reach different API replicas.
+**You run the backend. OpenWork routes small JSON calls to it.** For example, a button in a React extension can ask a Mac Studio whether a local model is ready. The Mac makes outbound HTTPS requests to Den, the OpenWork API. Neither Den nor the browser needs the Mac's address for that check. You don't need a public port, a tunnel or a `DEN_EXTENSION_BINDINGS_FILE` entry.
 
-This is a service-only identity, not a chat computer. It provides no shell, port forwarding, agent tools, published functions or channels, or model, blob or storage permissions. It does not carry audio, other media, workspace records or OpenWork session credentials.
+## What can I replace without changing OpenWork Cloud?
+
+| Change | What you need to do |
+| --- | --- |
+| Rewrite the host connector in another language | Implement the same [HTTPS exchange](#exchange-control-messages). The frontend can keep calling `openwork:backend`. |
+| Use a local socket, a queue or another protocol behind the connector | Adapt the connector to your process. Keep the reviewed inputs, outputs and time limits. |
+| Stream audio, video or large files separately | Implement a [separate data connection](#stream-data-separately) in the client and service. Update and approve the extension if its bundle or descriptor changes. |
+| Replace Den's HTTPS long poll with a WebSocket or another protocol | Changing only the connector won't work. Keep an adapter that speaks the exchange protocol, or add support to Den. |
+
+OpenWork does not choose a transport automatically. The host connector is code you supply. An administrator installs the reviewed extension once per release; installation does not copy, start or supervise your backend. After setup, start your process normally, for example `python server.py` if that's your entry point. Restarting it with the same contract and credentials doesn't require reinstalling the extension.
+
+```text
+React page  ── checkConnection() ──► Den ◄── HTTPS long poll ── Host connector
+                                      │                              │
+                                checks access                  calls your code
+```
+
+The arrows show who opens each connection. Den returns a job in the poll response. The connector posts the result back to Den, which returns it to the caller. In production, Den needs shared Redis so different API replicas can handle the poll and the member call.
+
+This is a service identity, not a chat computer. It grants no shell access, port forwarding, agent tools, published channels, models, blobs or workspace storage. Den sees the declared inputs and results, so keep private media out of both.
 
 ## Declare a workspace-scoped function
 
@@ -84,7 +103,20 @@ Content-Type: application/json
 
 Den authenticates the host against the installed binding and scope. A successful poll returns `{"job":null}` or a `job` with a UUID v4 `id` and a `call`. The call contains the backend v1 function name, revision, inputs and actor context plus a top-level `workspace` view. Treat that view as Den's checked scope, not as part of the caller's input. Validate the job, accept only reviewed handlers and reject anything outside the expected organization, descriptor or workspace scope.
 
-To reply, send the same authenticated scope and add `reply` to the body. Correlate by the **job ID**, not the backend call's `requestId`:
+The following Python example handles one job after the connector has validated the response and matched its scope. `is_ready` is your function. It could check an in-process model or ask a worker over a local socket. Neither change affects the React call or Den.
+
+```python
+async def handle(job, is_ready):
+    call = job["call"]
+    room = call["workspace"]
+    if (call["name"] != "checkConnection" or call["revision"] != "1"
+            or room["id"] != call["input"]["workspaceId"]
+            or room["collection"] != "notes" or room["permissions"] != ["create"]):
+        return {"id": job["id"], "error": "unavailable"}
+    return {"id": job["id"], "result": {"ready": await is_ready()}}
+```
+
+To reply, send the same authenticated scope and put the object returned by `handle` in `reply`. Correlate by the **job ID**, not the backend call's `requestId`:
 
 ```json
 {
@@ -108,4 +140,23 @@ Use normal TLS verification and reject redirects so the bearer stays on the conf
 - **Revoke a host:** [Withdraw the installed release](/extensions/install#upgrade-or-withdraw) or replace it with an approved release that uses a new verifier. Stop the old poller and retire its credential. Removing a member from the audience denies their calls but does not rotate the host credential. Do not roll back to a release bound to a compromised token; rebuild the known-good source with a fresh verifier.
 - **Handle an outage:** Control calls fail closed if the service cannot answer. The installed descriptor still lets the extension load and members use their existing authorized workspace data. Keep those paths independent of the control call.
 
-If a browser opens a separate data connection, use a direct `wss:` endpoint and independently pin its exact reviewed origin in the frontend. Reject an unexpected origin even when the control response passes schema validation. Do not put credentials in URLs, and do not rely on Den to proxy or revoke sessions on that separate service; enforce authorization and expiry there too.
+## Stream data separately
+
+A readiness check can return `{ "ready": true }` and stop there. For a transcription app, the browser also needs a way to send audio to the computer. **An outbound poll gives Den a way to deliver a job. It does not give the browser a route to the computer.**
+
+```text
+Access check:  Browser → Den ← host poll       Small JSON request and ticket
+Audio:         Browser ↔ speech service        Separate authenticated connection
+Saved text:    Browser → OpenWork workspace   Normal collection permissions
+```
+
+For example, you can build a WebSocket flow as follows:
+
+1. Declare a function that takes a workspace ID, a fixed collection and a recording ID. Declare the ticket in the output schema. The `checkConnection` example above returns only a boolean, not a ticket.
+2. After Den checks access, have the service issue a short-lived, single-use ticket scoped to the caller, release, workspace, recording and intended service. Return it through the control call. Only the service holds the long-lived host credential.
+3. Open a `wss:` URL pinned in the reviewed client. If the result also includes a URL, require an exact match before connecting. Send the ticket in the first message, not the URL. Reject data until the service validates the ticket.
+4. Send audio and receive text on that connection. Save finalized text with the client's [workspace bindings](/extensions/workspaces). Repeat the access check for renewal. The service must close the stream if its authorization expires; revoking a grant in Den does not close a separate socket by itself.
+
+You can replace that WebSocket with WebRTC without changing Den if you implement signaling, peer authentication and connectivity in your application and keep the Cloud exchange compatible. A private network requires reachable clients. A public endpoint needs authentication and resource limits. A proxy that terminates TLS can read the traffic unless you encrypt the payload separately.
+
+If you want OpenWork to proxy binary frames instead, see [live channels](/extensions/live-services). They use a different provider binding and send those frames through Den.

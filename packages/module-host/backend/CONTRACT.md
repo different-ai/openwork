@@ -1,6 +1,8 @@
 # Backend protocol v1
 
-This experimental protocol has no production routing. Use [meetings.json](examples/meetings.json) as a complete example. The host speaks the same protocol to a remote origin or a workerd service binding. The browser continues to use the existing action broker. [Review an installation and generate a client](README.md#review-before-running) before connecting a service.
+The v1 descriptor defines the functions, inputs and outputs. The binding determines how a call reaches the service. Use [meetings.json](examples/meetings.json) as an example for the remote and workerd adapters. [Review an installation and generate a client](README.md#review-before-running) before connecting a service.
+
+For an [outbound computer service](../../docs/extensions/computer-services.mdx), the computer polls Den over HTTPS at `POST /v1/computer-services/exchange`. Den uses the installed descriptor, not a live `/v1/describe` request. The poll returns a job containing a v1 call and a permission-only workspace view. Reply using the job ID, not `requestId`. The two endpoints, bearer direction, size limits and optional mutation described below apply to the remote and workerd adapters, **not** to that exchange. You can replace the connector implementation without changing Den if it still speaks the exchange protocol. Separate application streams are outside this contract.
 
 ## Two backend operations
 
