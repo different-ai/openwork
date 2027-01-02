@@ -375,7 +375,7 @@ export function registerUpdaterIpc({
   appIdentifier = MACOS_MANAGED_UPDATE_DOMAIN,
   shipItDefaultsDomain = SHIP_IT_DEFAULTS_DOMAIN,
   systemPreferences = null,
-  nativeStagingTimeoutMs = 120_000,
+  nativeStagingTimeoutMs = 10 * 60_000,
   electronNet = null,
   shell = null,
   distribution = "public",
@@ -1174,11 +1174,13 @@ export function registerUpdaterIpc({
       return { ok: true, telemetry: { targetVersion: stagedUpdate.version } };
     } catch (error) {
       updateDownloaded = false;
+      const failure = classifyUpdateError(error?.updateStage ?? stage, error?.updateStage ? error.cause : error, candidate);
       return {
         ok: false,
         reason: String(error?.message ?? error),
+        ...(platform === "darwin" && failure.failure_reason === "read_only_location" ? { readOnlyLocation: true } : {}),
         telemetry: {
-          ...classifyUpdateError(error?.updateStage ?? stage, error?.updateStage ? error.cause : error, candidate),
+          ...failure,
           statusCode: (error?.updateStage ? error.cause : error)?.statusCode,
           ...(stage === "download" ? { transferred, retryIndex } : {}),
         },

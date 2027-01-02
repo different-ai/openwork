@@ -29,6 +29,7 @@ export type SettingsUpdateStatus = {
   downloadedBytes?: number;
   message?: string;
   failedAction?: "check" | "download" | "install";
+  needsMove?: boolean;
   checkingForNewer?: boolean;
   checkError?: string;
   checkCooldownUntil?: number;
@@ -493,11 +494,13 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
           });
           return;
         }
-        const message = result?.reason ?? "Update download failed.";
+        const needsMove = result?.readOnlyLocation === true;
+        const message = needsMove ? t("settings.update_move_to_applications") : result?.reason ?? "Update download failed.";
         setUpdateStatus({
           state: "error",
           message,
           failedAction: "download",
+          ...(needsMove ? { needsMove } : {}),
         });
         setError(message);
         return;
@@ -997,7 +1000,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       const state = status?.state;
       if (autoCheckInFlightRef.current || state === "checking" || state === "downloading") return;
       if (state !== "ready" && status?.checkError) return;
-      if (status?.state === "error" && status.failedAction === "install") return;
+      if (status?.state === "error" && (status.failedAction === "install" || status.needsMove)) return;
       if (autoCheckKeyRef.current === key && Date.now() - lastAutoCheckAtRef.current < interval) return;
       autoCheckKeyRef.current = key;
       lastAutoCheckAtRef.current = Date.now();

@@ -248,7 +248,7 @@ declare global {
           feedUrl?: string;
           reason?: string;
         }>;
-        download?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
+        download?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean; readOnlyLocation?: boolean }>;
         discardStaged?: (version: string) => Promise<void>;
         installAndRestart?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
       };

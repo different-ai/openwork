@@ -352,8 +352,9 @@ describe("readWindowsManagedUpdatePolicy", () => {
     assert.equal(policy.managed, true);
   });
 
-  for (const [result, reason, attempts = 1] of [
-    [Object.assign(new Error("two consecutive timeouts"), { killed: true, signal: "SIGTERM" }), /timed out/, 2],
+  for (const [result, reason, attempts = 1, unanswered] of [
+    [Object.assign(new Error("two consecutive timeouts"), { killed: true, signal: "SIGTERM" }), /timed out/, 2, true],
+    [Object.assign(new Error("reg.exe did not start"), { code: "EAGAIN", syscall: "spawn reg.exe" }), /read or validate/, 1, true],
     [Object.assign(new Error("unexpected exit"), { code: 2 }), /read or validate/],
     ["unrecognized output", /read or validate/],
     [listing(machine, "    OpenWorkUpdateMode    damaged row"), /read or validate/],
@@ -361,6 +362,7 @@ describe("readWindowsManagedUpdatePolicy", () => {
     it(`blocks on ${result instanceof Error ? result.message : "garbled exit-0 output"}`, async () => {
       const { policy, warnings } = await probe(new Map([[machine, result]]), Array(attempts).fill(machine));
       assert.equal(policy.managed, true);
+      assert.equal(policy.unanswered, unanswered);
       assert.match(warnings[0], reason);
     });
   }

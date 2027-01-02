@@ -2322,6 +2322,7 @@ export default {
   "settings.update_blocked_org": "OpenWork {version} è disponibile, ma la tua organizzazione non l'ha ancora approvato. Chiedi a un amministratore dell'organizzazione di abilitare questa versione.",
   "settings.update_blocked_policy": "OpenWork {version} è disponibile, ma questa installazione non è ancora idonea a riceverlo.",
   "settings.update_unsupported_os": "Questa versione di macOS non è più supportata dai nuovi aggiornamenti di OpenWork.",
+  "settings.update_move_to_applications": "OpenWork è in esecuzione da un'immagine disco o da una cartella di sola lettura, quindi non può aggiornarsi. Esci da OpenWork, spostalo nella cartella Applicazioni e aprilo da lì.",
   "settings.update_check_button": "Controlla ora",
   "settings.update_check_failed": "Impossibile controllare gli aggiornamenti",
   "settings.update_checking": "Controllo degli aggiornamenti…",

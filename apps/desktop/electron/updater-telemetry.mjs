@@ -15,6 +15,8 @@ const reasons = {
   http_4xx: "unknown",
   http_5xx: "provider",
   timeout: "unknown",
+  connection_lost: "unknown",
+  proxy: "unknown",
   signature: "openwork",
   checksum: "openwork",
   permission: "user_action",
@@ -39,11 +41,26 @@ export function updateFailure(stage, failureReason, targetVersion, attemptId = n
   return { stage, failure_reason: failureReason, responsible: reasons[failureReason], targetVersion, attemptId };
 }
 
+const connectionLost = /\b(?:ERR_CONNECTION_(?:RESET|CLOSED|ABORTED|REFUSED|FAILED)|ERR_EMPTY_RESPONSE|ERR_NETWORK_IO_SUSPENDED|ERR_ADDRESS_UNREACHABLE|ERR_CONTENT_LENGTH_MISMATCH|ERR_INCOMPLETE_CHUNKED_ENCODING|ERR_HTTP2_[A-Z_]+|ERR_QUIC_[A-Z_]+|ECONNRESET|ECONNREFUSED|ECONNABORTED|EHOSTUNREACH|EPIPE)\b|socket hang up/;
+
+function errorCode(error) {
+  const net = /\bnet::(ERR_[A-Z0-9_]{1,60})\b/.exec(String(error?.message ?? ""))?.[1];
+  if (net) return net;
+  const code = String(error?.code ?? "");
+  if (/^[A-Z][A-Z0-9_]{1,60}$/.test(code)) return code;
+  const domain = String(error?.domain ?? "");
+  return /^-?\d{1,10}$/.test(code) && /^[A-Za-z]{1,60}$/.test(domain) ? `${domain}:${code}` : null;
+}
+
 export function classifyUpdateError(stage, error, targetVersion, attemptId = null) {
   const code = String(error?.code ?? "");
   const message = String(error?.message ?? "");
   const status = error?.statusCode;
-  const make = (reason, at = stage) => updateFailure(at, reason, targetVersion, attemptId);
+  const reportedCode = errorCode(error);
+  const make = (reason, at = stage) => ({
+    ...updateFailure(at, reason, targetVersion, attemptId),
+    ...(reportedCode ? { errorCode: reportedCode } : {}),
+  });
   if (/^(EACCES|EPERM)$/.test(code) || /permission denied|operation not permitted/i.test(message)) return make("permission");
   if (code === "EROFS" || /read[- ]only (?:volume|file system)|app translocation/i.test(message)) return make("read_only_location");
   if (code === "ENOSPC" || /no space left on device/i.test(message)) return make("disk_full");
@@ -62,6 +79,8 @@ export function classifyUpdateError(stage, error, targetVersion, attemptId = nul
   if (/\b(?:ENOTFOUND|EAI_AGAIN|ERR_NAME_NOT_RESOLVED|ERR_DNS_[A-Z_]+)\b/.test(network)) return make("dns");
   if (/\b(?:ERR_(?:CERT|SSL|TLS)_[A-Z_]+|CERT_HAS_EXPIRED|UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN)\b/.test(network)) return make("tls");
   if (/\b(?:OPENWORK_STAGING_TIMEOUT|ETIMEDOUT|ERR_TIMED_OUT|ERR_CONNECTION_TIMED_OUT)\b/.test(network) || /^(?:request timed out|timed out waiting)/i.test(message)) return make("timeout");
+  if (/\bERR_(?:PROXY_[A-Z_]+|TUNNEL_CONNECTION_FAILED)\b/.test(network)) return make("proxy");
+  if (connectionLost.test(network)) return make("connection_lost");
   if (error?.name === "CancellationError" || /\b(?:ABORT_ERR|ERR_ABORTED|ERR_CANCELED)\b/.test(network)) return make("cancelled");
   if (stage === "install" && /no update filepath provided/i.test(message)) return make("not_staged");
   return make("unknown");
@@ -78,7 +97,7 @@ export function createPendingUpdateMarker(getDirectory, enabled) {
         try {
           const marker = file();
           mkdirSync(path.dirname(marker), { recursive: true });
-          writeFileSync(`${marker}.tmp`, JSON.stringify({ currentVersion, targetVersion, trigger, attemptId }), { mode: 0o600 });
+          writeFileSync(`${marker}.tmp`, JSON.stringify({ currentVersion, targetVersion, trigger, attemptId, writtenAt: Date.now() }), { mode: 0o600 });
           renameSync(`${marker}.tmp`, marker);
         } catch { }
       }
@@ -93,7 +112,9 @@ export function createPendingUpdateMarker(getDirectory, enabled) {
       try {
         const raw = readFileSync(file(), "utf8");
         rmSync(file());
-        return JSON.parse(raw);
+        const { writtenAt, ...pending } = JSON.parse(raw);
+        const secondsSinceQuit = Math.round((Date.now() - writtenAt) / 1000);
+        return secondsSinceQuit >= 0 ? { ...pending, secondsSinceQuit } : pending;
       } catch {
         return null;
       }

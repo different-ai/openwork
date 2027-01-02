@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, createElement } from "react";
 
@@ -24,6 +24,7 @@ describe("IT-managed desktop updates UI and state", () => {
   let host: HTMLDivElement;
   let updater: Updater;
   let managed: boolean;
+  let readOnlyLocation: boolean;
   let policySource: "device" | "den";
   let offline: boolean;
   let allowedVersionsKnown: boolean;
@@ -80,6 +81,7 @@ describe("IT-managed desktop updates UI and state", () => {
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
     process.env.DEV = "true";
     managed = false;
+    readOnlyLocation = false;
     policySource = "device";
     offline = false;
     allowedVersionsKnown = true;
@@ -139,6 +141,7 @@ describe("IT-managed desktop updates UI and state", () => {
       download: async () => {
         downloads += 1;
         if (managed) return { ok: false, managed: true, policySource, reason: "managed" };
+        if (readOnlyLocation) return { ok: false, readOnlyLocation: true, reason: "Cannot update while running on a read-only volume." };
         return { ok: true };
       },
       installAndRestart: async () => {
@@ -272,6 +275,31 @@ describe("IT-managed desktop updates UI and state", () => {
     await act(async () => { root.render(createElement(Harness)); });
     expect(updater.updateEnv?.policySource).toBe("den");
     expect(host.querySelector('[data-testid="updates-managed"]')?.textContent).toContain("via your OpenWork admin");
+  });
+
+  test("asks to move OpenWork to Applications and stops automatic retries until it reopens", async () => {
+    readOnlyLocation = true;
+    autoCheck = true;
+    const now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      await act(async () => { root.render(createElement(Harness)); });
+      expect(downloads).toBe(1);
+      expect(updater.updateStatus).toMatchObject({ state: "error", failedAction: "download", needsMove: true });
+      expect(errors).toEqual([expect.stringContaining("move it to your Applications folder")]);
+      expect(host.textContent).toContain("move it to your Applications folder");
+
+      clock.mockImplementation(() => now + 60 * 60 * 1000);
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(checks).toBe(1);
+      expect(downloads).toBe(1);
+
+      readOnlyLocation = false;
+      await act(async () => { await updater.checkForUpdates(); });
+      expect(updater.updateStatus).toMatchObject({ state: "ready", version: nextVersion });
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   test("keeps unmanaged self-update flow intact when policy is off", async () => {

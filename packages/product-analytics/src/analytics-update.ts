@@ -7,7 +7,7 @@ const LEGACY_PENDING_UPDATE_KEY = "openwork.analytics.pendingUpdate";
 const UPDATE_TRIGGERS = ["launch", "interval", "focus", "online", "visibility", "manual", "channel_change", "install_preflight", "onboarding", "quit", "recovery"] as const;
 const UPDATE_STAGES = ["check", "download", "verify", "stage", "install", "apply"] as const;
 const UPDATE_REASONS = [
-  "offline", "dns", "tls", "http_4xx", "http_5xx", "timeout", "signature", "checksum", "permission",
+  "offline", "dns", "tls", "http_4xx", "http_5xx", "timeout", "connection_lost", "proxy", "signature", "checksum", "permission",
   "read_only_location", "disk_full", "missing_asset", "manifest_mismatch", "invalid_manifest",
   "native_updater_unavailable", "updater_unavailable", "cancelled", "policy_blocked", "unsupported_os",
   "invalid_target", "no_update_available", "not_staged", "staged_channel_conflict", "apply_version_mismatch",
@@ -81,6 +81,10 @@ export function createUpdateAnalytics(storage: () => UpdateStorage | undefined, 
           ? { retry_index: detail.retryIndex } : {}),
         ...(typeof detail.transferred === "number" && Number.isSafeInteger(detail.transferred) && detail.transferred >= 0
           ? { bytes_transferred: detail.transferred } : {}),
+        ...(typeof detail.errorCode === "string" && /^(?:[A-Z][A-Z0-9_]{1,63}|[A-Za-z]{1,60}:-?\d{1,10})$/.test(detail.errorCode)
+          ? { error_code: detail.errorCode } : {}),
+        ...(typeof detail.secondsSinceQuit === "number" && Number.isSafeInteger(detail.secondsSinceQuit) && detail.secondsSinceQuit >= 0
+          ? { seconds_since_quit: detail.secondsSinceQuit } : {}),
       });
     }
     return key;
@@ -107,7 +111,7 @@ export function createUpdateAnalytics(storage: () => UpdateStorage | undefined, 
     if (version === target) {
       send("update_installed", { ...attemptProps(version, context, target), previous_version: previous });
     } else {
-      failure(version, "install", context, undefined, { target, stage: "apply", reason: "apply_version_mismatch" });
+      failure(version, "install", context, { telemetry: { targetVersion: target, secondsSinceQuit: value.secondsSinceQuit } }, { target, stage: "apply", reason: "apply_version_mismatch" });
     }
     return true;
   };
