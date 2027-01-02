@@ -1,6 +1,6 @@
 export const ACTIVATION_IDLE_MS = 15 * 60_000;
 export const ACTIVATION_MAX_MS = 2 * 60 * 60_000;
-const TASK_START_PATH = /\/session\/([^/]+)\/(prompt|prompt_async|message|command|summarize)$/;
+const TASK_START_PATH = /\/session\/([^/]+)\/(prompt|prompt_async|message|command|summarize|compact)$/;
 const TASK_END_PATH = /\/session\/([^/]+)(?:\/(?:abort|interrupt))?$/;
 
 export type TaskRoute = { kind: "start" | "end" | "model"; sessionID: string };
