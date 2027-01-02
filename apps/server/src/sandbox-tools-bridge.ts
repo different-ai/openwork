@@ -1,5 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { createLocalShellQueue } from "./local-shell-queue.js";
+import type { EngineConnection } from "./opencode-v2-context-bridge.js";
 import { serve } from "./serve-node.js";
 import { localSandboxRuntime, type createLocalSandboxRuntime } from "./local-sandbox-runtime.js";
 import type { ServerConfig } from "./types.js";
@@ -13,7 +15,7 @@ import { computerApprovalUnavailable } from "./computers/messages.js";
 import { computerRunQuery } from "./computers/native-chat.js";
 
 const requestSchema = z.object({
-  operation: z.enum(["status", "prompt", "execute", "host", "kept", "office-review-enabled", "computers-status", "computer-binding", "computer-select", "computer-permissions", "computer-execute"]), directory: z.string().min(1).max(4096),
+  operation: z.enum(["status", "prompt", "execute", "host", "kept", "office-review-enabled", "check-start", "check-finish", "computers-status", "computer-binding", "computer-select", "computer-permissions", "computer-execute"]), directory: z.string().min(1).max(4096),
   name: z.string().min(1).max(80).optional(), input: z.unknown().optional(), bindingId: z.string().min(1).max(256).optional(),
   sessionId: z.string().min(1).max(256).optional(), callId: z.string().min(1).max(256).optional(),
   approvalNonce: z.uuid().optional(), autoRevision: z.uuid().optional(), accessVersion: z.string().max(128).optional(),
@@ -26,7 +28,9 @@ export async function createSandboxToolsBridge(
     sandbox: { execute: runtime.executeComputerCall },
     interactions: computerInteractions(config),
   }),
+  engine: () => EngineConnection | undefined = () => undefined,
 ) {
+  const checks = createLocalShellQueue(() => managedDesktopPolicy(config).localWorkSchedulingEnabled(), engine);
   const token = randomBytes(32).toString("base64url");
   const server = await serve({ hostname: "127.0.0.1", port: 0, fetch: async request => {
     const supplied = Buffer.from(request.headers.get("authorization") ?? "");
@@ -48,6 +52,16 @@ export async function createSandboxToolsBridge(
         const enabled = await policy.officeVisualReviewEnabled();
         if (enabled) await policy.assertHostExecution();
         return Response.json({ enabled });
+      }
+      if (call.operation === "check-start") {
+        if (!call.sessionId || !call.callId) return new Response(null, { status: 400 });
+        const permit = await checks.acquire({ sessionId: call.sessionId, callId: call.callId, directory: call.directory }, request.signal);
+        return Response.json({ permit });
+      }
+      if (call.operation === "check-finish") {
+        const { permit, detached } = z.strictObject({ permit: z.uuid(), detached: z.boolean() }).parse(call.input);
+        checks.finish(permit, detached);
+        return Response.json({ ok: true });
       }
       if (call.operation === "host") {
         await managedDesktopPolicy(config).assertHostExecution();
@@ -85,5 +99,5 @@ export async function createSandboxToolsBridge(
       return Response.json({ error: error instanceof Error ? error.message : "The sandbox couldn't complete this operation." }, { status: 503 });
     }
   } });
-  return { url: `http://127.0.0.1:${server.port}/sandbox`, token, close: () => { computers.close(); return server.stop(); } };
+  return { url: `http://127.0.0.1:${server.port}/sandbox`, token, close: () => { checks.close(); computers.close(); return server.stop(); } };
 }

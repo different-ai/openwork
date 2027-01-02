@@ -151,6 +151,7 @@ class ManagedDesktopPolicy {
     return { mode: await this.desktopUpdateModeCache.read(origin) };
   }
   private readonly lookupPersonalAgentsFeature = createPersonalAgentsFeatureLookup(externalFetch);
+  private readonly lookupScheduling = createOrganizationFeatureLookup(externalFetch, "localWorkScheduling");
   private readonly lookupSandboxConnectorsFeature = createOrganizationFeatureLookup(externalFetch, "sandboxConnectors");
   private installed: { generation: number; policy: DesktopConfig | null } | undefined;
   private appliedManagedOpencodeConfig: string | null = null;
@@ -723,6 +724,12 @@ class ManagedDesktopPolicy {
       }
     }
     return { ok: false, code: "den_unavailable" };
+  }
+
+  async localWorkSchedulingEnabled(): Promise<boolean> {
+    const generation = this.generation;
+    const enabled = await this.lookupScheduling.check(this.session);
+    return generation === this.generation && enabled;
   }
 
   private officeReviewFlag?: { generation: number; expires: number; enabled: Promise<boolean> };
