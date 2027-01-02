@@ -168,6 +168,10 @@ test.each([
       sidebarSignIn: has('button[data-testid="account-status-menu"]:not([aria-haspopup])'),
     }).toEqual(expected);
 
+    expect([...container.querySelectorAll("[data-panel-titlebar] button")]
+      .filter((button) => !button.closest(".titlebar-no-drag"))
+      .map((button) => button.getAttribute("aria-label"))).toEqual([]);
+
     if (reviewed) {
       const nativeFind = container.querySelector<HTMLButtonElement>(`[data-session-header] button[aria-label="${t("session_management.find_in_conversation")}"]`);
       if (!nativeFind) throw new Error("Missing session Find control");
