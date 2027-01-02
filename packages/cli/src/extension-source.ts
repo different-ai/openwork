@@ -64,6 +64,10 @@ function parse(text: string) {
   }
 }
 
+export function readFixture(path: string) {
+  return parse(moduleReader(dirname(path))(basename(path)))
+}
+
 async function build(read: ReturnType<typeof moduleReader>, text: string, typesOnly: boolean) {
   const raw = parse(text)
   if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format") || ["variants", "behaviors", "modelRoute", "behaviorPermissions", "workspacePermissions", "servicePermissions"].some(key => Object.hasOwn(raw, key))) {

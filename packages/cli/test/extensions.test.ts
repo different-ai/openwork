@@ -492,6 +492,11 @@ test("the standalone CLI builds and reviews the same client and guest bytes outs
   const audit = review(output)
   assert.equal(audit.status, 0, audit.stderr)
   assert.equal(JSON.parse(build.stdout).digest, JSON.parse(audit.stdout).digest)
+  const rehearsal = run("rehearse", output)
+  assert.equal(rehearsal.status, 0, rehearsal.stderr)
+  assert.equal(JSON.parse(rehearsal.stdout).digest, JSON.parse(audit.stdout).digest)
+  assert.equal(JSON.parse(rehearsal.stdout).mode, "simulation")
+  assert.equal(run("rehearse", output, "--mode", "den").status, 1)
   assert.equal(JSON.parse(build.stdout).digest, (await loadExtension(starter)).digest)
   assert.deepEqual(JSON.parse(audit.stdout).workspacePermissions, ["workspace.read", "workspace.write", "workspace.share"])
   assert.doesNotMatch(readFileSync(output, "utf8"), /Bring the latest drawings|Earlier format|Local example/)
@@ -499,6 +504,57 @@ test("the standalone CLI builds and reviews the same client and guest bytes outs
   const unsafe = review(starter)
   assert.equal(unsafe.status, 1)
   assert.match(unsafe.stderr, /invalid_extension/)
+})
+
+test("workspace rehearsal uses the reviewed bytes and current role rules without touching an account", async t => {
+  const root = mkdtempSync(join(tmpdir(), "rehearsal-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const meetings = join(import.meta.dirname, "../../../examples/modules/meetings")
+  const { release, digest } = await loadExtension(meetings)
+  const file = join(root, "review.json")
+  writeFileSync(file, JSON.stringify(release))
+  const fixture = join(root, "fixture.json")
+  writeFileSync(fixture, JSON.stringify({
+    shared: { collection: "requests", parent: ["teams", "design"], data: { amount: 20 } },
+    private: { collection: "requests", parent: ["teams", "finance"], data: { amount: 30 } },
+    edit: { amount: 25 },
+  }))
+  const cli = harness({ env: { OPENWORK_API_TOKEN: token, OPENWORK_ORG_ID: BETA.id } })
+  const args = ["extensions", "rehearse", file, "--file", fixture, "--json"]
+  assert.equal(await cli.run(...args), 0, cli.err.join("\n"))
+  const result = JSON.parse(cli.out.join(""))
+  assert.equal(result.mode, "simulation")
+  assert.equal(result.digest, digest)
+  assert.deepEqual(result.roles, [
+    { identity: "Owner", shared: true, private: true, edit: true },
+    { identity: "Editor", shared: true, private: true, edit: true },
+    { identity: "Viewer", shared: true, private: true, edit: false },
+    { identity: "Guest", shared: true, private: false, edit: true },
+    { identity: "Revoked editor", shared: false, private: false, edit: false },
+  ])
+  assert.equal(result.assistant, "no-model")
+  assert.equal(result.guest, "app")
+  assert.ok(!JSON.stringify(result).includes("finance"))
+  assert.equal(cli.calls.length, 0)
+  const dry = harness()
+  assert.equal(await dry.run(...args, "--mode", "den", "--dry-run"), 0)
+  assert.equal(JSON.parse(dry.out.join("")).mode, "simulation")
+  assert.equal(dry.calls.length, 0)
+  for (const database of ["mysql://example.test", "mysql://127.0.0.1/team", "mysql://127.0.0.1/?socketPath=test"]) {
+    const invalid = harness({ env: { DEN_API_TEST_MYSQL_URL: database } })
+    assert.equal(await invalid.run(...args, "--mode", "den"), 1)
+    assert.match(invalid.err.join(""), /invalid_database/)
+    assert.equal(invalid.calls.length, 0)
+  }
+  const cli2 = harness()
+  for (const bad of [["https://example.test/x"], [file, "--org", ORG.id], [file, "--mode", "live"]]) {
+    assert.equal(await cli2.run("extensions", "rehearse", ...bad), 1)
+  }
+  writeFileSync(fixture, "{}")
+  assert.equal(await cli2.run(...args), 1)
+  writeFileSync(file, JSON.stringify({ ...release, client: { ...release.client, code: "broken" } }))
+  assert.equal(await cli2.run("extensions", "rehearse", file), 1)
+  assert.equal(cli2.calls.length, 0)
 })
 
 test("extensions init creates a new offline project from the same source as the archive", async t => {
@@ -509,6 +565,12 @@ test("extensions init creates a new offline project from the same source as the 
   assert.equal(await cli.run("extensions", "init", project), 0, cli.err.join("\n"))
   assert.equal(readFileSync(join(project, "openwork.d.ts"), "utf8"), extensionTypes())
   assert.equal((await loadExtension(project)).release.id, "shared-notes")
+  const rehearsal = harness()
+  assert.equal(await rehearsal.run("extensions", "rehearse", project, "--json"), 0)
+  const scenario = JSON.parse(rehearsal.out.join(""))
+  assert.equal(scenario.guest, "disabled")
+  assert.equal(scenario.assistant, "disabled")
+  assert.deepEqual(scenario.roles[3], { identity: "Guest", shared: false, private: false, edit: false })
   assert.equal(await cli.run("extensions", "init", project), 1)
 })
 

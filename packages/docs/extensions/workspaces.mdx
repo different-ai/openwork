@@ -32,6 +32,42 @@ For a local browser preview, run `npm install`, `npm run typecheck` and `npm run
 
 Give the project a unique ID and name before installation. Request only the permissions the page uses. The CLI compiles local client files using the same import restrictions as the checkout. A backend requires a reviewed descriptor and an operator binding. [Model behaviors](/extensions/model-behaviors) have their own permissions and usage charges.
 
+## Rehearse access before installation
+
+Start with a project or the release file you reviewed. A rehearsal needs workspace read, write and share permissions to create and share synthetic data. Keep narrower permissions if your extension doesn't need all three.
+
+```sh
+openwork extensions rehearse release.json
+openwork extensions rehearse release.json --file rehearsal.json --json
+```
+
+The default mode **simulates** what an owner, editor, viewer, invited guest and revoked editor could do with two records. It uses the workspace access rules and the candidate's declared permissions. It makes no network requests or organization changes. It assumes the three members have the extension and meet its required permissions. No model is available. This is a check of a proposed setup. It cannot certify current membership, existing grants, sign-in, client rendering or a backend service.
+
+Use synthetic data. A fixture contains two records and the replacement fields for the first one. Include a `parent` array alongside `collection` for nested records. The [Meetings fixture](https://github.com/different-ai/openwork/blob/dev/examples/modules/meetings/rehearsal.json) pairs a note with an action item.
+
+```json
+{
+  "shared": { "collection": "notes", "data": { "text": "Two copies" } },
+  "private": { "collection": "tasks", "data": { "text": "Book the room", "assignedTo": null } },
+  "edit": { "text": "Three copies" }
+}
+```
+
+The second item tests the boundary. The key `private` does not guarantee privacy. A collection invitation can read both records when they belong to the same top-level collection. An app invitation in this rehearsal can read and edit the first record and any items nested beneath it. Releases without guest permissions receive no guest invitation.
+
+### Verify with disposable Den
+
+In an OpenWork checkout with the workspace dependencies installed and the local Den API test database available, run the same release against the actual server. Use a local test MySQL account with permission to create and drop temporary databases. The command accepts a loopback `DEN_API_TEST_MYSQL_URL` without a database name. It does not use your OpenWork session.
+
+```sh
+node packages/cli/bin/openwork.mjs extensions rehearse ./release.json --mode den \
+  --file examples/modules/meetings/rehearsal.json
+```
+
+The command verifies the candidate digest, installs those bytes in a temporary organization and checks each allowed and denied operation. It checks a refused question, revocation and a failed update against the previous installation. It removes the test database before reporting success. Compare the digest with the original review. Disposable Den has no backend bindings. Releases with a backend can use the local simulation. A required grant unavailable in the test organization can also prevent rehearsal.
+
+Use `--dry-run` to keep the rehearsal local. A simulation never counts as server verification.
+
 ## Request the services
 
 Declare the permissions in `openwork.json`. Remove anything you do not use. The build includes these grants in the review digest and keeps them separate from remote backend permissions.
