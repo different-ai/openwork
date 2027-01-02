@@ -2,6 +2,5 @@
   "id": "browser-lab",
   "version": "1.0.0",
   "name": "Browser Lab",
-  "permissions": [],
-  "requiredPermissions": []
+  "permissions": []
 }

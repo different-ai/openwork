@@ -604,6 +604,43 @@ test("extensions init creates a new offline project from the same source as the 
   assert.equal(await cli.run("extensions", "init", project), 1)
 })
 
+test("one manifest works for a local preview and an installable release, and a mistake names its field", async t => {
+  const root = mkdtempSync(join(tmpdir(), "extension-manifest-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const project = join(root, "dashboard")
+  mkdirSync(project)
+  const manifest = { id: "dashboard", name: "Dashboard", version: "1.0.0", client: "client.tsx" }
+  const save = (value: object) => writeFileSync(join(project, "openwork.json"), JSON.stringify(value))
+  writeFileSync(join(project, "client.tsx"), 'export const content = { "@home": { label: "Dashboard", render: () => <p>Hello</p> } }')
+  writeFileSync(join(root, "deployment.json"), JSON.stringify({
+    organizationId: "local", apps: [{ id: "office", name: "Office", version: "1.0.0", modules: ["dashboard"] }],
+  }))
+  save(manifest)
+  const preview = spawnSync(process.execPath, [
+    join(import.meta.dirname, "../../module-host/source/cli.mjs"), "review", join(root, "deployment.json"),
+  ], { encoding: "utf8" })
+  assert.equal(preview.status, 0, preview.stderr)
+  const { release, digest } = await loadExtension(project, "build")
+  assert.deepEqual([release.permissions, release.requiredPermissions], [[], []])
+  save({ ...manifest, permissions: [], requiredPermissions: [] })
+  assert.equal((await loadExtension(project, "build")).digest, digest)
+  const { name, ...unnamed } = manifest
+  const mistakes: [object, RegExp][] = [
+    [unnamed, /openwork\.json\. name: /],
+    [{ ...manifest, name, id: "Dashboard", version: "1.0" }, /id: Use lowercase letters.* version: Use three numbers/],
+    [{ ...manifest, description: "Home" }, /description/],
+    [{ ...manifest, permissions: ["workspace.read", "workspace.writes"] }, /permissions: "workspace\.writes" .*workspace\.write/],
+    [{ ...manifest, permissions: ["workspace.share"] }, /permissions: Include workspace\.read/],
+    [{ ...manifest, permissions: ["storage.read"] }, /storage\.read is only for a service.*backend\.json/],
+    [{ ...manifest, client: "" }, /client: Use a file name/],
+    [{ ...manifest, actions: [], reason: "Home" }, /declarative module.*openwork publish/],
+  ]
+  for (const [value, message] of mistakes) {
+    save(value)
+    await assert.rejects(loadExtension(project, "build"), message)
+  }
+})
+
 const ownerId = "om_" + "0".repeat(25) + "1"
 const memberId = "om_" + "0".repeat(25) + "2"
 const staleId = "om_" + "0".repeat(25) + "3"

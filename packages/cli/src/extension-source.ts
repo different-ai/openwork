@@ -56,6 +56,21 @@ function invalid(message: string): never {
   throw new CliError("invalid_extension", message)
 }
 
+const permissionFields = ["permissions", "workspacePermissions", "servicePermissions", "behaviorPermissions"]
+
+function invalidManifest(source: Record<string, unknown>, issues: readonly { path: readonly PropertyKey[]; message: string }[]): never {
+  const details = issues.map(({ path: [field, ...rest], message }) => {
+    if (field === undefined) return message
+    const name = String(field)
+    if (!permissionFields.includes(name)) return [name, ...rest].join(".") + ": " + message
+    const list = source[name]
+    const entry = Array.isArray(list) ? list[Number(rest[0])] : undefined
+    return "permissions: " + (typeof entry === "string" ? JSON.stringify(entry.slice(0, 80)) + " isn't available here. " : "") + message
+  })
+  const file = issues.every(({ path }) => path[0] === "backend") ? "backend.json" : "openwork.json"
+  invalid("Fix " + file + ". " + [...new Set(details)].slice(0, 6).join(" "))
+}
+
 function parse(text: string) {
   try {
     return runtime.parseJSON(text)
@@ -70,6 +85,9 @@ export function readFixture(path: string) {
 
 async function build(read: ReturnType<typeof moduleReader>, text: string, typesOnly: boolean) {
   const raw = parse(text)
+  if (isRecord(raw) && (Object.hasOwn(raw, "actions") || Object.hasOwn(raw, "surfaces"))) {
+    invalid("This openwork.json describes a declarative module. Try it with openwork dev <dir> --preview and share it with openwork publish <dir>. An extension built here has a client file instead of actions and surfaces.")
+  }
   if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format") || ["variants", "behaviors", "modelRoute", "behaviorPermissions", "workspacePermissions", "servicePermissions"].some(key => Object.hasOwn(raw, key))) {
     invalid("Use openwork.json for metadata, the client export for variants and backend.json for an optional reviewed binding.")
   }
@@ -111,16 +129,20 @@ async function build(read: ReturnType<typeof moduleReader>, text: string, typesO
   const keys = Array.isArray(metadata.permissions) ? metadata.permissions : []
   const shared = keys.filter(workspace)
   const services = keys.filter(service)
-  const result = extensionManifest.safeParse({
-    ...metadata, format: 1, ...(backend && { backend: parse(backend) }),
+  const source = {
+    permissions: [], requiredPermissions: [], ...metadata, format: 1, ...(backend && { backend: parse(backend) }),
     ...((shared.length || services.length) && { permissions: keys.filter(key => !workspace(key) && !service(key)) }),
     ...(shared.length && { workspacePermissions: shared }),
     ...(services.length && { servicePermissions: services }),
-  })
-  if (!result.success || backend === "" || (client !== undefined && (typeof client !== "string" || !client))) {
-    invalid("Check the id, name, version, client, permissions and requiredPermissions in openwork.json and any backend.json.")
   }
+  const result = extensionManifest.safeParse(source)
+  if (!result.success) invalidManifest(source, result.error.issues)
+  if (backend === "") invalid("backend.json is empty. Add the reviewed binding or remove the file.")
+  if (client !== undefined && (typeof client !== "string" || !client)) invalid("Fix openwork.json. client: Use a file name, such as client.tsx.")
   const manifest = result.data
+  if (!manifest.backend && manifest.permissions.length) {
+    invalid("Fix openwork.json. permissions: " + manifest.permissions.join(", ") + " is only for a service described in backend.json. To keep shared records without a service, use workspace.read.")
+  }
   runtime.checkBackend(manifest)
   if (!client || typesOnly) return manifest
   const compiler: Compiler = await import(new URL("build.mjs", directory).href)
