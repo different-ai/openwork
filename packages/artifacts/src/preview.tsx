@@ -557,7 +557,8 @@ function parseDelimited(content: string, delimiter: string): string[][] {
       }
       continue;
     }
-    if (char === '"') {
+    // A quote opens a quoted cell only at its start; later ones are text, as in 24" monitor.
+    if (char === '"' && !cell.trim()) {
       quoted = true;
     } else if (char === delimiter) {
       row.push(cell);
