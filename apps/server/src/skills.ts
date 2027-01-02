@@ -1,3 +1,4 @@
+import { globalOpencodeConfigDir } from "@openwork/paths";
 import { readdir, readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -183,7 +184,7 @@ async function listSkillsInDir(dir: string, scope: "project" | "global"): Promis
 export function globalSkillDirectories() {
   const home = homedir();
   return {
-    openwork: join(home, ".config", "opencode", "skills"),
+    openwork: join(globalOpencodeConfigDir(), "skills"),
     claude: join(home, ".claude", "skills"),
     agents: join(home, ".agents", "skills"),
     agentLegacy: join(home, ".agent", "skills"),
