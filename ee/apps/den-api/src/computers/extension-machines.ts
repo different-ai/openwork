@@ -13,6 +13,7 @@ import { moduleAccess } from "../modules/registry.js"
 import { resolvePermissionsForMember } from "../permissions/resolve.js"
 import { withPrimaryReads } from "../read-routing.js"
 import { resolveCloudActor, type CloudActor } from "../remote-sessions/cloud-actor.js"
+import { canUseCloudComputer } from "./cloud-chat-dispatch.js"
 import type { ExtensionMachine } from "./chat-sandboxes.js"
 import { MANAGED_FOLDER, ManagedSandboxFailure, sandboxExecutionResult } from "./managed-sandbox.js"
 import { organizationAllowsComputerWork } from "./policy.js"
@@ -30,7 +31,7 @@ function denied(): never {
 async function authorized(actor: CloudActor) {
   if (!await moduleAccess(actor) || !await organizationAllowsComputerWork(actor.organizationId)) return false
   const resolution = await resolveCloudActor(actor.organizationId, actor.userId, true)
-  return "actor" in resolution && resolution.actor.memberId === actor.memberId
+  return "actor" in resolution && resolution.actor.memberId === actor.memberId && await canUseCloudComputer(actor)
 }
 
 async function granted(actor: CloudActor, required: z.infer<typeof extensionManifest>["requiredPermissions"]) {

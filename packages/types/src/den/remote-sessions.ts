@@ -34,6 +34,38 @@ export const cloudChatListSchema = z.object({
   chats: z.array(cloudChatSchema),
   nextCursor: z.string().nullable(),
 })
+const cloudChatUnsafeText = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u
+
+export const cloudChatModelIdSchema = z.string()
+  .refine(id => !cloudChatUnsafeText.test(id), "Expected a model ID without control characters or line breaks.")
+  .trim()
+  .max(240)
+  .regex(/^(?:[a-z0-9_][a-z0-9_.+-]*\/)*[a-z0-9_][a-z0-9_.+-]*(?::[a-z0-9_][a-z0-9_.+-]*)?$/i, "Expected a model ID, not a URL or path.")
+  .refine(id => !Object.hasOwn(Object.prototype, id) && id !== "prototype", "Expected a usable model ID.")
+
+export const createCloudChatSchema = z.strictObject({
+  sessionId: z.string().regex(/^ses_[a-f0-9]{32}$/),
+  title: z.string().trim().min(1).max(120),
+  modelId: cloudChatModelIdSchema.optional(),
+})
+export type CreateCloudChat = z.infer<typeof createCloudChatSchema>
+
+export const slackReviewIdSchema = z.string().regex(/^[a-f0-9]{64}$/)
+export const slackReviewRequestSchema = z.discriminatedUnion("intent", [
+  z.strictObject({ intent: z.literal("review"), eventId: slackReviewIdSchema }),
+  z.strictObject({ intent: z.literal("preview"), eventId: slackReviewIdSchema, sessionId: createCloudChatSchema.shape.sessionId }),
+  z.strictObject({ intent: z.literal("share"), eventId: slackReviewIdSchema, sessionId: createCloudChatSchema.shape.sessionId, reply: slackReviewIdSchema }),
+])
+export const slackReviewResponseSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("connect"), connectionId: z.string().min(1) }),
+  z.object({ state: z.literal("ready"), sessionId: createCloudChatSchema.shape.sessionId, text: z.string(), hasFiles: z.boolean() }),
+  z.object({ state: z.literal("preview"), text: z.string().min(1).max(39_000), reply: slackReviewIdSchema }),
+  z.object({ state: z.literal("sent") }),
+  z.object({ state: z.literal("uncertain") }),
+])
+export type SlackReviewRequest = z.infer<typeof slackReviewRequestSchema>
+export type SlackReviewResponse = z.infer<typeof slackReviewResponseSchema>
+
 export const CLOUD_CHAT_MAX_FILES = 20
 export const CLOUD_CHAT_MAX_FILE_BYTES = 20 * 1024 * 1024
 export const CLOUD_CHAT_INLINE_BASE64_LIMIT = 5 * 1024 * 1024
@@ -109,21 +141,6 @@ export const cloudChatFilesSchema = z.array(cloudChatFileSchema).max(CLOUD_CHAT_
 }, "Expected each attachment path only once.")
 
 export const cloudChatAgentSchema = z.enum(["build", "plan"])
-const cloudChatUnsafeText = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u
-
-export const cloudChatModelIdSchema = z.string()
-  .refine(id => !cloudChatUnsafeText.test(id), "Expected a model ID without control characters or line breaks.")
-  .trim()
-  .max(240)
-  .regex(/^(?:[a-z0-9_][a-z0-9_.+-]*\/)*[a-z0-9_][a-z0-9_.+-]*(?::[a-z0-9_][a-z0-9_.+-]*)?$/i, "Expected a model ID, not a URL or path.")
-  .refine(id => !Object.hasOwn(Object.prototype, id) && id !== "prototype", "Expected a usable model ID.")
-
-export const createCloudChatSchema = z.strictObject({
-  sessionId: z.string().regex(/^ses_[a-f0-9]{32}$/),
-  title: z.string().trim().min(1).max(120),
-  modelId: cloudChatModelIdSchema.optional(),
-})
-export type CreateCloudChat = z.infer<typeof createCloudChatSchema>
 
 const cloudChatModelLabelSchema = z.string()
   .refine(label => !cloudChatUnsafeText.test(label), "Expected a label without control characters or line breaks.")

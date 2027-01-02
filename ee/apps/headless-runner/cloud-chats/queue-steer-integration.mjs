@@ -123,19 +123,19 @@ test("Cloud queue and steer retain identity, scope, Computer selection and order
   expect(await steeringChat.send(steeredRoot, "Queue proof tool boundary"), 200)
   await steeringChat.active(steeredRoot)
   const held = id("msg")
-  expect(await steeringChat.send(held, "Must remain a draft", "queue"), 202)
+  expect(await steeringChat.send(held, "Queued without a computer", "queue"), 202)
   assert.deepEqual(expect(await steeringChat.send(steering, "steer marker: Corrected instruction", "steer"), 202), {
     steered: true, messageId: steering,
   })
   await steeringChat.settled(steering)
   await eventually(t, "the model saw steer input", async () => (await steeringChat.messages()).some(item =>
     item.content?.some(part => part.type === "text" && part.text?.includes("Saw steer: Corrected instruction"))))
-  assert.equal(events.filter(event => event.type === "session.execution.started" && event.data?.sessionID === steeringChat.sessionId).length, 1)
-  const heldItem = await eventually(t, "held after automatic Computer selection", async () =>
-    (await steeringChat.inbox()).find(item => item.id === held && item.status === "held"))
-  assert.equal(heldItem.reason, "binding_changed")
-  assert.ok(!(await steeringChat.sent()).includes(held))
-  expect(await request("DELETE", `${steeringChat.session}/inbox/${held}`), 204)
+  await steeringChat.settled(held)
+  const starts = () => events.filter(event => event.type === "session.execution.started" && event.data?.sessionID === steeringChat.sessionId)
+  await eventually(t, "both the original and queued executions started", () => starts().length >= 2)
+  assert.equal(starts().length, 2, "Steering joins the first execution; the queued message starts its own")
+  assert.equal(expect(await request("GET", steeringChat.binding), 200).computerId, null)
+  assert.deepEqual(await steeringChat.inbox(), [])
 
   const recovering = await openChat()
   const interrupted = id("msg")

@@ -5,6 +5,29 @@ import { createGatewayApp } from "../src/app.js"
 
 const path = "/api/den/v1/cloud/chats/computers"
 
+test("only availability checks ask Den for an already-running computer", async () => {
+  const resolutions: (string | null)[] = []
+  const app = createGatewayApp({
+    gatewayKey: "test-gateway",
+    logRequests: false,
+    fetchImpl: async (_url, init) => {
+      resolutions.push(new Headers(init?.headers).get("x-openwork-gateway-passive"))
+      return Response.json({ status: "failed", url: null, clientToken: null, hostToken: null, expiresAt: null })
+    },
+  })
+  for (const target of [
+    "/experimental/ui-control/pending?wait=1", "/experimental/ui-control/surfaces/pending",
+    "/experimental/engine-v2-preview/status", "/opencode/global/health", "/opencode/session",
+  ]) {
+    const response = await app.request(target, {
+      method: target.includes("surfaces") ? "POST" : "GET",
+      headers: { authorization: "Bearer example", "x-openwork-gateway-passive": "1" },
+    })
+    assert.equal(response.status, 503)
+  }
+  assert.deepEqual(resolutions, ["1", "1", "1", "1", null])
+})
+
 async function proxy(fetchImpl: typeof fetch, init?: RequestInit) {
   const logs: string[] = []
   const logger = createJsonStdoutLogger({ serviceName: "den-gateway", write: line => logs.push(line) })

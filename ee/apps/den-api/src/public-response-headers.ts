@@ -17,6 +17,8 @@ const INTERNAL_RESPONSE_HEADERS = new Set([
   "x-vercel-id",
 ])
 const SAFE_X_RESPONSE_HEADERS = new Set(["x-content-type-options", "x-robots-tag", "x-audit-next-cursor", "x-audit-snapshot-at", "x-audit-resource-scope", "x-openwork-work-wait", "x-config-automations-omitted"])
+const CHAT_ALLOWANCE_HEADERS = new Set(["x-openwork-error-code", "x-openwork-usage-state", "x-should-retry",
+  "x-openwork-limit-window-type", "x-openwork-limit-reset-at"])
 
 function isInternalResponseHeader(name: string) {
   const normalized = name.toLowerCase()
@@ -39,10 +41,12 @@ function sanitizeExposeHeaders(headers: Headers) {
   }
 }
 
-export function sanitizePublicResponseHeaders(headers: Headers) {
+export function sanitizePublicResponseHeaders(headers: Headers, path?: string, status?: number) {
+  const chatLimit = status === 429 && (path === "/v1/internal/cloud-chats/responses" || path === "/v1/internal/cloud-chats/chat/completions")
+    && headers.get("x-openwork-usage-state") === "blocked"
   const internalHeaders: string[] = []
   headers.forEach((_value, name) => {
-    if (isInternalResponseHeader(name)) internalHeaders.push(name)
+    if (isInternalResponseHeader(name) && !(chatLimit && CHAT_ALLOWANCE_HEADERS.has(name))) internalHeaders.push(name)
   })
   for (const name of internalHeaders) headers.delete(name)
   sanitizeExposeHeaders(headers)

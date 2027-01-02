@@ -11,6 +11,7 @@ const { DenAuthProvider, useDenAuth } = await import("../src/react-app/domains/c
 const { useOrgFeatureState } = await import("../src/react-app/domains/cloud/use-org-feature")
 const { useRemoteHelperScope } = await import("../src/react-app/domains/session/remote-threads/use-remote-helper-scope")
 const { orgFeaturesQueryKey } = await import("../src/react-app/infra/org-feature-query")
+const { useDeploymentFeatures } = await import("../src/react-app/kernel/use-deployment-feature")
 
 const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT")
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true)
@@ -26,6 +27,44 @@ async function until(condition: () => boolean) {
   }
   expect(condition()).toBe(true)
 }
+
+test("a cross-tab logout can finish loading the public sign-in screen while the organization is being cleared", async () => {
+  const host = document.createElement("div")
+  const root = createRoot(host)
+  const cache = new QueryClient()
+  const features = Promise.withResolvers<Response>()
+  let requests = 0
+  writeDenSettings({ baseUrl: "https://den.example.test", authToken: null, activeOrgId: org }, { persistBootstrap: false })
+  spyOn(globalThis, "fetch").mockImplementation(async url => {
+    if (new URL(String(url)).pathname.endsWith("/v1/features")) {
+      requests++
+      return features.promise
+    }
+    return Response.json({}, { status: 404 })
+  })
+  function Welcome() {
+    const auth = useDenAuth()
+    const phone = useDeploymentFeatures(flags => flags.cloudChats === true, auth.status === "signed_out")
+    return <span>{phone.data ? "phone" : "checking"}</span>
+  }
+  try {
+    await act(async () => root.render(<QueryClientProvider client={cache}><DenAuthProvider><Welcome /></DenAuthProvider></QueryClientProvider>))
+    await until(() => requests === 1)
+    await act(async () => {
+      window.localStorage.removeItem("openwork.den.activeOrgId")
+      window.dispatchEvent(new Event("storage"))
+    })
+    features.resolve(Response.json({ features: { cloudChats: true } }))
+    await until(() => host.textContent === "phone")
+    expect(requests).toBe(1)
+  } finally {
+    features.resolve(Response.json({ features: {} }))
+    await act(async () => root.unmount())
+    cache.clear()
+    window.localStorage.clear()
+    mock.restore()
+  }
+})
 
 for (const signal of ["storage", "focus"]) {
   test(signal + " verifies replacement credentials before reading another member’s flags", async () => {

@@ -148,10 +148,12 @@ test("a contractor's agent asks before commands, runs the ones the team allows, 
     const briefing = await request(world.briefingUrl);
     const served = await world.servedPages();
     const told = reason(report);
+    const denial = `Your organization's agent permissions block opening ${world.reportUrl} (set for Contractors)`;
+    const blocked = report?.status === "error" && told.includes(denial);
     evidence.recordAssertionEvidence("the agent's web fetches", `report: ${report?.status ?? "none"} (${told || "no reason"}); briefing: ${briefing?.status ?? "none"}; pages served: ${served.join(", ") || "none"}`,
-      report?.status === "error" && briefing?.status === "completed" && served.includes("/briefing") && !served.includes("/private-report"));
+      blocked && briefing?.status === "completed" && briefing.output.includes("Project briefing") && served.includes("/briefing") && !served.includes("/private-report"));
     expect(report?.status).toBe("error");
-    expect(told).toContain(`Your organization's agent permissions block opening ${world.reportUrl} (set for Contractors)`);
+    expect(told).toContain(denial);
     expect(briefing?.status).toBe("completed");
     expect(briefing?.output ?? "").toContain("Project briefing");
     expect(served).toContain("/briefing");

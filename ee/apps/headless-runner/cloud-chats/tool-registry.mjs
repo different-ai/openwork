@@ -64,7 +64,7 @@ function abortable(pending, signal) {
   })
 }
 
-export function createToolRegistry({ bindings, descriptors = [], providers = [], permission, resolveContext, onAdopt, audit } = {}) {
+export function createToolRegistry({ bindings, descriptors = [], providers = [], permission, resolveContext, audit } = {}) {
   const entries = new Map()
   const get = name => entries.get(name)?.schema ? entries.get(name).tool : undefined
   const list = context => Array.from(entries.values()).flatMap(({ tool, schema }) => {
@@ -135,10 +135,9 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
       if (mode !== "ask" && mode !== "auto") throw new Error("Could not verify the chat's approval mode.")
       reason = "target_unavailable"
       if (tool.target === "computer") {
-        const { binding, adopted } = await bindings.target(rootID, signal)
+        const { binding } = await bindings.target(rootID, signal)
         if (!binding?.computerId || !binding.revision) throw new Error("No computer selected for this chat.")
         execution.binding = Object.freeze({ ...binding })
-        if (adopted) await onAdopt?.(rootID, execution.binding)
       }
       const caution = tool.target === "computer" && tool.permission === "shell" ? commandCaution(call?.command) : null
       execution.caution = caution

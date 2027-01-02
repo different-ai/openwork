@@ -13,7 +13,8 @@ import {
 import { exchangeHandoffAndSignIn } from "../../app/lib/den-handoff";
 import { denDeviceLogin, isConfiguredDenDeviceDestination } from "../../app/lib/den-device-login";
 import { createDeviceLoginControl, readDeviceLoginRequestId } from "../../app/lib/device-login-control";
-import { useDeploymentFeature } from "../domains/session/status/use-deployment-feature";
+import { useDeploymentFeature } from "../kernel/use-deployment-feature";
+import { WebChatWelcome } from "../domains/session/onboarding/web-chat-welcome";
 import {
   denSettingsChangedEvent,
   denSessionUpdatedEvent,
@@ -468,7 +469,7 @@ function DesktopSigninPage() {
   const { updateEnv } = useDesktopUpdater();
   const updateNotice = updateEnv?.pending ? t("settings.updates_policy_pending")
     : updateEnv?.managed && updateEnv.policySource === "den" ? t("settings.updates_managed_by_it") : null;
-  return <ForcedSigninPage developerMode={false} updateNotice={updateNotice} />;
+  return <ForcedSigninPage developerMode={false} updateNotice={updateNotice} phoneWelcome={WebChatWelcome} />;
 }
 
 export function AppRoot() {

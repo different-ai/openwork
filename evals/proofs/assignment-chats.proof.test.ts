@@ -100,11 +100,12 @@ test("a member can start two assignments and reopen the original private chats",
     await user.click(open);
     await user.see({ text: "slow 12: Draft release notes" }, wait);
     await user.notSee({ text: /Working:\s*Draft release notes — done\./ });
-    expect(await probe.hash()).toBe(b);
+    const stoppedRoute = await probe.hash();
+    expect(stoppedRoute).toBe(b);
     evidence.recordAssertionEvidence(
       "Swarm Office shows the assignment goal, sends to the original chat, and stops a running reply",
       `Interview guide: Goal · ${interviewStatus}. Launch checklist replied “Echo: Add a thumbnail check.”; the slow reply went ${idle} → ${working} → ${stopped} without finishing.`,
-      interviewStatus === "Idle" && idle === "Idle" && working === "Working" && (stopped === "Idle" || stopped === "Stopped"),
+      stoppedRoute === b && interviewStatus === "Idle" && idle === "Idle" && working === "Working" && (stopped === "Stopped" || stopped === "Idle"),
     );
   });
   await step("a provider refusal still counts as an error on the affected assignment", async () => {

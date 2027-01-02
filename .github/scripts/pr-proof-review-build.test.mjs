@@ -76,17 +76,17 @@ test("proofs install and verify the locked Electron executable before native sta
   assert.ok(run > verify);
 });
 
-test("only the assignment proof installs the pinned Cloud chat host and isolated SDK before startup", () => {
+test("only proofs that start a Cloud chat host install workerd and the fleet SDK", () => {
   const workflow = readFileSync(join(root, ".github/workflows/pr-proof.yml"), "utf8");
-  const proof = workflow.split("\n  proof:\n")[1].split("\n  # Packaged specs")[0];
-  const beforeRun = proof.split("- name: Run the selected changed spec on the PR head")[0];
+  const beforeRun = workflow.split("\n  proof:\n")[1].split("- name: Run the selected changed spec on the PR head")[0];
   const setup = beforeRun.split("      - name: ").find(step => step.includes("workerd-install-linux.sh"));
-  assert.ok(setup);
-  assert.match(setup, /if: matrix\.spec == 'evals\/proofs\/assignment-chats\.proof\.test\.ts'/);
-  assert.match(setup, /npm install --prefix "\$RUNNER_TEMP\/chat-sdk" --ignore-scripts .*--workspaces=false/);
+  assert.ok(setup, "the local chat host must be prepared before running the proof");
+  const specs = ["assignment-chats", "phone-web-chat"].map(name => `evals/proofs/${name}.proof.test.ts`);
+  assert.equal(setup.match(/^\s*if: (.+)$/m)?.[1], specs.map(path => `matrix.spec == '${path}'`).join(" || "));
   const fleet = readFileSync(join(root, ".github/workflows/cloud-chat-fleet.yml"), "utf8");
-  const pins = fleet.match(/@opencode\/sdk@[\d.]+ @opencode\/plugin@[\d.]+/);
-  assert.ok(pins && setup.includes(pins[0]));
+  const pins = fleet.match(/@opencode\/sdk@[\d.]+ @opencode\/plugin@[\d.]+/)?.[0];
+  assert.ok(pins && setup.includes(pins));
+  assert.match(setup, /npm install --prefix "\$RUNNER_TEMP\/chat-sdk" --ignore-scripts .*--workspaces=false/);
   for (const value of ["WORKERD_BIN=$RUNNER_TEMP/bin/workerd", "NODE_PATH=$RUNNER_TEMP/chat-sdk/node_modules"]) {
     assert.ok(setup.includes(`echo "${value}" >> "$GITHUB_ENV"`));
     assert.equal(workflow.split(value).length, 2);

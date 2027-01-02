@@ -39,6 +39,10 @@ import type { ProviderListResponse } from "@opencode-ai/sdk/v2/client";
 import { captureAnalyticsEvent, featureAnalytics, captureOnboardingEvent } from "@/app/lib/analytics";
 import { trackSessionActive, trackTaskStarted } from "@/app/lib/den-telemetry";
 import { noteActivationConnectionStatuses, noteActivationRunStarted } from "../domains/cloud/activation/use-activation";
+import { WebSetup } from "./web-setup";
+import { HostedAccountContext } from "../kernel/web-setup-context";
+import { WebSlackReview } from "../domains/session/onboarding/web-slack-review";
+import { isHostedPhone, isOpenworkGatewayRuntime } from "@/app/lib/gateway-runtime";
 import { buildDiagnosticsBundleJson } from "@/app/lib/diagnostics-bundle";
 import { downloadTextAsFile } from "@/app/lib/download";
 import { canCreateWorkspaces } from "@/app/lib/workspace-creation-policy";
@@ -1106,6 +1110,11 @@ export function SessionRoute() {
   const onboardingImprovement = useDesktopFeature("onboardingImprovement");
   const starterIdentity = denAuth.isSignedIn && denAuth.verifiedIdentity?.organizationId === agentsDen.organizationId
     ? denAuth.verifiedIdentity : null;
+  const hostedAccount = useMemo(() => isOpenworkGatewayRuntime() && cloudEngine && cloudChatAccess.enabled
+    && cloudChatAccess.client && starterIdentity && starterIdentity.organizationId === cloudChatAccess.organizationId && sessionDraftScope
+    ? { client: cloudChatAccess.client, org: starterIdentity.organizationId, principal: starterIdentity.principalId, scope: sessionDraftScope } : null,
+  [cloudEngine, cloudChatAccess.client, cloudChatAccess.enabled, cloudChatAccess.organizationId, starterIdentity, sessionDraftScope]);
+  const phoneAccount = isHostedPhone() ? hostedAccount : null;
   const starterQueryKey = ["den", "connected-app-starters", denSettings.baseUrl,
     starterIdentity?.organizationId, starterIdentity?.principalId] as const;
   const showConnectedAppStarters = onboardingImprovement && Boolean(starterIdentity) && !hasOrganizationStarterPrompts(orgRestrictions.onboardingPrompts);
@@ -1680,16 +1689,25 @@ export function SessionRoute() {
   useWorkspaceDefaultModelSync({ endpoint: selectedWorkspaceEndpoint, connected: !selectedWorkspaceError,
     model: modelForNewTask(sharedNewChatDefault.model, observedAutoStatus, autoChecking), variant: sharedNewChatDefault.variant,
     pending: autoChecking || (startOptions !== null && !startOptions.ready) });
+  const useHostedDefault = Boolean(phoneAccount && !currentDraftModel && !workspaceDefault && !orgNewTaskModel && !recent);
   const { model: newTaskModel, variant: newTaskVariant } = useMemo(() => {
     if (start) return currentDraftModel ?? start;
     const configured = { model: modelForNewTask(preferred.model, observedAutoStatus, autoChecking), variant: preferred.variant };
+    if (useHostedDefault) {
+      if (!liveProviders) return { model: null, variant: null };
+      const available = getConnectedProviderItems(liveProviders);
+      if (!available.some(p => p.id === configured.model?.providerID && p.models[configured.model.modelID])) {
+        const provider = available.find(p => p.models[liveProviders.default[p.id]]);
+        if (provider) return { model: { providerID: provider.id, modelID: liveProviders.default[provider.id] }, variant: null };
+      }
+    }
     if (!signedOut && !recent) return configured;
     const connected = new Map(getConnectedProviderItems(liveProviders).map(provider => [provider.id, provider.models]));
     return resolveNewChatModel({
       configured, recent, signedOut, options: modelPicker.actionOptions, autoReady,
       connected: model => Boolean(connected.get(model.providerID)?.[model.modelID]),
     });
-  }, [start, currentDraftModel, signedOut, preferred.model, preferred.variant, recent, modelPicker.actionOptions, autoReady, liveProviders, observedAutoStatus, autoChecking]);
+  }, [start, currentDraftModel, signedOut, preferred.model, preferred.variant, recent, modelPicker.actionOptions, autoReady, liveProviders, observedAutoStatus, autoChecking, useHostedDefault]);
   const startBlocked = Boolean(!currentDraftModel && start?.unavailable);
   const chatModelSettings = useChatModelSettingsValue({ providers: gatewayInventory, start, allowLocal: chatDefaultsFeature });
   const startMessage = chatStartMessage(currentDraftModel ? undefined : start,
@@ -1841,7 +1859,7 @@ export function SessionRoute() {
   const autoOpenedUnavailableModelRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (hasPendingGatewayModelSelection()) return;
+    if (hasPendingGatewayModelSelection() || (isHostedPhone() && cloudEngine)) return;
     if (!selectedModelUnavailableKey || activityRouteActive || (policyActive && !selectedSessionId)) {
       autoOpenedUnavailableModelRef.current = null;
       return;
@@ -2012,10 +2030,10 @@ export function SessionRoute() {
   const listAgents = useCallback(async () => {
     void engineReloadVersion;
     if (!opencodeClient) return [];
-    if (pluginAgents && isOpencodeV2Client(opencodeClient)) await opencodeClient.discoverPluginAgents();
+    if (!cloudEngine && pluginAgents && isOpencodeV2Client(opencodeClient)) await opencodeClient.discoverPluginAgents();
     const list = unwrap(await opencodeClient.app.agents());
     return list.filter(isLibraryAgent);
-  }, [engineReloadVersion, opencodeClient, pluginAgents]);
+  }, [cloudEngine, engineReloadVersion, opencodeClient, pluginAgents]);
 
   const handleOpenSettings = useCallback((route = "/settings/general", workspaceId = sidebarActiveWorkspaceId) => {
     const sessionId = workspaceId === sidebarActiveWorkspaceId ? connectSessionId : null;
@@ -2210,6 +2228,7 @@ export function SessionRoute() {
         const generation = getQueuedSendGeneration(targetSessionId);
         const assertCurrent = () => {
           assertWorkspaceChat(targetSessionId);
+          if (delivery?.canContinue && !delivery.canContinue()) throw new Error("Review the latest request in the original chat before continuing.");
           assertQueuedSendCurrent(targetSessionId, generation);
           if (draft.persistent && !draft.persistent.current()) throw new Error(persistentUnavailable);
           if (sessionWorkHeld(opencodeBaseUrl, targetSessionId)) throw new Error("This conversation is being archived.");
@@ -2360,7 +2379,12 @@ export function SessionRoute() {
                       ...(draft.persistent ? { persistent: draft.persistent } : {}),
                       system,
                     },
-                    send: (request) => promptClient.session.promptAsync(cloudEngine && delivery ? { ...request, ...delivery } : request),
+                    send: (request) => {
+                      assertCurrent();
+                      if (!cloudEngine || !delivery) return promptClient.session.promptAsync(request);
+                      const { canContinue, ...options } = delivery;
+                      return promptClient.session.promptAsync({ ...request, ...options });
+                    },
                     refreshModels: () => ensureProviderListQuery(getReactQueryClient(), {
                       client: promptClient,
                       baseUrl: opencodeBaseUrl,
@@ -4628,6 +4652,9 @@ export function SessionRoute() {
       <CloudFileRenderer.Provider value={cloudEngine ? CloudFileChip : null}>
     <CloudEngineCatalogContext.Provider value={engineCatalog}>
     <ArtifactWindowHost>
+    <HostedAccountContext.Provider value={hostedAccount}>
+    <WebSlackReview account={hostedAccount} />
+    <WebSetup account={phoneAccount} chat={selectedSessionId || null} newChat={createNewChat} library={() => handleOpenExtensions()}>
     <SessionPage
       sandboxTrialNotice={<SandboxTrialNotice />}
       startupComposerRef={startupComposerRef}
@@ -5058,6 +5085,8 @@ export function SessionRoute() {
       extensionsActive={extensionsMainOpen}
       onAccessibleTargetsChange={updatePaletteAccessibleTargets}
     />
+    </WebSetup>
+    </HostedAccountContext.Provider>
     </ArtifactWindowHost>
     </CloudEngineCatalogContext.Provider>
       </CloudFileRenderer.Provider>

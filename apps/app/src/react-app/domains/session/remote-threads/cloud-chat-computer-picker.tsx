@@ -112,8 +112,7 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
   const refreshing = binding.isFetching || directory.isFetching
   const selected = binding.data
   const computers = directory.data?.computers ?? []
-  const fallback = selected?.revision === null ? computers.find(computer => computer.id === "managed" && computer.kind === "cloud_sandbox" && computer.online) : undefined
-  const current = computers.find(computer => computer.id === (selected?.computerId ?? fallback?.id))
+  const current = computers.find(computer => computer.id === selected?.computerId)
   const needsSelection = Boolean(selected?.computerId && current && current.folder !== selected.folder)
   const blockedReason = locked ? "Computer access is restricted. Ask your admin."
     : unreachable ? "Can’t reach this chat."
@@ -121,7 +120,7 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
     : null
   const label = locked ? "Computer access restricted"
     : !selected ? "Computer unavailable"
-    : selected.computerId === null ? fallback?.label ?? "No computer"
+    : selected.computerId === null ? "No computer"
     : selected.label ?? current?.label ?? "Selected computer"
   const status = locked ? null
     : unreachable ? "Chat unreachable"
@@ -135,7 +134,7 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
   function choose(value: string) {
     if (disabled || !selected) return
     const computerId = value || null
-    if (computerId === selected.computerId && !needsSelection && !fallback) return
+    if (computerId === selected.computerId && !needsSelection) return
     if (computerId && !computers.some(computer => computer.id === computerId && computer.online)) return
     change.mutate({ computerId, revision: selected.revision })
   }
@@ -144,7 +143,7 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5">
       <PublicPart path="computers.cloud.selection" value={{ disabled, locked }}>
         <CloudComputerControl client={client} org={org} scope={scope} computers={queryError ? [] : computers}
-          label={label} status={status} selectedId={selected?.computerId ?? fallback?.id ?? null} reselect={needsSelection}
+          label={label} status={status} selectedId={selected?.computerId ?? null} reselect={needsSelection}
           pending={change.isPending || loading} loading={loading} lockedReason={blockedReason}
           error={queryError ? "Couldn’t verify the available computers." : null}
           refresh={() => { if (!change.isPending && !refreshing) void refresh() }}

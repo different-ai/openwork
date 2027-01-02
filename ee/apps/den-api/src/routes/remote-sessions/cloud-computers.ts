@@ -15,7 +15,7 @@ import type { Hono } from "hono"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
-import { ChatComputerFailure, listChatComputers, managedWorkspace, readDesktopFile } from "../../computers/cloud-chat-dispatch.js"
+import { canUseCloudComputer, ChatComputerFailure, listChatComputers, managedWorkspace, readDesktopFile } from "../../computers/cloud-chat-dispatch.js"
 import { webComputerFiles, WorkspaceFileError } from "../../computers/chat-workspace-files.js"
 import { chatSandboxes } from "../../computers/chat-sandboxes.js"
 import { MANAGED_COMPUTER_ID, MANAGED_FILE_OPEN_LIMIT, ManagedSandboxFailure, configuredManagedSandbox } from "../../computers/managed-sandbox.js"
@@ -23,7 +23,7 @@ import { requireFeature } from "../../features.js"
 import { jsonValidator, orgMemberRoute, paramValidator, type OrganizationContextVariables } from "../../middleware/index.js"
 import { appLogger } from "../../observability/logger.js"
 import { binaryResponse, invalidRequestSchema, jsonResponse, unauthorizedSchema } from "../../openapi.js"
-import { getOpenWorkWebRuntimeAccess, openWorkWebAccessRequiredPayload } from "../../openwork-web-runtime-access.js"
+import { getCloudChatAccess, openWorkWebAccessRequiredPayload } from "../../openwork-web-runtime-access.js"
 import type { OrganizationContext } from "../../orgs.js"
 import { chatCellRequest, hostedChatAddress } from "../../remote-sessions/chat-cell.js"
 import { resolveCloudActor } from "../../remote-sessions/cloud-actor.js"
@@ -74,6 +74,10 @@ async function canUseWorkbotComputer({ organization, currentMember }: Organizati
   return settings.enabled
 }
 
+function computerAccess({ organization, currentMember }: OrganizationContext) {
+  return canUseCloudComputer({ organizationId: organization.id, userId: currentMember.userId, memberId: currentMember.id })
+}
+
 async function listComputers(context: OrganizationContext | undefined, signal: AbortSignal) {
   if (signal.aborted) return clientClosed()
   if (!context) return json({ error: "organization_not_found" }, 404)
@@ -93,9 +97,15 @@ async function listComputers(context: OrganizationContext | undefined, signal: A
   }
 
   try {
-    const access = await getOpenWorkWebRuntimeAccess(organizationId, { userId })
+    const access = await getCloudChatAccess(organizationId, { userId })
     if (signal.aborted) return clientClosed()
     if (!access.hasAccess) return json(openWorkWebAccessRequiredPayload(), 403)
+    if (!await computerAccess(context)) {
+      const resolution = await resolveCloudActor(organizationId, userId, true)
+      if (!("actor" in resolution)) return json(resolution.payload, resolution.status)
+      const owned = await listChatComputers(resolution.actor, false)
+      return directory(owned.computers.filter(row => isDenTypeId("remoteDevice", row.id)))
+    }
   } catch {
     if (signal.aborted) return clientClosed()
     logFailure("web_access_unavailable")
@@ -142,7 +152,7 @@ async function ask<T>(context: OrganizationContext | undefined, path: string, sc
   if (!context) return { refused: json({ error: "organization_not_found" }, 404) }
   const organizationId = context.organization.id
   const userId = context.currentMember.userId
-  const access = await getOpenWorkWebRuntimeAccess(organizationId, { userId })
+  const access = await getCloudChatAccess(organizationId, { userId })
   if (!access.hasAccess) return { refused: json(openWorkWebAccessRequiredPayload(), 403) }
 
   try {
@@ -198,10 +208,12 @@ async function fileBytes(context: OrganizationContext | undefined, sessionId: st
       if ("refused" in latest) return latest.refused
       if (latest.data.computerId !== computerId || latest.data.revision !== body.revision || latest.data.folder !== current.data.folder) return changed()
     } else {
+      if (!await canUseCloudComputer(actor)) return json(openWorkWebAccessRequiredPayload(), 403)
       bytes = managed ? await managed.readFile({ workspace: managedWorkspace(actor), path })
         : await chatSandboxes.readFile(actor, computerId, path, signal)
       const latest = await ask(context, `/binding/${encodeURIComponent(sessionId)}`, cloudChatBindingSchema, { signal })
       if ("refused" in latest) return latest.refused
+      if (!await canUseCloudComputer(actor)) return json(openWorkWebAccessRequiredPayload(), 403)
       if (latest.data.computerId !== computerId || latest.data.revision !== body.revision) {
         return json({ error: "binding_changed", message: "The selected computer changed. Reopen the file and try again." }, 409)
       }
@@ -234,7 +246,7 @@ async function workspaceFiles(context: OrganizationContext | undefined, sessionI
     const { organization, currentMember } = context
     const actor = { organizationId: organization.id, userId: currentMember.userId, memberId: currentMember.id }
     const requireComputer = async () => {
-      if (!await canUseWorkbotComputer(context)) throw new WorkspaceFileError(403, "Working folder access requires Workbot computer access.")
+      if (!await computerAccess(context) || !await canUseWorkbotComputer(context)) throw new WorkspaceFileError(403, "Working folder access requires Workbot computer access.")
     }
     await requireComputer()
     const target = await chatSandboxes.workspace(actor, computerId, signal)
@@ -287,12 +299,18 @@ export function registerCloudComputerRoutes<T extends { Variables: Partial<Organ
       responses: { 200: jsonResponse("The updated selection.", cloudChatBindingSchema), ...commonResponses },
     }),
     orgMemberRoute(), requireFeature("cloudChats"), requireFeature("computers"), paramValidator(paramsSchema), jsonValidator(cloudChatSelectionSchema),
-    (c) => run(c.get("organizationContext"), `/binding/${encodeURIComponent(c.req.valid("param").sessionId)}`, cloudChatBindingSchema, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(c.req.valid("json")),
-      signal: c.req.raw.signal,
-    }),
+    async (c) => {
+      const context = c.get("organizationContext")
+      const selection = c.req.valid("json")
+      if (context && selection.computerId !== null && !isDenTypeId("remoteDevice", selection.computerId)
+        && !await computerAccess(context)) return json(openWorkWebAccessRequiredPayload(), 403)
+      return run(context, `/binding/${encodeURIComponent(c.req.valid("param").sessionId)}`, cloudChatBindingSchema, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(selection),
+        signal: c.req.raw.signal,
+      })
+    },
   )
 
   app.post(
@@ -310,12 +328,25 @@ export function registerCloudComputerRoutes<T extends { Variables: Partial<Organ
       responses: { 200: jsonResponse("The file path and contents.", cloudChatSharedFileSchema), ...commonResponses },
     }),
     orgMemberRoute(), requireFeature("cloudChats"), requireFeature("computers"), paramValidator(paramsSchema), jsonValidator(cloudChatSharedFileRequestSchema),
-    (c) => run(c.get("organizationContext"), `/binding/${encodeURIComponent(c.req.valid("param").sessionId)}/file`, cloudChatSharedFileSchema, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(c.req.valid("json")),
-      signal: c.req.raw.signal,
-    }),
+    async (c) => {
+      const context = c.get("organizationContext")
+      const binding = `/binding/${encodeURIComponent(c.req.valid("param").sessionId)}`
+      const input = c.req.valid("json")
+      const signal = c.req.raw.signal
+      if (context && !await computerAccess(context)) {
+        const selected = await ask(context, binding, cloudChatBindingSchema, { signal })
+        if ("refused" in selected) return selected.refused
+        if (!isDenTypeId("remoteDevice", selected.data.computerId) || selected.data.revision !== input.revision) {
+          return json(openWorkWebAccessRequiredPayload(), 403)
+        }
+      }
+      return run(context, `${binding}/file`, cloudChatSharedFileSchema, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+        signal,
+      })
+    },
   )
 
   app.post(

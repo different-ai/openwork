@@ -434,39 +434,37 @@ test("the managed Cloud sandbox comes only from Den, binds /shared and keeps rev
   await assert.rejects(store.list(), { status: 502 })
 })
 
-test("a chat that never chose uses the Cloud sandbox on its first tool call, once, and an explicit No computer keeps tools off", async t => {
+test("a new subscription cannot change an existing chat's computer selection", async t => {
   const { den, store, open, operations } = fixture(t, { ...env, ...denEnv })
   const managed = { id: "managed", label: "Cloud sandbox", online: true, folder: "/shared", kind: "cloud_sandbox" }
-  assert.deepEqual(await store.target(session), { binding: { computerId: null, revision: null, label: null, folder: null }, adopted: false })
-  assert.deepEqual(operations.map(({ path }) => path), [`${denPath}/computers`], "Only Den is asked, and only when a tool needs a target")
+  const empty = { binding: { computerId: null, revision: null, label: null, folder: null } }
+  assert.deepEqual(await store.target(session), empty)
   den.computers.unshift({ ...managed, online: false })
   assert.equal((await store.target(session)).binding.computerId, null)
   den.computers[0] = managed
   const [first, second] = await Promise.all([store.target(session), store.target(session)])
-  assert.deepEqual(first.binding, { computerId: "managed", revision: first.binding.revision, label: "Cloud sandbox", folder: "/shared", automatic: true })
-  assert.deepEqual([first.adopted, second.adopted], [true, false])
-  assert.deepEqual(second.binding, first.binding)
-  assert.deepEqual(await open().get(session), first.binding, "The default is stored like a manual choice")
-  const asked = operations.length
-  assert.deepEqual(await store.target(session), { binding: first.binding, adopted: false })
-  assert.equal(operations.length, asked)
-  assert.equal(await store.run(session, first.binding.revision, call, undefined, "default-call"), "registered note")
+  assert.deepEqual([first, second], [empty, empty])
+  assert.deepEqual(operations, [])
+  await assert.rejects(store.run(session, null, call, undefined, "unbound-call"), /No Computer selected/)
+  const chosen = await store.set(session, { computerId: "managed", revision: null })
+  assert.deepEqual(await open().get(session), chosen)
+  assert.equal(await store.run(session, chosen.revision, call, undefined, "explicit-call"), "registered note")
 
-  const manual = await store.set(session, { computerId: "laptop", revision: first.binding.revision })
+  const manual = await store.set(session, { computerId: "laptop", revision: chosen.revision })
   assert.deepEqual(manual, { computerId: "laptop", revision: manual.revision, label: "Laptop", folder: "/shared" })
-  assert.deepEqual(await store.target(session), { binding: manual, adopted: false })
+  assert.deepEqual(await store.target(session), { binding: manual })
   const none = await store.set(session, { computerId: null, revision: manual.revision })
-  assert.deepEqual(await store.target(session), { binding: none, adopted: false }, "No computer chosen on purpose is never replaced")
+  assert.deepEqual(await store.target(session), { binding: none }, "No computer chosen on purpose is never replaced")
 
   const other = "ses_explicit_none"
   const cleared = await store.set(other, { computerId: null, revision: null })
   assert.ok(cleared.revision)
-  assert.deepEqual(await store.target(other), { binding: cleared, adopted: false })
+  assert.deepEqual(await store.target(other), { binding: cleared })
 })
 
 test("an unbound local chat cannot adopt a managed sandbox without Den", async t => {
   const local = fixture(t, env)
-  assert.deepEqual(await local.store.target(session), { binding: { computerId: null, revision: null, label: null, folder: null }, adopted: false })
+  assert.deepEqual(await local.store.target(session), { binding: { computerId: null, revision: null, label: null, folder: null } })
   assert.deepEqual(local.operations, [], "Without Den there is no Cloud sandbox to default to")
 })
 

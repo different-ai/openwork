@@ -186,6 +186,49 @@ test("Cloud skips warned automatic choices, retains a warned lock, and never sub
   assert.deepEqual((await onlyRejected.catalog(actor)).start, { source: "deployment", unavailable: true })
 })
 
+test("purchasing models preserves Free and respects paid choices, locks and withdrawals", async () => {
+  const configured = fixtureModel("Configured")
+  const options = {
+    configuredModelId: () => configured.id, gatewayModels: async () => [], gatewayModelConfigs: async () => new Map(),
+    freeAvailable: async () => true, paidAvailable: async () => true,
+  }
+  const free = "openwork-free-auto"
+  const legacy = await createCloudChatCatalog(options)(actor)
+  assert.equal(legacy.modelId, free)
+  assert.equal(legacy.start, undefined)
+  const paid = legacy.models.find(model => model.id !== free)!.id
+  const policy = (modelId: string, locked = false) => async () => ({
+    locked, candidates: [{ model: { providerId: "openwork", modelId }, source: locked ? "organization" as const : "personal" as const }],
+  })
+  for (const modelId of [paid, free]) {
+    const selected = await createCloudChatCatalog({ ...options, policy: policy(modelId) })(actor)
+    assert.equal(selected.modelId, modelId)
+    assert.deepEqual(selected.start, { source: "personal" })
+  }
+  const paidOnly = await createCloudChatCatalog({ ...options, freeAvailable: async () => false, policy: policy(free) })(actor)
+  assert.equal(paidOnly.modelId, paid)
+  assert.deepEqual(paidOnly.start, { source: "fallback", skipped: "personal" })
+  const withdrawn = { ...options, paidAvailable: async () => false }
+  const skipped = await createCloudChatCatalog({ ...withdrawn, policy: policy(paid) })(actor)
+  assert.equal(skipped.modelId, free)
+  assert.deepEqual(skipped.start, { source: "fallback", skipped: "personal" })
+  const locked = await createCloudChatCatalog({ ...withdrawn, policy: policy(paid, true) })(actor)
+  assert.deepEqual(locked.start, { source: "organization", locked: true, unavailable: true })
+})
+
+test("an empty catalog distinguishes a failed allowance check from a confirmed refusal", async () => {
+  const configured = fixtureModel("Configured")
+  const options = { configuredModelId: () => configured.id, gatewayModels: async () => [], gatewayModelConfigs: async () => new Map() }
+  const outage = async () => { throw new Error("free_accounting_unavailable") }
+  const refused = async () => { throw new Error("funded_model_account_suspended") }
+  for (const source of ["freeAvailable", "paidAvailable"]) {
+    await assert.rejects(createCloudChatCatalog({ ...options, [source]: outage })(actor), /cloud_catalog_unavailable/)
+    await assert.rejects(createCloudChatCatalog({ ...options, [source]: refused })(actor), /no_models_available/)
+  }
+  const free = await createCloudChatCatalog({ ...options, freeAvailable: async () => true, paidAvailable: outage })(actor)
+  assert.equal(free.modelId, "openwork-free-auto")
+})
+
 test("local model fixtures mark model facts unknown without reading gateway state", async () => {
   const { reads, configReads, catalog } = fixture(" local-test ", [])
   assert.deepEqual(await catalog(actor), {

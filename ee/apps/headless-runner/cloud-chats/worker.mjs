@@ -9,7 +9,7 @@ import { prepareNativeFiles, readNativeAttachment, writeOriginals } from "./atta
 import { callbackHeaders } from "./den-callback.mjs"
 import { DurableChat, isChatOwner } from "./durable-chat.mjs"
 import { delegatedRoute, delegationPermissions, interruptDelegation, permissionPath, rootPermissionResponse } from "./delegation-routes.mjs"
-import { catalogUnavailable, nativeModel } from "./model.mjs"
+import { catalogUnavailable, nativeModel, usesCatalog } from "./model.mjs"
 import { persistentVariant, publicVariants, supportedVariant } from "./persistent.mjs"
 import { sideChatRequest } from "./side-chats.mjs"
 import { nativeRouteFor } from "./native-routes.mjs"
@@ -181,6 +181,24 @@ async function transcriptOutcome(host, path, messageId, withSteer = false) {
   }
 }
 
+async function originalFilesAvailable(host, storage, sessionId, messageId, count) {
+  const message = await nativeData(host, `/api/session/${sessionId}/message/${messageId}`, "record", true)
+  if (message?.type !== "user" || message.id !== messageId || (message.files?.length ?? 0) !== count) return false
+  for (let index = 0; index < count; index++) {
+    const file = await readNativeAttachment(host, sessionId, messageId, index, storage)
+    if (!file.ok || !file.body) {
+      await file.body?.cancel()
+      return false
+    }
+    try {
+      await file.body.pipeTo(new WritableStream())
+    } catch {
+      return false
+    }
+  }
+  return true
+}
+
 function invalidBody() {
   return Object.assign(new Error("Invalid Cloud chat request body."), { status: 400 })
 }
@@ -232,6 +250,11 @@ function catalogFailure(cell) {
 
 function canUseStoredModel(cell) {
   return Boolean(cell.catalog && cell.catalogError?.retryable)
+}
+
+async function modelResponse(host, data) {
+  const { directory } = await host.location.get()
+  return Response.json({ location: { directory }, data }, { headers: { "cache-control": "no-store" } })
 }
 
 function isModelId(id) {
@@ -432,8 +455,7 @@ export class ChatCell {
   async #initializeForkBinding(bindings, sessionId, approval = "ask") {
     const binding = await bindings.get(sessionId)
     if (binding.revision !== null) return
-    // A fork copies chat history, not consent to use a Computer. A persisted
-    // No Computer selection prevents an unbound fork from adopting a managed one.
+    // A fork needs its own selection and revision.
     await bindings.setApproval(sessionId, approval)
     await bindings.set(sessionId, { computerId: null, revision: null })
   }
@@ -462,7 +484,7 @@ export class ChatCell {
     return publicNativeResponse(await cell.host.fetch(nativeRequest(`${path}/model`, "POST", "", { model })), cell.catalog !== undefined ? "session" : undefined)
   }
 
-  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext, modelId, requireStoredModel, modelVariant, delivery, showReasoning }, attachments, headers) {
+  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, continueAfterMessageId, files, agent, documentText, promptContext, modelId, requireStoredModel, modelVariant, delivery, showReasoning }, attachments, headers) {
     const { bindings, catalog, conversations, host, runs } = cell
     const path = `/api/session/${sessionId}`
     const session = await nativeData(host, path, "record", true)
@@ -473,7 +495,7 @@ export class ChatCell {
     // that race, or the fork handler was interrupted, start with Ask and no target.
     if (session.fork) await this.#initializeForkBinding(bindings, sessionId)
     const conversation = await conversations.ensure(sessionId)
-    const turn = { conversation, messageId: id, prompt: text, files, agent, promptContext, modelId, modelVariant, delivery }
+    const turn = { conversation, messageId: id, prompt: text, files, agent, promptContext, modelId, modelVariant, delivery, continueAfterMessageId }
     let steerUnconfirmed = false
     if (existing) {
       const receipt = await runs.admit(turn)
@@ -512,9 +534,18 @@ export class ChatCell {
       return error(409, "cloud_run_busy", "Wait for the current turn to finish before sending another message.")
     }
     const binding = await bindings.get(sessionId)
-    if (expectedBindingRevision !== undefined && expectedBindingRevision !== binding.revision &&
-      !(expectedBindingRevision === null && binding.automatic === true)) {
+    if (expectedBindingRevision !== undefined && expectedBindingRevision !== binding.revision) {
       return error(409, "binding_changed", "The Computer selection changed. Refresh and try again.")
+    }
+    if (continueAfterMessageId) {
+      const count = await runs.resumableFileCount(sessionId, continueAfterMessageId)
+      if (busy || !binding.computerId || count === null ||
+          await transcriptOutcome(host, path, continueAfterMessageId) !== "completed") {
+        return error(409, "file_task_changed", "Review the latest request before continuing.")
+      }
+      if (!await originalFilesAvailable(host, this.ctx.storage, sessionId, continueAfterMessageId, count)) {
+        return error(409, "file_task_missing_attachment", "Attach the missing file again before continuing.")
+      }
     }
     if (modelId !== undefined && !catalog) throw invalidModel()
     // Den only substitutes the configured default with a member alias for the
@@ -872,6 +903,7 @@ export class ChatCell {
     }
     const cursor = url.searchParams.get("cursor") ?? "0"
     if (route.kind === "live" && !liveCursorPattern.test(cursor)) return error(400, "invalid_query", "Invalid Cloud chat query.")
+    const member = request.headers.get("x-openwork-chat-surface") === memberSurface
 
     return this.#chat.use(owner, async cell => {
       if (!cell) return unauthorized()
@@ -883,23 +915,27 @@ export class ChatCell {
         if (!parsed.success) throw invalidBody()
         return await this.#chat.serialize(parsed.data.sessionId, () => transferHistory(cell, this.ctx.storage, parsed.data))
       }
-      const member = request.headers.get("x-openwork-chat-surface") === memberSurface
       const access = await delegatedRoute(cell, nativeData, url, method, member, memberKinds.has(kind))
       if (!access) return notFound()
       if (access.permission && method === "GET") return publicNativeResponse(await rootPermissionResponse(cell, nativeData, access.sessionId))
       if (cell.catalogError && (kind === "sideCreate" || kind === "create" || kind === "model"
-        || (kind === "prompt" && !canUseStoredModel(cell)) || (view === "model" && catalog))) {
+        || (kind === "prompt" && !canUseStoredModel(cell)))) {
         return catalogFailure(cell)
       }
       if (view === "model") {
+        const wantsDefault = url.pathname === "/api/model/default"
+        if (cell.catalogError && (wantsDefault || (cell.catalogError.retryable ? member : catalog !== null))) {
+          return catalogFailure(cell)
+        }
+        // A read-only host has no providers. Asking the SDK to discover them
+        // can leave discovery running when the next grant replaces that host.
+        if (catalog === null) return modelResponse(host, [])
         await this.#chat.ensureModels(cell)
         await cell.persistent?.refresh()
-        if (catalog && url.pathname === "/api/model/default") {
-          return Response.json({ data: { providerID: "openwork", id: catalog.modelId } })
-        }
+        if (catalog && wantsDefault) return modelResponse(host, { providerID: "openwork", id: catalog.modelId })
       }
       if (kind === "computers") return Response.json(await bindings.list())
-      if (!memberKinds.has(kind) && request.headers.get("x-openwork-chat-surface") === memberSurface) {
+      if (!memberKinds.has(kind) && member) {
         return await this.#member(cell, route, request, url)
       }
       if (["binding", "sharedFile", "sharedFileTarget", "file", "runs", "live"].includes(kind)) {
@@ -947,7 +983,10 @@ export class ChatCell {
         })
       }
       if (kind === "prompt") {
-        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "files", "imagePreviews", "agent", "documentText", "promptContext", "modelId", "requireStoredModel", "modelVariant", "delivery", "showReasoning"], maxPromptBodyBytes)
+        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "continueAfterMessageId", "files", "imagePreviews", "agent", "documentText", "promptContext", "modelId", "requireStoredModel", "modelVariant", "delivery", "showReasoning"], maxPromptBodyBytes)
+        if (body.continueAfterMessageId !== undefined && (!body.id || !body.expectedBindingRevision ||
+          typeof body.continueAfterMessageId !== "string" || !messagePattern.test(body.continueAfterMessageId) ||
+          body.continueAfterMessageId === body.id || body.delivery === "steer" || body.files !== undefined)) throw invalidBody()
         if (body.showReasoning !== undefined && typeof body.showReasoning !== "boolean") throw invalidBody()
         if (body.delivery !== undefined && (!body.id || !["queue", "steer"].includes(body.delivery))) throw invalidBody()
         if (body.modelId !== undefined && (!body.id || !isModelId(body.modelId))) throw invalidBody()
@@ -1020,7 +1059,11 @@ export class ChatCell {
         return await this.#chat.serialize(sessionId, async () => publicNativeResponse(await this.#cancelInbox(cell, sessionId, route.messageId)))
       }
       return await publicNativeResponse(await forward(), catalog !== undefined ? view : undefined, cell.persistent?.routes, catalog)
-    }, route.view === "model" || route.kind === "create" || route.kind === "model").catch(cause => Number.isInteger(cause?.status) && cause.status >= 400 && cause.status < 500
+    }, {
+      inspectModels: route.view === "model" || route.kind === "model",
+      retryModels: member && url.pathname === "/api/model",
+      creating: route.kind === "create" || route.kind === "sideCreate",
+    }).catch(cause => Number.isInteger(cause?.status) && cause.status >= 400 && cause.status < 500
       ? error(cause.status, cause.code ?? "chat_request_refused", cause.message)
       : unavailable())
   }
@@ -1054,6 +1097,9 @@ export default {
     if (request.method === "GET" && pathname === "/health" && !search) return Response.json({ ok: true })
     const owner = await authorizedOwner(request, env)
     if (!owner) return unauthorized()
+    if (pathname === "/internal/capabilities" && request.method === "GET" && !search && !request.headers.has("x-openwork-chat-surface")) {
+      return Response.json({ fileContinuation: true, refreshModels: usesCatalog(env) }, { headers: { "cache-control": "no-store" } })
+    }
     if (!requestRoute(request, pathname, request.method)) return notFound()
     try {
       return await env.CHATS.get(env.CHATS.idFromName(owner)).fetch(request)

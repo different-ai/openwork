@@ -1,7 +1,7 @@
 {
   "version": "5",
   "dialect": "mysql",
-  "id": "37256550-5e77-460d-bac6-5e1d8bce201b",
+  "id": "da2a9c1b-4aa2-4153-b24d-df49916992c5",
   "prevId": "a97b60bb-55d8-5593-87cb-16dc56e527e1",
   "tables": {
     "admin_metric_refresh_lease": {
@@ -300,67 +300,6 @@
       "uniqueConstraints": {},
       "checkConstraint": {}
     },
-    "member_chat_model": {
-      "name": "member_chat_model",
-      "columns": {
-        "member_id": {
-          "name": "member_id",
-          "type": "varchar(64)",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "organization_id": {
-          "name": "organization_id",
-          "type": "varchar(64)",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "provider_id": {
-          "name": "provider_id",
-          "type": "varchar(128)",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "model_id": {
-          "name": "model_id",
-          "type": "varchar(255)",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp(3)",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)"
-        }
-      },
-      "indexes": {
-        "member_chat_model_org": {
-          "name": "member_chat_model_org",
-          "columns": [
-            "organization_id"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "member_chat_model_member_id": {
-          "name": "member_chat_model_member_id",
-          "columns": [
-            "member_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "checkConstraint": {}
-    },
     "org_default_model": {
       "name": "org_default_model",
       "columns": {
@@ -405,14 +344,6 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
-        },
-        "locked": {
-          "name": "locked",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": false
         },
         "updated_by_org_member_id": {
           "name": "updated_by_org_member_id",
@@ -11253,27 +11184,6 @@
           "type": "mediumtext",
           "primaryKey": false,
           "notNull": true,
-          "autoincrement": false
-        },
-        "secret_revision": {
-          "name": "secret_revision",
-          "type": "varchar(36)",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "health_problem": {
-          "name": "health_problem",
-          "type": "enum('key_rejected','out_of_credit','sign_in_required')",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "health_observed_at": {
-          "name": "health_observed_at",
-          "type": "timestamp(3)",
-          "primaryKey": false,
-          "notNull": false,
           "autoincrement": false
         },
         "aws_role_key": {
@@ -23251,6 +23161,102 @@
           "columns": [
             "organization_id",
             "sha256"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {}
+    },
+    "org_product_checkout": {
+      "name": "org_product_checkout",
+      "columns": {
+        "organization_id": {
+          "name": "organization_id",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "product": {
+          "name": "product",
+          "type": "enum('web','inference')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "member_id": {
+          "name": "member_id",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "stripe_customer_id": {
+          "name": "stripe_customer_id",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "stripe_session_id": {
+          "name": "stripe_session_id",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "quantity": {
+          "name": "quantity",
+          "type": "int",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp(3)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "claimed_at": {
+          "name": "claimed_at",
+          "type": "timestamp(3)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "adjustment_revision": {
+          "name": "adjustment_revision",
+          "type": "int unsigned",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "lease_owner": {
+          "name": "lease_owner",
+          "type": "varchar(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "lease_until": {
+          "name": "lease_until",
+          "type": "timestamp(3)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "org_product_checkout_organization_id_product_pk": {
+          "name": "org_product_checkout_organization_id_product_pk",
+          "columns": [
+            "organization_id",
+            "product"
           ]
         }
       },

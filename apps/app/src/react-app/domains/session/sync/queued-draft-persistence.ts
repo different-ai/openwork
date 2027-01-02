@@ -5,6 +5,7 @@ import {
   type QueuedComposerItem,
 } from "../surface/composer-state-store";
 import { saveSessionQueuedDrafts } from "./draft-store";
+import { startWebDraftParts } from "./web-draft-parts";
 
 export function queuedDraftTexts(items: readonly QueuedComposerItem[]): string[] {
   return items
@@ -14,7 +15,8 @@ export function queuedDraftTexts(items: readonly QueuedComposerItem[]): string[]
 
 export function startQueuedDraftPersistence(save: typeof saveSessionQueuedDrafts = saveSessionQueuedDrafts): () => void {
   let previous = useComposerStateStore.getState().queuedDrafts;
-  return useComposerStateStore.subscribe((state) => {
+  const stopParts = startWebDraftParts();
+  const stopQueue = useComposerStateStore.subscribe((state) => {
     const next = state.queuedDrafts;
     if (next === previous) return;
     const sessionIds = new Set([...Object.keys(previous), ...Object.keys(next)]);
@@ -26,4 +28,5 @@ export function startQueuedDraftPersistence(save: typeof saveSessionQueuedDrafts
     }
     previous = next;
   });
+  return () => { stopParts?.(); stopQueue(); };
 }

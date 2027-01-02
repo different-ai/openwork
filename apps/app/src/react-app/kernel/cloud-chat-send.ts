@@ -101,6 +101,7 @@ export function cloudChatSendInput(input: {
   sessionId: string
   messageId: string
   expectedBindingRevision: string | null | undefined
+  continueAfterMessageId?: string
   turn: CloudChatTurn
   delivery?: PromptDelivery
 }) {
@@ -111,6 +112,7 @@ export function cloudChatSendInput(input: {
     prompt: turn.prompt,
     messageId: input.messageId,
     expectedBindingRevision: input.expectedBindingRevision,
+    ...(input.continueAfterMessageId ? { continueAfterMessageId: input.continueAfterMessageId } : {}),
     ...(input.delivery ? { delivery: input.delivery } : {}),
     ...(turn.files?.length ? { files: turn.files } : {}),
     ...(turn.promptContext ? { promptContext: turn.promptContext } : {}),

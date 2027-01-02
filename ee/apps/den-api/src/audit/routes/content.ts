@@ -47,6 +47,7 @@ export const contentAuditRoutes: readonly AuditRouteDeclaration[] = [
   member("GET", "/v1/cloud/chats", "tenant_read", "cloud_chat.list", "remote_session.execution", "remote_session", null),
   member("POST", "/v1/cloud/chats", "tenant_change", "cloud_chat.create", "remote_session.execution", "remote_session", null),
   member("GET", "/v1/cloud/chats/composer", "tenant_read", "cloud_chat.composer.read", "remote_session.execution", "remote_session", null),
+  member("POST", "/v1/cloud/chats/slack-review", "tenant_external", "cloud_chat.slack.review", "remote_session.execution", "remote_session", null, { external: "Slack (the original direct message)", notes: "The member reviews a request, previews a reply or explicitly shares it. The outcome describes the review request; only the share action can post. Never capture message text or the reply." }),
   member("GET", "/v1/cloud/chats/:sessionId/runs", "tenant_access", "cloud_chat.runs.read", "remote_session.execution", "remote_session", "sessionId"),
   member("GET", "/v1/cloud/chats/:sessionId/live", "tenant_signal", "cloud_chat.live.poll", "remote_session.execution", "remote_session", "sessionId", { notes: "Frequent, bounded read of the member's own in-progress Cloud chat reply. Never capture the cursor or text." }),
   member("ALL", "/v1/cloud/chats/engine/opencode2/api/*", "tenant_signal", "cloud_chat.engine.request", "remote_session.execution", "remote_session", null, { notes: "Native requests and event streams for the member's private Cloud chats. Never capture the query or content." }),

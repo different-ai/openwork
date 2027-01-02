@@ -17,6 +17,10 @@ test("an exhausted allowance still reports a usage limit", () => {
   expect(wall?.state).toBe("limit");
   if (!wall) throw new Error("Expected an exhausted Free allowance");
   expect(autoWallCopy(wall, true).title).toBe("You’ve reached the OpenWork Free limit");
+  const code = "free_allowance_exhausted";
+  const resetsAt = "2027-01-04T00:00:00.000Z";
+  expect(autoAccessWallFromError({ data: { responseBody: JSON.stringify({ error: { code, resetsAt } }) } })?.resetsAt).toBe(resetsAt);
+  expect(autoAccessWallFromError({ code, resetsAt: "unknown" })?.resetsAt).toBeUndefined();
 });
 
 test("a sandbox that ended points the member to the platform admin", () => {

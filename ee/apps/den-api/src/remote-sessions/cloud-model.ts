@@ -1,7 +1,9 @@
 import { parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { CLOUD_CHAT_FREE_GRANT_HEADER } from "@openwork/free-auto"
+import { hasOpenWorkModelsAllowanceHttpMarker, INFERENCE_MODEL_ALIASES, isInferenceWindowType, openWorkModelsAllowanceErrorBody } from "@openwork/types/den/inference"
 import { CLOUD_FREE_MODEL_ID } from "./cloud-free-id.js"
 import type { cloudFreeAccess } from "./cloud-free.js"
+import type { cloudPaidAccess } from "./cloud-paid.js"
 import { appLogger } from "../observability/logger.js"
 import { cloudChatGatewayAccess, type CloudChatGatewayProtocol } from "../workbot/gateway-model.js"
 import type { CloudActor } from "./cloud-actor.js"
@@ -14,6 +16,29 @@ function modelError(status: number, code: string, message: string, source?: "ope
 
 function gatewayFailure(status = 502) {
   return modelError(status, "cloud_model_gateway_unavailable", "The Cloud chat model gateway could not complete the request.")
+}
+
+function allowanceReached(paid?: Response, resetsAt?: string | null) {
+  const headers = new Headers({ "cache-control": "no-store", "x-openwork-usage-state": "blocked", "x-should-retry": "false" })
+  const windowType = paid?.headers.get("x-openwork-limit-window-type")
+  const resetAt = paid?.headers.get("x-openwork-limit-reset-at")
+  const error = paid ? {
+    ...openWorkModelsAllowanceErrorBody().error,
+    ...(isInferenceWindowType(windowType) && { windowType }),
+    ...(resetAt && Number.isFinite(Date.parse(resetAt)) && { resetAt: new Date(resetAt).toISOString() }),
+  }
+    : { code: "free_allowance_exhausted", message: "You’ve reached your free model limit.", ...(resetsAt && { resetsAt }) }
+  headers.set("x-openwork-error-code", error.code)
+  if (paid) {
+    for (const name of ["retry-after", "x-openwork-limit-reset-at", "x-openwork-limit-window-type"]) {
+      const value = paid.headers.get(name)
+      if (value) headers.set(name, value)
+    }
+  } else if (resetsAt) {
+    headers.set("x-openwork-limit-reset-at", resetsAt)
+    headers.set("x-openwork-limit-window-type", "weekly")
+  }
+  return Response.json({ error }, { status: 429, headers })
 }
 
 const routes = {
@@ -137,8 +162,9 @@ function isModelRoute(path: string): path is keyof typeof routes {
   return Object.hasOwn(routes, path)
 }
 
-export function createCloudChatModelProxy({ modelId, access, fetchGateway, freeAccess }: {
+export function createCloudChatModelProxy({ modelId, access, fetchGateway, freeAccess, paidAccess }: {
   freeAccess?: typeof cloudFreeAccess
+  paidAccess?: typeof cloudPaidAccess
   modelId: () => string | undefined
   access: typeof cloudChatGatewayAccess
   fetchGateway: typeof fetch
@@ -162,17 +188,22 @@ export function createCloudChatModelProxy({ modelId, access, fetchGateway, freeA
     const requested = body.model
     const free = requested === CLOUD_FREE_MODEL_ID
     const managed = configured.startsWith("gwm_")
+    const paid = managed && typeof requested === "string" && Object.hasOwn(INFERENCE_MODEL_ALIASES, requested)
     if (typeof requested !== "string" || (free
       ? !managed || !freeAccess || route.protocol !== "openai-responses"
+      : paid ? !paidAccess || route.protocol !== "openai"
       : requested !== configured && !(managed && parseGatewayModelAlias(requested)))) {
       return modelError(403, "cloud_model_not_selected", "The requested model is not configured for Cloud chats.")
     }
 
     const granted = free
       ? await freeAccess?.(actor).catch(() => null)
+      : paid ? await paidAccess?.(actor, requested).catch(() => null)
       : await access({ organizationId: actor.organizationId, userId: actor.userId }, requested).catch(() => null)
     if (free && !granted) return modelError(403, "free_model_unavailable", "OpenWork Free is unavailable. Check your allowance or choose another model.")
+    if (paid && !granted) return modelError(403, "managed_model_unavailable", "OpenWork Models is unavailable. Choose another model or ask an admin.")
     if (!granted) return modelError(503, "cloud_model_unavailable", "The Cloud chat model is unavailable for this member.")
+    if ("exhausted" in granted && granted.exhausted) return allowanceReached(undefined, granted.resetsAt)
     if (granted.protocol !== route.protocol) {
       return modelError(501, "cloud_model_protocol_unsupported", "The requested model does not support this inference route.")
     }
@@ -218,6 +249,9 @@ export function createCloudChatModelProxy({ modelId, access, fetchGateway, freeA
           await warnProviderRejection(response, route.protocol, actor.organizationId, (google?.stream ?? body.stream) === true).catch(() => {})
         }
         await response.body?.cancel().catch(() => {})
+        if (paid && hasOpenWorkModelsAllowanceHttpMarker(response)) return allowanceReached(response)
+        if (free && response.status === 429 && response.headers.get("x-openwork-error-code") === "free_allowance_exhausted"
+          && response.headers.get("x-openwork-usage-state") === "blocked") return allowanceReached()
         if (response.status === 401) {
           return modelError(401, "provider_authentication_failed",
             "Choose another model or ask your admin to check the model connection.", "openwork_gateway")
@@ -244,5 +278,6 @@ export const proxyChatModel = createCloudChatModelProxy({
   modelId: () => process.env.OPENWORK_CHAT_MODEL_ID,
   access: cloudChatGatewayAccess,
   freeAccess: async actor => (await import("./cloud-free.js")).cloudFreeAccess(actor),
+  paidAccess: async (actor, model) => (await import("./cloud-paid.js")).cloudPaidAccess(actor, model),
   fetchGateway: (...args) => fetch(...args),
 })

@@ -1,5 +1,6 @@
 /** @jsxImportSource react */
 import { cloudTurnEffort } from "@/app/lib/model-behavior";
+import { isHostedPhone, WEB_HANDOFFS_CLEARED } from "@/app/lib/gateway-runtime";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { isCloudEngineScope } from "@/react-app/kernel/cloud-engine";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
@@ -269,6 +270,13 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   useEffect(() => {
     const holder = continuationHolderRef.current;
     holder.frozen = false;
+    const discard = () => {
+      holder.frozen = true;
+      holder.consumed = true;
+      holder.state = emptyNewTaskComposerState();
+      holder.savedOnUnmount = undefined;
+    };
+    if (isHostedPhone()) window.addEventListener(WEB_HANDOFFS_CLEARED, discard);
     if (mountedDraftOwnerKeyRef.current !== draftOwnerKey) {
       mountedDraftOwnerKeyRef.current = draftOwnerKey;
       holder.state = emptyNewTaskComposerState();
@@ -284,6 +292,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       setFailedSubmission(null);
     }
     return () => {
+      window.removeEventListener(WEB_HANDOFFS_CLEARED, discard);
       holder.frozen = true;
       if (ownedDraftKey && !holder.consumed) {
         const snapshot = snapshotComposerSessionState(holder.state);
@@ -434,7 +443,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   const handleExpandPastedText = (id: string) => {
     const pasted = continuationHolderRef.current.state.pasteParts.find((item) => item.id === id);
     if (!pasted) return;
-    updateDraft(continuationHolderRef.current.state.draft.replace(`[pasted text ${pasted.label}]`, pasted.text));
+    updateDraft(continuationHolderRef.current.state.draft.replace(`[pasted text ${pasted.label}]`, () => pasted.text));
     updatePasteParts(continuationHolderRef.current.state.pasteParts.filter((item) => item.id !== id));
   };
 

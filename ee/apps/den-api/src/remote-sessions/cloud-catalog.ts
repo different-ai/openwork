@@ -3,6 +3,8 @@ import { catalogThinkingBlockBinding } from "@openwork/agent-rules/models/compat
 import { catalogReasoning, catalogEffortVariants } from "@openwork/types/cloud-model-fast"
 import { cloudChatModelIdSchema, cloudChatModelSchema, persistentModelSchema, type ChatModelStart, type CloudChatModel } from "@openwork/types/den/remote-sessions"
 import type { ChatModelPolicy } from "@openwork/types/den/default-model"
+import { INFERENCE_MODEL_ALIASES } from "@openwork/types/den/inference"
+import { isModelAccessRefusal } from "../headless-runner/model-access-refusal.js"
 import { CLOUD_FREE_MODEL_ID } from "./cloud-free-id.js"
 import { cloudAgentGatewayCatalogModels, type CloudAgentGatewayActor } from "../workbot/gateway-model.js"
 
@@ -123,11 +125,16 @@ function projectCatalogModel(row: GatewayModel, config?: ModelConfig): CatalogMo
 
 type Catalog = { modelId: string; models: CatalogModel[]; start?: ChatModelStart }
 
-export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatewayModelConfigs, freeAvailable, policy }: {
+function availabilityFailure(error: unknown) {
+  return isModelAccessRefusal(error) ? false : null
+}
+
+export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatewayModelConfigs, freeAvailable, paidAvailable, policy }: {
   policy?: (scope: CloudAgentGatewayActor) => Promise<(ChatModelPolicy & {
     checkSpend?: (choice: ChatModelPolicy["candidates"][number]) => Promise<boolean>
   }) | null>
   freeAvailable?: (scope: CloudAgentGatewayActor) => Promise<boolean>
+  paidAvailable?: (scope: CloudAgentGatewayActor) => Promise<boolean>
   configuredModelId: () => string | undefined
   gatewayModels: typeof cloudAgentGatewayCatalogModels
   gatewayModelConfigs: LoadModelConfigs
@@ -149,8 +156,9 @@ export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatew
         const alias = parseGatewayModelAlias(model?.id)
         return alias ? [{ model, alias }] : []
       })
-      const [free, configs] = await Promise.all([
-        freeAvailable?.(scope).catch(() => false),
+      const [free, paid, configs] = await Promise.all([
+        freeAvailable?.(scope).catch(availabilityFailure),
+        paidAvailable?.(scope).catch(availabilityFailure),
         rows.length ? gatewayModelConfigs(scope, [...new Set(rows.map(({ alias }) => alias.gatewayProviderModelId))]) : undefined,
       ])
       const available = rows.flatMap(({ model, alias }) => {
@@ -162,15 +170,23 @@ export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatew
       const sameGroup = ordinary.filter(({ alias }) => alias.modelGroupId === target.modelGroupId)
       const matches = sameGroup.filter(({ alias }) => alias.gatewayProviderModelId === target.gatewayProviderModelId)
       const deployment = exact ?? (matches.length === 1 ? matches[0] : undefined)
-      const models = available.map(({ model }) => model)
-      if (free) models.push({
+      const managed: CatalogModel[] = []
+      if (free) managed.push({
         id: CLOUD_FREE_MODEL_ID, name: preferences ? "OpenWork Free" : "Free Auto", provider: "OpenWork", protocol: "openai-responses",
         ...modelMetadata("openai-responses", { tool_call: true }),
       })
+      if (paid) for (const [id, model] of Object.entries(INFERENCE_MODEL_ALIASES)) {
+        if (model.enabled) managed.push({
+          id, name: model.displayName, provider: "OpenWork Models", protocol: "openai",
+          ...modelMetadata("openai", { tool_call: true }),
+        })
+      }
+      const models = [...available.map(({ model }) => model), ...managed]
+      const emptyCatalog = () => new CloudChatCatalogError(free === null || paid === null ? "cloud_catalog_unavailable" : "no_models_available")
       if (!preferences && !models.some(model => model.problem)) {
-        const selected = deployment ?? sameGroup[0] ?? ordinary[0]
-        if (!selected && !free) throw new CloudChatCatalogError("no_models_available")
-        return { modelId: selected?.model.id ?? CLOUD_FREE_MODEL_ID, models: models.map(({ providerName, ...model }) => model) }
+        const selected = (deployment ?? sameGroup[0] ?? ordinary[0])?.model ?? managed[0]
+        if (!selected) throw emptyCatalog()
+        return { modelId: selected.id, models: models.map(({ providerName, ...model }) => model) }
       }
       const stable = (a: CatalogModel, b: CatalogModel) => Number(Boolean(a.problem)) - Number(Boolean(b.problem))
         || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
@@ -180,8 +196,8 @@ export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatew
       })
       for (const choice of preferences?.candidates ?? []) {
         const { providerId, modelId } = choice.model
-        const match = providerId === "openwork" && modelId === CLOUD_FREE_MODEL_ID && free
-          ? models.find(model => model.id === CLOUD_FREE_MODEL_ID)
+        const match = providerId === "openwork"
+          ? managed.find(model => model.id === modelId)
           : available.filter(entry => entry.model.gatewayProviderId === providerId
             && (entry.model.id === modelId || (!entry.profile && entry.upstreamId === modelId)))
             .map(entry => entry.model).sort(stable)[0]
@@ -195,9 +211,9 @@ export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatew
       }
       const fallback = ordinary.map(entry => entry.model).sort(stable)
       const automatic = deployment && !deployment.model.problem ? deployment.model
-        : fallback.find(model => !model.problem) ?? (free ? models.find(model => model.id === CLOUD_FREE_MODEL_ID) : undefined)
+        : fallback.find(model => !model.problem) ?? managed[0]
       const selected = automatic ?? deployment?.model ?? fallback[0] ?? models[0]
-      if (!selected) throw new CloudChatCatalogError("no_models_available")
+      if (!selected) throw emptyCatalog()
       if (preferences?.locked) return { modelId: selected.id, models, start: { source: "organization", locked: true, unavailable: true } }
       if (selected !== deployment?.model) skipped ??= "deployment"
       return choose(selected.id, { source: selected === deployment?.model ? "deployment" : "fallback",
@@ -222,5 +238,6 @@ export const cloudChatCatalog = createCloudChatCatalog({
   configuredModelId: () => process.env.OPENWORK_CHAT_MODEL_ID,
   gatewayModels: cloudAgentGatewayCatalogModels,
   freeAvailable: async scope => (await import("./cloud-free.js")).cloudFreeAvailable(scope),
+  paidAvailable: async scope => Boolean(await (await import("./cloud-paid.js")).cloudPaidMember(scope)),
   gatewayModelConfigs: loadGatewayModelConfigs,
 })

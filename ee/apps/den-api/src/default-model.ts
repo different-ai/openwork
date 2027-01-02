@@ -418,7 +418,8 @@ async function memberChoiceReader({ member }: ChatPolicy, choices: DefaultModelC
   return async (choice: DefaultModelChoice) => {
     if (choice.providerId === OPENWORK_MODELS_PROVIDER_ID && choice.modelId === CLOUD_FREE_MODEL_ID) {
       const access = await getMemberInferenceAccess({ organizationId, memberId, userId: normalizeDenTypeId("user", member.userId) })
-      return access.kind === "free"
+      // A spent allowance pauses inference, not the member's choice of Free.
+      return access.kind === "free" || access.kind === "exhausted"
         ? { providerID: choice.providerId, modelID: choice.modelId, problem: undefined } : null
     }
     if (isGatewayProviderId(choice.providerId)) {

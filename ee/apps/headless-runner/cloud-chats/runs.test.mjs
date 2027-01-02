@@ -412,22 +412,23 @@ test("queued receipts snapshot their own binding and steer changes the request f
   assert.deepEqual(await open().get(sessionId, second.messageId), { ...second, status: "waiting" })
 })
 
-test("a turn sent with no selection records the Cloud sandbox it defaulted to, and a chosen Computer is never rewritten", async () => {
+test("only the last completed unbound request in the original chat can continue, with its original file count", async () => {
   const { store, open } = fixture()
-  const { run: unbound } = await store.admit({ ...input, binding: undefined })
-  assert.deepEqual([unbound.computerId, unbound.bindingRevision], [null, null])
-  const sandbox = { computerId: "managed", label: "Cloud sandbox", revision: "r-default", folder: "/shared", automatic: true }
-  await store.assign(sessionId, sandbox)
-  const stamped = { ...unbound, computerId: "managed", computerLabel: "Cloud sandbox", bindingRevision: "r-default", folder: "/shared" }
-  assert.deepEqual(await open().get(sessionId, messageId), stamped)
-  assert.deepEqual((await store.list(sessionId)).runs, [stamped])
-  await store.assign(sessionId, { ...sandbox, label: "Other", revision: "r-again" })
-  assert.deepEqual(await store.get(sessionId, messageId), stamped)
+  const files = [{ name: "fixture.png", mime: "image/png", data: "ZmFrZQ==" }]
+  const { run: original } = await store.admit({ ...input, binding: undefined, files })
+  assert.equal(await store.resumableFileCount(sessionId, messageId), null)
   await store.transition(sessionId, messageId, "completed")
-  const { run: chosen } = await store.admit({ ...input, messageId: "msg_chosen" })
-  await store.assign(sessionId, sandbox)
-  await store.assign(sessionId, { computerId: null, label: null, revision: null, folder: null })
-  assert.deepEqual(await store.get(sessionId, "msg_chosen"), chosen)
+  assert.equal(await open().resumableFileCount(sessionId, messageId), 1)
+  assert.equal(await open("org_other:user_fixture").resumableFileCount(sessionId, messageId), null)
+  assert.equal(await store.resumableFileCount("ses_other", messageId), null)
+  const next = { ...input, messageId: "msg_chosen", continueAfterMessageId: messageId }
+  assert.equal((await store.admit(next)).duplicate, false)
+  assert.equal((await open().admit(next)).duplicate, true)
+  await assert.rejects(store.admit({ ...next, continueAfterMessageId: "msg_other" }), { code: "cloud_run_message_conflict" })
+  assert.equal(await store.resumableFileCount(sessionId, messageId), null)
+  await store.transition(sessionId, next.messageId, "completed")
+  assert.equal(await store.resumableFileCount(sessionId, next.messageId), null)
+  assert.deepEqual(await store.get(sessionId, messageId), { ...original, status: "completed" })
 })
 
 test("a reopened queue preserves FIFO identity, files and stable admission receipts", async () => {

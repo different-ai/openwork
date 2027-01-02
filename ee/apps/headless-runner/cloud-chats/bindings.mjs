@@ -54,7 +54,6 @@ export function createBindingStore(ctx, env, owner) {
   const running = new Map()
   const changingApproval = new Set()
   const changing = new Set()
-  const adopting = new Map()
 
   async function request(registered, path, { body, signal } = {}) {
     const token = env.OPENWORK_CHAT_COMPUTER_TOKEN
@@ -169,38 +168,8 @@ export function createBindingStore(ctx, env, owner) {
     }
   }
 
-  async function adopt(sessionId, signal) {
-    if (env.OPENWORK_CHAT_DEN_URL === undefined && env.OPENWORK_CHAT_DEN_TOKEN === undefined) return null
-    const computer = (await directory(true, signal)).find(candidate => candidate.id === managedId && candidate.online)
-    if (!computer) return null
-    if (changing.has(sessionId)) throw fail(409, "The Computer selection is changing.", "binding_changed")
-    changing.add(sessionId)
-    try {
-      const next = { computerId: managedId, revision: crypto.randomUUID(), label: computer.label, folder: computer.folder, automatic: true }
-      return await storage.transaction(async tx => {
-        const key = bindingKey(sessionId)
-        if (await tx.get(key)) return null
-        await tx.put(key, next)
-        return next
-      })
-    } finally {
-      changing.delete(sessionId)
-    }
-  }
-
-  async function target(sessionId, signal) {
-    const binding = await get(sessionId)
-    if (binding.revision !== null) return { binding, adopted: false }
-    let pending = adopting.get(sessionId)
-    if (!pending) {
-      pending = adopt(sessionId, signal).finally(() => adopting.delete(sessionId))
-      adopting.set(sessionId, pending)
-      const adopted = await pending
-      if (adopted) return { binding: adopted, adopted: true }
-    } else {
-      await pending
-    }
-    return { binding: await get(sessionId), adopted: false }
+  async function target(sessionId) {
+    return { binding: await get(sessionId) }
   }
 
   async function withApprovalDispatch(sessionId, dispatch) {

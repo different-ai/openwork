@@ -27,16 +27,19 @@ function header(headers: unknown, name: string): string | null {
   return null;
 }
 
-function allowanceBody(value: unknown): boolean {
-  if (typeof value !== "string" || value.length > 16_384) return false;
+function allowanceBody(value: unknown): OpenWorkModelsLimit | null {
+  if (typeof value !== "string" || value.length > 16_384) return null;
   const start = value.indexOf("{");
-  if (start < 0) return false;
+  if (start < 0) return null;
   try {
     const parsed: unknown = JSON.parse(value.slice(start));
     const error = field(parsed, "error");
-    return field(error, "code") === OPENWORK_MODELS_ALLOWANCE_ERROR_CODE && field(error, "source") === OPENWORK_MODELS_ALLOWANCE_SOURCE;
+    if (field(error, "code") !== OPENWORK_MODELS_ALLOWANCE_ERROR_CODE || field(error, "source") !== OPENWORK_MODELS_ALLOWANCE_SOURCE) return null;
+    const windowType = field(error, "windowType");
+    const reset = z.iso.datetime().safeParse(field(error, "resetAt"));
+    return { windowType: isInferenceWindowType(windowType) ? windowType : null, resetAt: reset.success ? reset.data : null };
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -55,9 +58,10 @@ export function parseOpenWorkModelsLimitError(value: unknown, now = Date.now()):
     const windowType = header(headers, "x-openwork-limit-window-type");
     const resetHeader = header(headers, "x-openwork-limit-reset-at");
     const retryAfter = Number(header(headers, "retry-after") ?? NaN);
+    const retryAt = new Date(now + retryAfter * 1000);
     const resetAt = resetHeader && Number.isFinite(Date.parse(resetHeader)) ? new Date(Date.parse(resetHeader)).toISOString()
-      : Number.isFinite(retryAfter) && retryAfter > 0 ? new Date(now + retryAfter * 1000).toISOString() : null;
-    return { windowType: isInferenceWindowType(windowType) ? windowType : null, resetAt };
+      : body?.resetAt ?? (retryAfter > 0 && Number.isFinite(retryAt.valueOf()) ? retryAt.toISOString() : null);
+    return { windowType: isInferenceWindowType(windowType) ? windowType : body?.windowType ?? null, resetAt };
   }
   return null;
 }

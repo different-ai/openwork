@@ -145,7 +145,6 @@ export function computerPlugin(bindings, runs, { descriptors = [], providers = [
           },
         ],
         resolveContext: context => nativeToolContext(ctx.session, context, inherited),
-        onAdopt: (rootID, binding) => runs?.assign(rootID, binding),
         audit,
         permission: {
           async assert(request, context) {

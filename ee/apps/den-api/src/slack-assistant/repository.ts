@@ -45,7 +45,7 @@ async function retireSlackWork(
   await tx.update(Event).set({
     status: "expired", cancelled: true, leaseOwner: null, leaseUntil: null,
     payload: JSON.stringify({ type: "expired" }), checkpoint: null,
-  }).where(and(eventScope, inArray(Event.status, [...CLAIMABLE_STATUSES, "awaiting_link", "context"])))
+  }).where(and(eventScope, inArray(Event.status, [...CLAIMABLE_STATUSES, "awaiting_link", "web_review", "web_sending", "web_sent", "context"])))
   await tx.update(Thread).set({ activeEventId: null }).where(and(
     eq(Thread.connectionId, connectionId),
     identity
@@ -73,7 +73,7 @@ export function isSlackAssistantConnection(connection: ExternalMcpConnectionRow,
     connection.oauthIssuerReviewRequiredAt === null
   )
 }
-async function memberSlackCall(installation: InstallationRow, token: string, client: (token: string) => SlackCall): Promise<SlackCall | null> {
+export async function installationSlackCall(installation: InstallationRow, token: string, client: (token: string) => SlackCall = slackClient): Promise<SlackCall | null> {
   if (!isSandboxSlackToken(installation.botToken)) return client(token)
   const baseUrl = await sandboxSlackApiBase(installation.connectionId)
   return baseUrl ? slackClient(token, fetch, baseUrl) : null
@@ -91,7 +91,7 @@ export async function bindSlackOAuthMember(
   const account = await readConnectedAccountForExternalMcpIdentity({ connection, orgMembershipId: memberId })
   const verifiedAccount = account.current ? account.value : null
   if (!verifiedAccount?.accessToken) throw new Error("slack_assistant_account_changed")
-  const slack = await memberSlackCall(installation, verifiedAccount.accessToken, client)
+  const slack = await installationSlackCall(installation, verifiedAccount.accessToken, client)
   if (!slack) throw new Error("slack_assistant_verification_unavailable")
   const actor = z
     .object({ user_id: z.string().min(1), team_id: z.string().min(1), bot_id: z.string().optional() })
@@ -475,6 +475,19 @@ function updatedRows(result: unknown): number {
   if ("affectedRows" in result && typeof result.affectedRows === "number") return result.affectedRows
   return 0
 }
+
+export async function reserveWebReply(event: EventRow) {
+  const result = await db.update(Event).set({ status: "web_sending" }).where(and(
+    eq(Event.id, event.id), eq(Event.status, "web_review"), eq(Event.cancelled, false),
+    gt(Event.createdAt, new Date(Date.now() - 3_600_000)),
+  ))
+  return updatedRows(result) === 1
+}
+
+export async function finishWebReply(event: EventRow, delivered: boolean) {
+  await db.update(Event).set({ status: delivered ? "web_sent" : "web_review" })
+    .where(and(eq(Event.id, event.id), eq(Event.status, "web_sending")))
+}
 export async function persistSlackCheckpoint(event: EventRow, checkpoint: unknown) {
   const serialized = JSON.stringify(checkpoint)
   const result = await db
@@ -567,6 +580,8 @@ export async function admitSlackRun(event: EventRow, installation: InstallationR
 export async function pruneSlackEvents() {
   await db.delete(State).where(lt(State.expiresAt, new Date()))
   await db.delete(Event).where(and(eq(Event.status, "context"), lt(Event.createdAt, new Date(Date.now() - 1_800_000))))
+  await db.update(Event).set({ status: "expired", payload: JSON.stringify({ type: "expired" }), checkpoint: null })
+    .where(and(inArray(Event.status, ["web_review", "web_sending", "web_sent"]), lt(Event.createdAt, new Date(Date.now() - 3_600_000))))
   await db
     .update(Event)
     .set({ status: "expired", payload: JSON.stringify({ type: "expired" }) })
@@ -624,7 +639,7 @@ export async function slackAssistantMetrics(connectionId: DenTypeId<"externalMcp
     completed,
     failed: rows.filter((r) => r.status === "failed").length,
     active: rows.filter((r) => r.status === "running" || r.status === "watching").length,
-    awaitingConnection: rows.filter((r) => r.status === "awaiting_link").length,
+    awaitingConnection: rows.filter((r) => r.status === "awaiting_link" || r.status === "web_review").length,
     helpful: rows.filter((r) => r.status === "feedback_positive").length,
     needsWork: rows.filter((r) => r.status === "feedback_negative").length,
     firstTextMedianMs: median(firstText),

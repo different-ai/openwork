@@ -242,6 +242,7 @@ type PromptParameters = SessionParameters & {
   persistent?: PersistentTurn;
   reasoning_effort?: string;
   expectedBindingRevision?: string | null;
+  continueAfterMessageId?: string;
   delivery?: PromptDelivery;
 };
 
@@ -2540,6 +2541,7 @@ export type V2ExternalPromptInput = {
   model?: { providerID: string; modelID: string };
   variant?: string;
   expectedBindingRevision?: string | null;
+  continueAfterMessageId?: string;
   delivery?: PromptDelivery;
   signal?: AbortSignal;
 };
@@ -3424,6 +3426,7 @@ export function createClientV2(
             ...(parameters.model ? { model: parameters.model } : {}),
             ...(parameters.variant === undefined ? {} : { variant: parameters.variant }),
             ...(parameters.expectedBindingRevision === undefined ? {} : { expectedBindingRevision: parameters.expectedBindingRevision }),
+            ...(parameters.continueAfterMessageId ? { continueAfterMessageId: parameters.continueAfterMessageId } : {}),
             ...(parameters.delivery ? { delivery: parameters.delivery } : {}),
             ...(options?.signal ? { signal: options.signal } : {}),
           });

@@ -5,6 +5,7 @@ import { isDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import { db } from "../db.js"
 import { getOrganizationFeatures } from "../features.js"
 import { openWorkWebAccessRequiredPayload } from "../openwork-web-access-error.js"
+import { allowsChatWithoutWebSubscription } from "../openwork-web-runtime-access.js"
 import { withPrimaryReads } from "../read-routing.js"
 import { getOpenWorkWebAccess } from "../stripe-billing.js"
 
@@ -42,7 +43,7 @@ export async function authorizeCloudActor(headers: Headers, needsComputer: boole
 
 export function resolveCloudActor(organizationId: CloudActor["organizationId"], userId: CloudActor["userId"], needsComputer: boolean) {
   return withPrimaryReads<CloudActorResolution>(async () => {
-    const [member] = await db.$primary.select({ id: MemberTable.id, web: MemberTable.openworkWeb })
+    const [member] = await db.$primary.select({ id: MemberTable.id, web: MemberTable.openworkWeb, metadata: OrganizationTable.metadata })
       .from(MemberTable)
       .innerJoin(OrganizationTable, eq(OrganizationTable.id, MemberTable.organizationId))
       .where(and(
@@ -62,7 +63,7 @@ export function resolveCloudActor(organizationId: CloudActor["organizationId"], 
         payload: { error: "feature_disabled", feature: features.cloudChats ? "computers" : "cloudChats", message: "This Cloud chat service is disabled." },
       }
     }
-    if (!member.web || !(await getOpenWorkWebAccess(organizationId)).hasAccess) {
+    if (!member.web || (!allowsChatWithoutWebSubscription(member.metadata) && !(await getOpenWorkWebAccess(organizationId)).hasAccess)) {
       return { status: 403, payload: openWorkWebAccessRequiredPayload() }
     }
     return { actor: { organizationId, userId, memberId: member.id } }

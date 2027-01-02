@@ -169,8 +169,8 @@ jobs:
           pnpm --filter @openwork/desktop exec node -e 'const fs = require("node:fs"); const binary = require("electron"); fs.accessSync(binary, fs.constants.X_OK); console.log("Electron executable is ready")'
       - name: Build local Den dependencies
         uses: ./.github/actions/den-deps
-      - name: Prepare the isolated Cloud chat host for assignment chats
-        if: matrix.spec == 'evals/proofs/assignment-chats.proof.test.ts'
+      - name: Prepare the isolated Cloud chat host
+        if: matrix.spec == 'evals/proofs/assignment-chats.proof.test.ts' || matrix.spec == 'evals/proofs/phone-web-chat.proof.test.ts'
         run: |
           set -euo pipefail
           bash ee/apps/headless-runner/scripts/workerd-install-linux.sh "$RUNNER_TEMP/bin"

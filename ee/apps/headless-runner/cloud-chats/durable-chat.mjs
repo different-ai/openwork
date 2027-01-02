@@ -29,8 +29,9 @@ function catalogSnapshot(catalog) {
   return { modelId: catalog.modelId, start: catalog.start, models: catalog.models.map(({ persistent, behaviors, ...model }) => ({ ...model, name: model.name ?? model.id })) }
 }
 
+// The running plugin refreshes grants; display metadata and defaults are served by the worker.
 function hostModels(catalog) {
-  return JSON.stringify(catalog?.models.map(({ providerName, problem, credentialOwner, ...model }) => model))
+  return JSON.stringify(catalog?.models.map(({ providerName, problem, credentialOwner, persistent, behaviors, ...model }) => model))
 }
 
 async function saveCatalog(storage, owner, catalog) {
@@ -201,10 +202,11 @@ export class DurableChat {
     }
   }
 
-  async #refreshCatalog(cell, requested) {
-    if (cell.catalog === undefined || (!requested && !cell.catalogError)) return
+  async #refreshCatalog(cell, inspect, retry) {
+    if (cell.catalog === undefined) return
     if (this.#catalogRetry) return this.#catalogRetry
-    if (Date.now() < this.#retryCatalogAt && (!requested || !cell.catalog?.start || cell.catalogError)) return
+    const due = cell.catalogError && Date.now() >= this.#retryCatalogAt
+    if (!due && !retry && !(inspect && cell.catalog)) return
     this.#retryCatalogAt = Date.now() + catalogRetryMs
     this.#catalogRetry = (async () => {
       let catalog
@@ -222,12 +224,10 @@ export class DurableChat {
         if (changed) await saveCatalog(this.ctx.storage, cell.owner, catalog)
         return
       }
-      if (cell.catalog && (this.#users || !await this.#manifestIdle(cell).catch(() => false))) {
-        this.#retryCatalogAt = 0
-        return
-      }
+      if (this.#users || !await this.#hostIdle(cell).catch(() => false)) return
       await this.ctx.blockConcurrencyWhile(async () => {
-        // Inline provider configuration is fixed at boot. Only replace an idle host.
+        // Inline providers are fixed at boot. Keep the owner's storage, turns,
+        // bindings and selected model while replacing the idle host.
         await cell.host.close()
         this.#modelsReady = undefined
         try {
@@ -244,7 +244,7 @@ export class DurableChat {
     await this.#catalogRetry
   }
 
-  async #manifestIdle(cell) {
+  async #hostIdle(cell) {
     if ((await cell.runs.drainSessions()).length) return false
     const storage = this.ctx.storage
     if (storage.sql.exec("SELECT 1 FROM session_v2 WHERE time_suspended IS NOT NULL LIMIT 1").toArray().length) return false
@@ -262,7 +262,7 @@ export class DurableChat {
     if (this.#manifestRefresh) return this.#manifestRefresh
     if (this.#catalogRetry || this.#users || Date.now() < this.#retryManifestAt) return
     this.#manifestRefresh = (async () => {
-      const idle = await this.#manifestIdle(cell).catch(() => false)
+      const idle = await this.#hostIdle(cell).catch(() => false)
       if (!idle) return
       this.#retryManifestAt = Date.now() + manifestRetryMs
       const manifest = await cell.agentTools.loadManifest()
@@ -283,13 +283,15 @@ export class DurableChat {
     await this.#manifestRefresh
   }
 
-  async use(owner, run, refreshModels = false) {
+  async use(owner, run, { inspectModels = false, retryModels = false, creating = false } = {}) {
     if (!isChatOwner(owner)) return run(null)
+    const warm = Boolean(this.#ready)
     // A fetch can overlap an alarm that found this cell had never been used.
     const cell = await this.#initialize(owner) ?? await this.#initialize(owner)
     if (cell?.owner !== owner) return run(null)
     while (this.#manifestRefresh) await this.#manifestRefresh
-    await this.#refreshCatalog(cell, refreshModels)
+    const checkDefault = creating && cell.catalog?.start && !cell.catalogError
+    await this.#refreshCatalog(cell, warm && (inspectModels || checkDefault), warm && retryModels)
     await this.#refreshManifest(cell)
     return this.hold(() => run(cell))
   }

@@ -91,6 +91,7 @@ export type ResolveCloudRuntimeStateOptions = {
 }
 
 export type ResolveCloudRuntimeAccessOptions = Partial<ResolveCloudRuntimeStateOptions> & {
+  passive?: boolean
   existingInstance?: WakeInput["existingInstance"]
   loadWorker?: (ownership: CloudRuntimeOwnership) => Promise<CloudRuntimeWorker | null>
 }
@@ -602,6 +603,16 @@ export async function resolveCloudRuntimeAccess(
   if (!worker) return { status: "missing" }
 
   const store = options.store ?? databaseCloudRuntimeStore
+  if (options.passive) {
+    if (worker.status !== "healthy") return { status: "missing" }
+    const record = await (options.getSandboxRecord ?? (id => cloudRuntimeStore().get(id)))(worker.id)
+    if (!record || record.endpointExpiresAt.getTime() <= (options.now ?? Date.now)()) return { status: "missing" }
+    const tokens = await store.getActiveTokens(worker.id)
+    const clientToken = tokenByScope(tokens, "client")
+    const hostToken = tokenByScope(tokens, "host")
+    if (!clientToken || !hostToken) return { status: "missing" }
+    return { status: "ready", workerId: worker.id, url: record.endpointUrl, expiresAt: record.endpointExpiresAt, clientToken, hostToken }
+  }
   const state = await resolveCloudRuntimeState({ worker, organizationId: ownership.organizationId }, {
     refreshSignedPreview: options.refreshSignedPreview ?? ((workerId) => getCloudRuntime().refreshEndpoint(workerId)),
     getSandboxRecord: options.getSandboxRecord ?? ((workerId) => cloudRuntimeStore().get(workerId)),

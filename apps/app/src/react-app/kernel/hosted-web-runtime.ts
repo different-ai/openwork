@@ -8,6 +8,8 @@ export type SettledHostedWebRuntime = Exclude<HostedWebRuntime, "pending">;
 export type HostedWebRuntimeSource = {
   read: () => HostedWebRuntime;
   ended?: () => boolean;
+  failed?: () => boolean;
+  retry?: () => void;
   subscribe: (listener: () => void) => () => void;
 };
 
@@ -33,6 +35,18 @@ function readCloudRuntimeEnded(): boolean {
 
 export function useCloudRuntimeEnded(): boolean {
   return useSyncExternalStore(subscribeHostedWebRuntime, readCloudRuntimeEnded, () => false);
+}
+
+function readRuntimeFailure() {
+  return Boolean(source && isOpenworkGatewayRuntime() && source.failed?.());
+}
+
+export function useHostedWebRuntimeFailure() {
+  return useSyncExternalStore(subscribeHostedWebRuntime, readRuntimeFailure, () => false);
+}
+
+export function retryHostedWebRuntime() {
+  if (isOpenworkGatewayRuntime()) source?.retry?.();
 }
 
 export function useHostedWebRuntime(): HostedWebRuntime {

@@ -68,7 +68,10 @@ function setupForcedSignin() {
   };
   const platform = createDefaultPlatform();
   const renderSignIn = (key: string) => act(async () => {
-    const page = createElement(ForcedSigninPage, { key, developerMode: false });
+    const page = createElement(ForcedSigninPage, {
+      key, developerMode: false,
+      phoneWelcome: () => { throw new Error("Desktop sign-in must not render the hosted phone welcome."); },
+    });
     const config = createElement(DesktopConfigProvider, { children: page });
     const auth = createElement(DenAuthProvider, { children: config });
     const boot = createElement(BootStateProvider, { children: auth });

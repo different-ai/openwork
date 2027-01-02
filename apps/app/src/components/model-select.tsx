@@ -68,8 +68,23 @@ function persistentLabel(turn: PersistentTurn, selected: ModelOption | undefined
   return currentPersistentTurn(turn, selected) && supportsTurn(selected, turn) ? turn.label ?? "Persistent" : "Choose effort";
 }
 
-function CloudModelSelect({ open, value, onOpenChange, onChange, disabled, fallbackOptions: options = [], behaviorValue = null, persistent, onPersistentChange,
+function useModelPickerRecovery(sessionId: string | undefined, onOpenChange: ModelSelectProps["onOpenChange"]) {
+  const [focusAlternative, setFocusAlternative] = React.useState(false);
+  React.useEffect(() => {
+    const recover = (event: Event) => {
+      if (!(event instanceof CustomEvent) || (event.detail?.sessionId || undefined) !== (sessionId || undefined)) return;
+      setFocusAlternative(event.detail?.focusAlternative !== false);
+      onOpenChange(true);
+    };
+    window.addEventListener(openComposerModelPickerEvent, recover);
+    return () => window.removeEventListener(openComposerModelPickerEvent, recover);
+  }, [sessionId, onOpenChange]);
+  return { focusAlternative, setFocusAlternative };
+}
+
+function CloudModelSelect({ open, value, onOpenChange, onChange, disabled, sessionId, fallbackOptions: options = [], behaviorValue = null, persistent, onPersistentChange,
   cloudCatalogState = options.length ? "ready" : "loading", cloudCatalogMessage, onRetryCloudCatalog }: ModelSelectProps) {
+  const { focusAlternative, setFocusAlternative } = useModelPickerRecovery(sessionId, onOpenChange);
   const isMobile = useIsMobile();
   const popup = React.useRef<HTMLDivElement>(null);
   const search = React.useRef<HTMLInputElement>(null);
@@ -82,12 +97,12 @@ function CloudModelSelect({ open, value, onOpenChange, onChange, disabled, fallb
   } : cloudCatalogState === "empty" ? {
     state: "ready", emptyMessage: cloudCatalogMessage || "No models are available to you for Cloud chats. Ask an admin for model access.", onRetry: onRetryCloudCatalog,
   } : { state: cloudCatalogState };
-  return <Popover open={open} onOpenChange={onOpenChange}>
+  return <Popover open={open} onOpenChange={next => { setFocusAlternative(false); onOpenChange(next); }}>
     <ModelSelectTrigger label={label} ariaLabel={unavailableLabel} disabled={disabled || (!unavailableLabel && !options.length)} />
-    <PopoverContent ref={popup} tabIndex={-1} align="start" collisionAvoidance={{ fallbackAxisSide: "none" }} initialFocus={() => isMobile ? popup.current : search.current} data-testid="composer-model-picker" className="flex max-h-[min(var(--available-height),36rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl p-0">
+    <PopoverContent ref={popup} tabIndex={-1} align="start" collisionAvoidance={{ fallbackAxisSide: "none" }} initialFocus={() => isMobile || focusAlternative ? popup.current : search.current} data-testid="composer-model-picker" className="flex max-h-[min(var(--available-height),36rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl p-0">
       <ModelPickerPanel searchInputRef={search} options={unavailableLabel ? [] : options} current={value} behaviorValue={behaviorValue}
         persistent={persistent} onPersistentChange={onPersistentChange}
-        autoVisible={false} catalogState={catalogState} onSelect={option => {
+        autoVisible={false} focusAlternative={focusAlternative} catalogState={catalogState} onSelect={option => {
           onChange({ providerID: option.providerID, modelID: option.modelID });
           onOpenChange(false);
         }} />
@@ -97,7 +112,7 @@ function CloudModelSelect({ open, value, onOpenChange, onChange, disabled, fallb
 
 function WorkspaceModelSelect({ open, value, hideValue = false, onOpenChange, onChange, disabled = false, sessionId,
   persistent, onPersistentChange, openWorkModelsSyncing = false, fallbackOptions = [], behaviorValue = null, behaviorOptions = [], onBehaviorChange, onSetWorkspaceDefault, onReloadWorkspace, retainedSelection: savedSelection }: ModelSelectProps) {
-  const [focusAlternative, setFocusAlternative] = React.useState(false);
+  const { focusAlternative, setFocusAlternative } = useModelPickerRecovery(sessionId, onOpenChange);
   const isMobile = useIsMobile();
   const popupRef = React.useRef<HTMLDivElement>(null);
   const searchInputRef = React.useRef<HTMLInputElement>(null);
@@ -109,14 +124,6 @@ function WorkspaceModelSelect({ open, value, hideValue = false, onOpenChange, on
     enabled: true, refreshWhen: open, fallbackOptions, pendingOptions: choice.pendingOptions, disabledProviders: choice.disabledProviders,
     current: value, savedSelection, sessionScoped: Boolean(sessionId), openWorkModelsSyncing });
   const { options, catalogState, retainedSelection, restrictToCloud, autoVisible } = catalog;
-  React.useEffect(() => {
-    const recover = (event: Event) => {
-      if (!(event instanceof CustomEvent) || (event.detail?.sessionId || undefined) !== (sessionId || undefined)) return;
-      setFocusAlternative(event.detail?.focusAlternative !== false); onOpenChange(true);
-    };
-    window.addEventListener(openComposerModelPickerEvent, recover);
-    return () => window.removeEventListener(openComposerModelPickerEvent, recover);
-  }, [sessionId, onOpenChange]);
   const catalogOwner = React.useRef(Symbol());
   React.useLayoutEffect(() => {
     if (sessionId) useModelPickerCatalogStore.getState().publish(sessionId, catalogOwner.current, catalog.actionOptions);

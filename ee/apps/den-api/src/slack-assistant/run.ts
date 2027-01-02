@@ -28,6 +28,7 @@ export const checkpointSchema = z.object({
   quiet: z.boolean().default(false),
   lastCheckInAt: z.number().optional(),
   queuedNoticeShown: z.boolean().default(false),
+  webReview: z.boolean().optional(),
   live: z.boolean().default(true),
   sessionResets: z.number().default(0),
   workbot: z.boolean().default(false),

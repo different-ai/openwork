@@ -6,7 +6,7 @@ import { CLOUD_CHAT_SOURCE_ID, COMPUTER_COMMAND_PICKUP_MS, COMPUTER_COMMAND_RETE
 import { remoteDeviceAvailability } from "@openwork/types/den/remote-devices"
 import { db } from "../db.js"
 import { getOrganizationFeatures } from "../features.js"
-import { getOpenWorkWebRuntimeAccess } from "../openwork-web-runtime-access.js"
+import { getCloudChatAccess } from "../openwork-web-runtime-access.js"
 import { withPrimaryReads } from "../read-routing.js"
 import { latestDeviceContact, syncDesktopsFromRunners, type RemoteDeviceActor } from "../remote-devices.js"
 import { createSignalWaiter, deliverComputerFile, onComputerCommandAvailable, signalComputerCommandAvailable } from "../remote-sessions/work-signal.js"
@@ -253,7 +253,7 @@ async function cloudChatClaimAccess(runner: AuthenticatedComputerRunner, device:
     eq(c.id, id), commandsForCaller(runner.organizationId, runner.userId), eq(c.targetDeviceId, device.id),
     eq(c.sourceDeviceId, cloudChatSourceId), eq(c.status, "pending"),
   )).limit(1)
-  return pending != null && (await withPrimaryReads(() => getOpenWorkWebRuntimeAccess(runner.organizationId, { memberId: runner.memberId }))).hasAccess
+  return pending != null && (await withPrimaryReads(() => getCloudChatAccess(runner.organizationId, { memberId: runner.memberId }))).hasAccess
 }
 
 export async function claimComputerCommand(runner: AuthenticatedComputerRunner, device: DeviceRow, id: DenTypeId<"computerCommand">): Promise<ComputerCommandAssignment | "command_not_found" | "command_conflict" | "command_refused"> {

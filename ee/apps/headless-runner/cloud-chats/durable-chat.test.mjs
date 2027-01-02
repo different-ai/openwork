@@ -49,6 +49,8 @@ test("cold managed chat returns partial replies and keeps private context off pu
   const disk = join(root, "disk")
   let child
   let failCatalog = true
+  let available = [model]
+  const paid = { id: "z-ai/glm-5.2", name: "OpenWork: GLM-5.2", protocol: "openai" }
   let catalogFailedAt
   let redirectContext = true
   let error
@@ -78,7 +80,7 @@ test("cold managed chat returns partial replies and keeps private context off pu
           catalogFailedAt = Date.now()
           response.writeHead(503).end()
         } else {
-          response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ modelId: model.id, models: [model] }))
+          response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ modelId: model.id, models: available }))
         }
       } else if (route === "computers") {
         response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ computers: [] }))
@@ -257,6 +259,9 @@ test("cold managed chat returns partial replies and keeps private context off pu
     const live = await request(livePath)
     assert.equal(live.headers.get("cache-control"), "no-store")
     assert.equal((await publicJSON(live)).reply?.text, "Fixture reply")
+    available = [model, paid]
+    const onStream = await publicJSON(await request("/api/model"))
+    assert.deepEqual(onStream.data.map(item => item.id), [model.id], "do not close the host during a partial reply")
     redirectContext = true
     const steer = { id: "msg_rejectedSteer", text: "Keep this draft", delivery: "steer" }
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -290,6 +295,9 @@ test("cold managed chat returns partial replies and keeps private context off pu
     }, "Native turn did not complete")
   }
   const messages = await transcript()
+  await untilObserved(async () => (await publicJSON(await request("/api/model"))).data.some(item => item.id === paid.id),
+    "The completed turn should allow refreshing the catalog")
+  assert.equal((await publicJSON(await request(sessionPath))).data.model.id, model.id)
   const userMessages = messages.filter(message => message.type === "user" && message.id === messageId)
   assert.equal(userMessages.length, 1)
   assert.equal(userMessages[0].metadata?.openwork?.showReasoning, false)
@@ -317,9 +325,14 @@ test("cold managed chat returns partial replies and keeps private context off pu
   }, "The artifact write did not ask in Auto")
   assert.equal(approval.metadata.description, "Create an artifact: A fixture calculator\nIt uses no connected tools.")
   assert.equal(agentCalls.length, 0)
+  available = [model]
+  assert.ok((await publicJSON(await request("/api/model"))).data.some(item => item.id === paid.id),
+    "a pending permission must keep the current host alive")
   const allowed = await request(`${sessionPath}/permission/${approval.id}/reply`, { decision: "once" })
   assert.equal(allowed.ok, true, await allowed.text())
   const afterPublish = await transcript(2)
+  await untilObserved(async () => !(await publicJSON(await request("/api/model"))).data.some(item => item.id === paid.id),
+    "the idle host should pick up the withdrawal")
   assert.ok(afterPublish.some(message => message.type === "user" && message.id === messageId))
   assert.ok(modelRequests[1].tools.some(tool => tool.function?.name === publishedTool.name))
   assert.equal(contextHeaders.at(-1), "1")
