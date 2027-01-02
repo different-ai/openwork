@@ -18,6 +18,7 @@ export { default as composerPasteLinks } from "@openwork/features/flags/composer
 export { default as computerTerminals } from "@openwork/features/flags/computer-terminals"
 export { default as computers } from "@openwork/features/flags/computers"
 export { default as conversationMentions } from "@openwork/features/flags/conversation-mentions"
+export { default as databaseCompatibilityDiagnostics } from "@openwork/features/flags/database-compatibility-diagnostics"
 export { default as deploymentCapabilitiesView } from "@openwork/features/flags/deployment-capabilities-view"
 export { default as dictationPushToTalk } from "@openwork/features/flags/dictation-push-to-talk"
 export { default as endedSandboxNotice } from "@openwork/features/flags/ended-sandbox-notice"

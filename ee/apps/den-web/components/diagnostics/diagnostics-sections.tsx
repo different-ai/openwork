@@ -1,9 +1,10 @@
 "use client";
 
-import { Laptop, Lock, Plug, Waypoints } from "lucide-react";
+import { Database, Laptop, Lock, Plug, Waypoints } from "lucide-react";
 import type {
   ConnectorCheck,
   ConnectorsDiagnostics,
+  DatabaseCompatibility,
   DesktopDiagnostics,
   OrgDiagnostics,
   ProviderCheck,
@@ -28,6 +29,7 @@ import {
   CONNECTOR_REASON_COPY,
   CONNECTOR_STATE_LABELS,
   CONNECTOR_STATE_TONES,
+  DATABASE_COMPATIBILITY_COPY,
   DESKTOP_COPY,
   DESKTOP_REASON_BADGES,
   DESKTOP_REASON_DETAILS,
@@ -344,12 +346,47 @@ function ConnectorRows({ connectors, ...props }: { connectors: ConnectorsDiagnos
   );
 }
 
+function DatabaseCompatibilityRow({ summary }: { summary: DatabaseCompatibility }) {
+  const copy = DATABASE_COMPATIBILITY_COPY;
+  const lead = <Icon icon={Database} />;
+  if (summary.unavailableReason === "planetscale_http") {
+    return <DiagnosticsPlainRow lead={lead} name={copy.title} sub={copy.planetscaleHttp} testId="diagnostics-database-compatibility" />;
+  }
+  const code = (value: string | null) => value === null ? copy.unknown : <DiagnosticsCode>{value}</DiagnosticsCode>;
+  const engine = copy.engineLabels[summary.engine];
+  const tone = summary.status === "ok" ? "success" : summary.status === "warning" ? "warning" : "neutral";
+  return (
+    <DiagnosticsRow
+      id={diagnosticsRowId("installation", "database-compatibility")}
+      testId="diagnostics-database-compatibility"
+      lead={lead}
+      name={copy.title}
+      state={<DiagnosticsBadge tone={tone}>{copy.status[summary.status]}</DiagnosticsBadge>}
+    >
+      <DiagnosticsFacts facts={[
+        { label: copy.engine, value: summary.version ? `${engine} ${summary.version}` : engine },
+        { label: copy.sessionTimeZone, value: code(summary.sessionTimeZone) },
+        { label: copy.databaseCharset, value: code(summary.databaseCharset) },
+        { label: copy.databaseCollation, value: code(summary.databaseCollation) },
+        { label: copy.connectionCharset, value: code(summary.connectionCharset) },
+        { label: copy.nonUtf8mb4ColumnCount, value: summary.nonUtf8mb4ColumnCount ?? copy.unknown },
+        summary.status === "unknown" && { label: copy.nextStep, value: copy.retry },
+      ]} />
+    </DiagnosticsRow>
+  );
+}
+
 export function InstallationSection({ report, now }: SectionProps) {
   const installation = report.installation;
   if (installation.access === "operator") {
     return (
       <DiagnosticsSection id="diagnostics-installation" title={SECTION_TITLES.installation} scope={INSTALLATION_COPY.selfHosted} testId="diagnostics-installation">
-        <InstallationRows readiness={installation.services} server={installation.server} now={now} />
+        <InstallationRows
+          readiness={installation.services}
+          server={installation.server}
+          now={now}
+          afterDatabase={installation.databaseCompatibility ? <DatabaseCompatibilityRow summary={installation.databaseCompatibility} /> : null}
+        />
       </DiagnosticsSection>
     );
   }

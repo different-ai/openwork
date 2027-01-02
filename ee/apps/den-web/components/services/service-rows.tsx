@@ -1,6 +1,7 @@
 "use client";
 
 import { Cpu, Database, Mail, MessageCircle, Server, Waypoints, type LucideIcon } from "lucide-react";
+import { Fragment, type ReactNode } from "react";
 import {
   SERVICE_LABELS,
   SERVICE_NOTE_LABELS,
@@ -96,12 +97,17 @@ function ServerRow({ server, now }: { server: DenServerFacts; now: number }) {
   );
 }
 
-export function InstallationRows({ readiness, server, now }: { readiness: DeploymentServiceReadiness | null; server?: DenServerFacts | null; now: number }) {
+export function InstallationRows({ readiness, server, now, afterDatabase }: { readiness: DeploymentServiceReadiness | null; server?: DenServerFacts | null; now: number; afterDatabase?: ReactNode }) {
   const facts = server ?? readiness?.server ?? null;
   return (
     <>
       {facts ? <ServerRow server={facts} now={now} /> : null}
-      {serviceRows(readiness).map((service) => <ServiceRow key={service.id} service={service} now={now} />)}
+      {serviceRows(readiness).map((service) => (
+        <Fragment key={service.id}>
+          <ServiceRow service={service} now={now} />
+          {service.id === "database" ? afterDatabase : null}
+        </Fragment>
+      ))}
     </>
   );
 }

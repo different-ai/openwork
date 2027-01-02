@@ -5,15 +5,19 @@ import {
   type ProviderCheck,
 } from "@openwork/types/den/diagnostics"
 import type { PermissionKey } from "@openwork/types/den/permissions"
+import { withMySqlProbeConnection } from "@openwork-ee/den-db"
 import { createInferenceEgressFetch } from "@openwork-ee/gateway-upstreams"
 import { normalizeDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
+import { client } from "../db.js"
 import { env } from "../env.js"
+import { organizationFeatureEnabled } from "../features.js"
 import { gatewayManagementUnavailable } from "../gateway-deployment.js"
 import { denServerFacts } from "../server-start.js"
 import { currentDeploymentServices, deploymentServicesSnapshot, refreshDeploymentServices } from "../service-readiness-runtime.js"
 import { checkRateLimit } from "../utils/rate-limit.js"
 import { deriveDiagnosticsAttention } from "./attention.js"
 import { checkGoogleConnectorForMember, checkSlackAssistantToken, loadConnectorTargets } from "./connectors.js"
+import { createDatabaseCompatibilityReader, unavailablePlanetScaleCompatibility } from "./database-compatibility.js"
 import { desktopStartupDiagnostics } from "./desktop-startup.js"
 import { emptyDesktopDiagnostics } from "./desktop-startup-summary.js"
 import { checkOrganizationProviders } from "./providers.js"
@@ -22,6 +26,7 @@ import { createDiagnosticsRuntime, type RefreshAdmission } from "./runtime.js"
 export type DiagnosticsCaller = {
   organizationId: DenTypeId<"organization">
   orgMembershipId: DenTypeId<"member">
+  userId: DenTypeId<"user">
   has: (key: PermissionKey) => boolean
   isInstallationOperator: () => Promise<boolean>
 }
@@ -58,11 +63,21 @@ function providerAccess(caller: DiagnosticsCaller): ProviderAccess {
   return { granted: true, include: (check) => check.source === "gateway" ? gateway : check.source === "legacy" ? legacy : true }
 }
 
+const databasePool = "getConnection" in client ? client : null
+const readDatabaseCompatibility = databasePool
+  ? createDatabaseCompatibilityReader((sql, signal) => withMySqlProbeConnection(databasePool, signal, async (executor) => (await executor.query(sql, []))[0]))
+  : async () => unavailablePlanetScaleCompatibility
+
 async function installationSection(caller: DiagnosticsCaller, refresh: boolean): Promise<InstallationDiagnostics> {
   if (env.features.deployment === "cloud") return { access: "managed" }
   const operator = await caller.isInstallationOperator().catch(() => false)
   if (!operator) return { access: "locked", reason: "installation_admin_required" }
-  return { access: "operator", server: denServerFacts(), services: refresh ? deploymentServicesSnapshot() : currentDeploymentServices() }
+  const services = refresh ? deploymentServicesSnapshot() : currentDeploymentServices()
+  const enabled = await organizationFeatureEnabled(caller.organizationId, "databaseCompatibilityDiagnostics", { userId: caller.userId }).catch(() => false)
+  return {
+    access: "operator", server: denServerFacts(), services,
+    ...(enabled ? { databaseCompatibility: await readDatabaseCompatibility() } : {}),
+  }
 }
 
 async function section<T>(scope: string, compute: () => Promise<T>, fallback: () => T): Promise<T> {
