@@ -351,35 +351,19 @@ export function reconcileInjectedUserEnv({
   return new Set(Object.keys(userEnv).filter((key) => inheritedKey(key) === undefined));
 }
 
-export function commandMatchesPackagedSidecar(command, sidecarDirs = []) {
-  const value = String(command ?? "");
-  if (!sidecarDirs.some((dir) => String(dir ?? "").trim() && value.includes(dir))) {
-    return false;
-  }
-  return /(?:^|[/\\])opencode[^/\\\s]*\s+serve\b/.test(value);
-}
+import {
+  commandMatchesPackagedSidecar,
+  orphanedPackagedSidecarPids,
+  parsePsProcessRows,
+  reapOrphanedPackagedSidecars,
+} from "./sidecar-orphan-cleanup.mjs";
 
-/**
- * Sidecars from this bundle that no other live instance owns. Another instance
- * of the same bundle (a second profile, or concurrent packaged smoke checks)
- * spawns its engine as a direct child of its own main process; killing that
- * engine fails its startup with "OpenWork server did not finish starting".
- *
- * @param {{ pid: number, ppid: number, command: string }[]} rows `ps` rows
- * @param {{ sidecarDirs?: string[], appExecutables?: (string | undefined)[], selfPid?: number }} [options]
- * @returns {number[]}
- */
-export function orphanedPackagedSidecarPids(rows, { sidecarDirs = [], appExecutables = [], selfPid } = {}) {
-  const executables = appExecutables.map((value) => String(value ?? "").trim()).filter(Boolean);
-  const isAppInstance = (command) =>
-    executables.some((executable) => command === executable || command.startsWith(`${executable} `));
-  const liveInstances = new Set(
-    rows.filter((row) => row.pid !== selfPid && isAppInstance(row.command)).map((row) => row.pid),
-  );
-  return rows
-    .filter((row) => commandMatchesPackagedSidecar(row.command, sidecarDirs) && !liveInstances.has(row.ppid))
-    .map((row) => row.pid);
-}
+export {
+  commandMatchesPackagedSidecar,
+  orphanedPackagedSidecarPids,
+  parsePsProcessRows,
+  reapOrphanedPackagedSidecars,
+};
 
 export function embeddedServerImportUrl(embeddedPath) {
   const url = pathToFileURL(embeddedPath);
@@ -1820,38 +1804,25 @@ export function createRuntimeManager({
     };
   }
 
-  function killProcessId(pid, signal = "SIGTERM") {
-    if (!Number.isFinite(pid) || pid <= 0 || pid === process.pid) return;
-    try {
-      process.kill(pid, signal);
-    } catch {
-      // Process already exited or is not ours.
-    }
-  }
-
   async function cleanupPackagedSidecars() {
     if (!app.isPackaged) return;
 
-    // Safety net: an unclean Electron quit can orphan sidecars. Packaged builds
-    // should always own a fresh runtime per app launch, so remove any leftover
-    // sidecars from this app bundle before choosing ports for the new runtime.
-    const result = spawnSync("ps", ["-Ao", "pid=,ppid=,command="], { encoding: "utf8" });
-    const rows = [];
-    for (const row of String(result.stdout ?? "").split(/\r?\n/)) {
-      const match = row.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/);
-      if (!match) continue;
-      rows.push({ pid: Number(match[1]), ppid: Number(match[2]), command: match[3] ?? "" });
-    }
-    const pids = orphanedPackagedSidecarPids(rows, {
+    await reapOrphanedPackagedSidecars({
       sidecarDirs,
       appExecutables: [process.execPath, process.argv[0]],
       selfPid: process.pid,
+      listRows: () => {
+        const result = spawnSync("ps", ["-Aww", "-o", "pid=", "-o", "ppid=", "-o", "command="], { encoding: "utf8" });
+        return result.status === 0 && !result.error ? parsePsProcessRows(result.stdout) : null;
+      },
+      killPid: (pid, signal) => {
+        try {
+          return process.kill(pid, signal);
+        } catch {
+          return false;
+        }
+      },
     });
-    for (const pid of pids) killProcessId(pid, "SIGTERM");
-    if (pids.length > 0) {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      for (const pid of pids) killProcessId(pid, "SIGKILL");
-    }
   }
 
   async function stopChild(state, options = {}) {

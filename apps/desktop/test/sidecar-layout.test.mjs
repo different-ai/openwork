@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { bundledEngineEnv, commandMatchesPackagedSidecar } from "../electron/runtime.mjs";
+import { bundledEngineEnv, commandMatchesPackagedSidecar, orphanedPackagedSidecarPids } from "../electron/runtime.mjs";
 
 const require = createRequire(import.meta.url);
 const { canonicalizeSidecars } = require("../scripts/electron-after-pack.cjs");
@@ -84,9 +84,28 @@ for (const [platform, arch, triple] of targets) {
   });
 }
 
-test("orphan detection recognizes canonical and legacy names without matching another install", () => {
+test("packaged sidecar matching uses the executable path, not arguments or sibling directories", () => {
+  const sidecarDirs = ["/install/sidecars"];
   for (const binary of ["opencode", "opencode2", "opencode-aarch64-apple-darwin", "opencode2-x86_64-pc-windows-msvc.exe"]) {
-    assert.equal(commandMatchesPackagedSidecar(`/install/sidecars/${binary} serve --port 1234`, ["/install/sidecars"]), true);
-    assert.equal(commandMatchesPackagedSidecar(`/other/sidecars/${binary} serve`, ["/install/sidecars"]), false);
+    const command = `/install/sidecars/${binary} serve --port 1234`;
+    assert.equal(commandMatchesPackagedSidecar(command, sidecarDirs), true);
+    assert.equal(commandMatchesPackagedSidecar(`/other/sidecars/${binary} serve`, sidecarDirs), false);
+    assert.equal(commandMatchesPackagedSidecar(`/usr/bin/echo ${command}`, sidecarDirs), false);
+    assert.equal(commandMatchesPackagedSidecar(`/install/sidecars-old/${binary} serve`, sidecarDirs), false);
   }
+});
+
+test("orphan detection spares sidecars owned by a live OpenWork parent shown by short name", () => {
+  const appExecutable = "/install/OpenWork.app/Contents/MacOS/OpenWork";
+  const sidecarDir = "/install/OpenWork.app/Contents/Resources/sidecars";
+  const rows = [
+    { pid: 100, ppid: 1, command: "OpenWork" },
+    { pid: 101, ppid: 100, command: `${sidecarDir}/opencode serve --port 1234` },
+    { pid: 102, ppid: 1, command: `${sidecarDir}/opencode2 serve --port 1235` },
+  ];
+  assert.deepEqual(orphanedPackagedSidecarPids(rows, {
+    sidecarDirs: [sidecarDir],
+    appExecutables: [appExecutable],
+    selfPid: 200,
+  }), [102]);
 });
