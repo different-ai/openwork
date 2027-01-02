@@ -1,6 +1,5 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join, relative } from "node:path";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
 import { gzipSync } from "node:zlib";
 import starterFiles from "../src/extension-starter-files.json" with { type: "json" };
 
@@ -39,14 +38,14 @@ function collectFiles(root: string, dir: string, out: PackedEntry[]): void {
 
 function addExtensionCompiler(cliRoot: string, files: PackedEntry[]) {
   const host = join(cliRoot, "..", "module-host");
-  const requireCli = createRequire(join(cliRoot, "package.json"));
-  const dom = requireCli.resolve("react-dom/package.json");
+  const modules = join(cliRoot, "node_modules");
+  const dom = realpathSync(join(modules, "react-dom"));
   function dependency(name: string, root: string, paths: string[], license = "LICENSE") {
     for (const part of ["package.json", license, ...paths]) {
       files.push({ rel: "node_modules/" + name + "/" + part, full: join(root, part), mode: part === "bin/esbuild" ? 0o755 : 0o644 });
     }
   }
-  const wasm = join(cliRoot, "node_modules", "esbuild-wasm");
+  const wasm = join(modules, "esbuild-wasm");
   const { version } = JSON.parse(readFileSync(join(wasm, "package.json"), "utf8"));
   const native = JSON.parse(readFileSync(join(host, "package.json"), "utf8")).devDependencies.esbuild;
   if (version !== native) throw new Error("Match the portable compiler version to the extension builder.");
@@ -56,13 +55,13 @@ function addExtensionCompiler(cliRoot: string, files: PackedEntry[]) {
     'return [process.execPath, [path2.join(__dirname, "..", "bin", "esbuild")]]');
   if (entry === standalone) throw new Error("Check the portable compiler launcher. It must use the CLI's Node executable.");
   files.push({ rel: "node_modules/esbuild/lib/main.js", content: Buffer.from(standalone), mode: 0o644 });
-  dependency("react", dirname(requireCli.resolve("react/package.json")), [
+  dependency("react", join(modules, "react"), [
     "index.js", "jsx-runtime.js", "cjs/react.production.js", "cjs/react-jsx-runtime.production.js",
   ]);
-  dependency("react-dom", dirname(dom), [
+  dependency("react-dom", dom, [
     "index.js", "client.js", "cjs/react-dom.production.js", "cjs/react-dom-client.production.js",
   ]);
-  dependency("scheduler", dirname(createRequire(dom).resolve("scheduler/package.json")), [
+  dependency("scheduler", join(dom, "..", "scheduler"), [
     "index.js", "cjs/scheduler.production.js",
   ]);
   for (const file of starterFiles) {
