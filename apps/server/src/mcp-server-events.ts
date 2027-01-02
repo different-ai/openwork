@@ -72,6 +72,7 @@ type Watch = McpEventWatch & McpEventWatchTarget & {
   pollAt: number;
   expiresAtMs: number;
   reader: McpResourceReader | null;
+  bindings: HeaderBinding[];
   busy: boolean;
 };
 
@@ -96,14 +97,68 @@ async function openEventsReader(server: MemberMcpServer, fetcher: McpFetch): Pro
   return reader && advertisesEvents(reader.serverCapabilities) ? reader : null;
 }
 
-function routingName(name: string): string {
-  const plain = name === name.trim() && /^[\x20-\x7e\t]+$/.test(name) && !(name.startsWith("=?base64?") && name.endsWith("?="));
-  return plain ? name : `=?base64?${Buffer.from(name, "utf8").toString("base64")}?=`;
+function headerValue(value: string): string {
+  const plain = value === value.trim() && /^[\x20-\x7e]*$/.test(value) && !(value.startsWith("=?base64?") && value.endsWith("?="));
+  return plain ? value : `=?base64?${Buffer.from(value, "utf8").toString("base64")}?=`;
 }
 
-function eventRequest(reader: McpResourceReader, method: "events/list" | "events/poll", params: Record<string, unknown>) {
+type HeaderBinding = { path: string[]; header: string };
+
+const HEADER_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+// An `x-mcp-header` is valid only on a property reached from the root through `properties` alone.
+const UNREACHABLE_KEYWORDS = new Set([
+  "items", "prefixItems", "additionalItems", "contains", "additionalProperties", "patternProperties", "propertyNames",
+  "unevaluatedItems", "unevaluatedProperties", "oneOf", "anyOf", "allOf", "not", "if", "then", "else",
+  "dependentSchemas", "$defs", "definitions",
+]);
+
+function declaresHeader(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(declaresHeader);
+  return isRecord(node) && ("x-mcp-header" in node || Object.values(node).some(declaresHeader));
+}
+
+/** The `x-mcp-header` bindings an event's input schema declares, or null when one breaks the transport's rules. */
+function headerBindings(schema: unknown): HeaderBinding[] | null {
+  const bindings: HeaderBinding[] = [];
+  const visit = (node: unknown, path: string[]): boolean => {
+    if (!isRecord(node)) return true;
+    const header = node["x-mcp-header"];
+    if (header !== undefined) {
+      if (path.length === 0 || typeof header !== "string" || !HEADER_TOKEN.test(header)) return false;
+      if (node.type !== "string" && node.type !== "integer" && node.type !== "boolean") return false;
+      if (bindings.some((binding) => binding.header.toLowerCase() === header.toLowerCase())) return false;
+      bindings.push({ path, header });
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "properties" && isRecord(value)) {
+        if (!Object.entries(value).every(([name, child]) => visit(child, [...path, name]))) return false;
+      } else if (UNREACHABLE_KEYWORDS.has(key) && declaresHeader(value)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  return visit(schema, []) ? bindings : null;
+}
+
+function paramHeaders(bindings: HeaderBinding[], args: unknown): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const { path, header } of bindings) {
+    let value: unknown = args;
+    for (const key of path) value = isRecord(value) ? value[key] : undefined;
+    if (typeof value === "string") headers[`Mcp-Param-${header}`] = headerValue(value);
+    else if (typeof value === "boolean" || (typeof value === "number" && Number.isSafeInteger(value))) headers[`Mcp-Param-${header}`] = String(value);
+  }
+  return headers;
+}
+
+function eventRequest(reader: McpResourceReader, method: "events/list" | "events/poll", params: Record<string, unknown>, bindings: HeaderBinding[] = []) {
   const name = typeof params.name === "string" ? params.name : undefined;
-  return reader.request(method, params, { "Mcp-Method": method, ...(name ? { "Mcp-Name": routingName(name) } : {}) });
+  return reader.request(method, params, {
+    "Mcp-Method": method,
+    ...(name ? { "Mcp-Name": headerValue(name) } : {}),
+    ...paramHeaders(bindings, params.arguments),
+  });
 }
 
 async function serverAdvertisesEvents(server: MemberMcpServer, fetcher: McpFetch): Promise<boolean> {
@@ -151,6 +206,10 @@ async function pollableEvents(reader: McpResourceReader): Promise<McpServerEvent
       const event = listedEventSchema.safeParse(raw);
       if (!event.success || !event.data.delivery.includes("poll")) continue;
       const { name, description, inputSchema } = event.data;
+      if (headerBindings(inputSchema) === null) {
+        console.warn(`[mcp-events] skipping event ${JSON.stringify(name)}: its x-mcp-header declarations are invalid`);
+        continue;
+      }
       events.push({ name, ...(description ? { description } : {}), ...(inputSchema ? { inputSchema } : {}) });
     }
     if (!result.data.nextCursor || result.data.nextCursor === cursor) break;
@@ -210,7 +269,7 @@ export function createMcpEventWatches(input: {
     if (!watch.reader) return "failed";
     const result = pollSchema.safeParse(await eventRequest(watch.reader, "events/poll", {
       name: watch.name, arguments: watch.arguments, cursor: watch.cursor,
-    }));
+    }, watch.bindings));
     if (!result.success) return "failed";
     if (result.data.truncated && watch.cursor !== null) await send(watch, eventText(watch, "gap"));
     for (const raw of result.data.events ?? []) {
@@ -277,10 +336,12 @@ export function createMcpEventWatches(input: {
       const server = await requireEventServer(input.config, options, request.server);
       const reader = await openEventsReader(server, fetcher);
       if (!reader) throw new McpEventError("The MCP server could not be reached, so nothing is being watched. Try again.");
-      if (!(await pollableEvents(reader)).some((event) => event.name === request.name)) {
+      const offered = (await pollableEvents(reader)).find((event) => event.name === request.name);
+      if (!offered) {
         throw new McpEventError(`${JSON.stringify(request.server)} offers no event named ${JSON.stringify(request.name)} that OpenWork can watch. List its events first.`);
       }
-      const first = pollSchema.safeParse(await eventRequest(reader, "events/poll", { name: request.name, arguments: request.arguments, cursor: null }));
+      const bindings = headerBindings(offered.inputSchema) ?? [];
+      const first = pollSchema.safeParse(await eventRequest(reader, "events/poll", { name: request.name, arguments: request.arguments, cursor: null }, bindings));
       if (!first.success) throw new McpEventError("The MCP server refused this watch, so nothing is being watched. Check the event's arguments against its schema.");
       const expiresAtMs = Date.now() + MCP_EVENT_WATCH_TTL_MS;
       const watch: Watch = {
@@ -298,6 +359,7 @@ export function createMcpEventWatches(input: {
         failures: 0,
         pollAt: Date.now() + Math.min(MAX_POLL_MS, Math.max(MIN_POLL_MS, first.data.nextPollMs ?? DEFAULT_POLL_MS)),
         reader,
+        bindings,
         busy: false,
       };
       watches.set(watch.id, watch);
