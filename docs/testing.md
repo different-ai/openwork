@@ -1,7 +1,7 @@
 # Testing without blocking unrelated work
 
 Unit and API tests live next to the code they test. End-to-end coverage is the
-nine journeys in `evals/core` (see `evals/README.md`). Install both
+nine journeys in `evals/core` (see [`evals/README.md`](../evals/README.md)). Install both
 workspaces with `pnpm install --frozen-lockfile` and
 `pnpm --dir evals install --frozen-lockfile` first. Use Node 24, Bun 1.3.14,
 pnpm 11.4.0, and the OpenCode version in `constants.json` on PATH, matching CI.
